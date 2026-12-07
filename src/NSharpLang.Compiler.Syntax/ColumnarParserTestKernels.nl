@@ -369,9 +369,8 @@ func TestTableParameterSpansInto(tokens: ParserDeclarationTokenTable, count: int
     total := 0
     i := SkipTestHeaderNewlines(tokens, count, openIndex + 1)
     while i < closeIndex {
-        if total >= outNameStarts.Length || total >= outTypeStarts.Length {
-            return -1
-        }
+        ColumnarScratch.Require(outNameStarts, total + 1)
+        ColumnarScratch.Require(outTypeStarts, total + 1)
 
         if tokens.Kinds[i] != 0 {
             return -1
@@ -421,10 +420,10 @@ func TestTableParameterSpansInto(tokens: ParserDeclarationTokenTable, count: int
             return -1
         }
 
-        outNameStarts[total] = nameStart
-        outNameLengths[total] = nameLength
-        outTypeStarts[total] = typeStart
-        outTypeLengths[total] = typeEnd - typeStart
+        ColumnarScratch.Write(outNameStarts, total, nameStart)
+        ColumnarScratch.Write(outNameLengths, total, nameLength)
+        ColumnarScratch.Write(outTypeStarts, total, typeStart)
+        ColumnarScratch.Write(outTypeLengths, total, typeEnd - typeStart)
         total = total + 1
         if i < closeIndex && tokens.Kinds[i] == 134 {
             i = SkipTestHeaderNewlines(tokens, count, i + 1)
@@ -469,11 +468,11 @@ func TopLevelColumnarNewtypeDeclarationIndicesInto(source: string, tokenKinds: i
                 return -1
             }
 
-            outIndices[outCount] = i
-            outNameStarts[outCount] = tokenStarts[i + 1]
-            outNameLengths[outCount] = tokenValueLengths[i + 1]
-            outTypeStarts[outCount] = tokenStarts[i + 4]
-            outTypeLengths[outCount] = tokenValueLengths[i + 4]
+            ColumnarScratch.Write(outIndices, outCount, i)
+            ColumnarScratch.Write(outNameStarts, outCount, tokenStarts[i + 1])
+            ColumnarScratch.Write(outNameLengths, outCount, tokenValueLengths[i + 1])
+            ColumnarScratch.Write(outTypeStarts, outCount, tokenStarts[i + 4])
+            ColumnarScratch.Write(outTypeLengths, outCount, tokenValueLengths[i + 4])
             outCount = outCount + 1
         }
 
@@ -523,7 +522,7 @@ func TopLevelColumnarTestDeclarationIndicesInto(source: string, rawTokenKinds: i
                         return -1
                     }
 
-                    outTestIndices[outCount] = i
+                    ColumnarScratch.Write(outTestIndices, outCount, i)
                     outCount = outCount + 1
                 } else {
                     rowIndex := 0
@@ -533,7 +532,7 @@ func TopLevelColumnarTestDeclarationIndicesInto(source: string, rawTokenKinds: i
                             return -1
                         }
 
-                        outTestIndices[outCount] = rowOpen
+                        ColumnarScratch.Write(outTestIndices, outCount, rowOpen)
                         outCount = outCount + 1
                         rowIndex = rowIndex + 1
                         rowOpen = TestTableRowOpenAt(tokens, rawCount, withIndex, rowIndex)
@@ -780,7 +779,7 @@ func ParseColumnarTableTestCaseInto(source: string, declTokens: ParserDeclaratio
                 return -1
             }
 
-            valueRoots[valueCount] = valueRoot
+            ColumnarScratch.Write(valueRoots, valueCount, valueRoot)
             valueCount = valueCount + 1
             while st.Pos < rowClose && statementTokens.Kinds[st.Pos] == 136 {
                 st.Pos = st.Pos + 1
@@ -810,13 +809,9 @@ func ParseColumnarTableTestCaseInto(source: string, declTokens: ParserDeclaratio
 
     bodyChildStart := nodes.ChildStart[bodyRoot]
     bodyChildCount := nodes.ChildCount[bodyRoot]
-    if st.NodeCursor + 2 * parameterCount > nodes.Kinds.Length {
-        return -1
-    }
+    ColumnarScratch.Require(nodes.Kinds, st.NodeCursor + 2 * parameterCount)
 
-    if st.ChildCursor + 3 * parameterCount + bodyChildCount > children.Indices.Length {
-        return -1
-    }
+    ColumnarScratch.Require(children.Indices, st.ChildCursor + 3 * parameterCount + bodyChildCount)
 
     declarationRoots := new int[](parameterCount)
     p := 0
@@ -826,7 +821,7 @@ func ParseColumnarTableTestCaseInto(source: string, declTokens: ParserDeclaratio
         AppendExpressionChild(st, children, nameNode)
         AppendExpressionChild(st, children, valueRoots[p])
         parameterEnd := typeStarts[p] + typeLengths[p]
-        declarationRoots[p] = EmitExpressionNode(st, nodes, 40, typeStarts[p], typeLengths[p], declarationChildStart, 2, nameStarts[p], parameterEnd - nameStarts[p])
+        ColumnarScratch.Write(declarationRoots, p, EmitExpressionNode(st, nodes, 40, typeStarts[p], typeLengths[p], declarationChildStart, 2, nameStarts[p], parameterEnd - nameStarts[p]))
         p = p + 1
     }
 
@@ -843,8 +838,8 @@ func ParseColumnarTableTestCaseInto(source: string, declTokens: ParserDeclaratio
         c = c + 1
     }
 
-    nodes.ChildStart[bodyRoot] = loweredChildStart
-    nodes.ChildCount[bodyRoot] = parameterCount + bodyChildCount
+    ColumnarScratch.Write(nodes.ChildStart, bodyRoot, loweredChildStart)
+    ColumnarScratch.Write(nodes.ChildCount, bodyRoot, parameterCount + bodyChildCount)
     outResult[2] = bodyRoot
     outResult[3] = st.Pos
     return st.NodeCursor

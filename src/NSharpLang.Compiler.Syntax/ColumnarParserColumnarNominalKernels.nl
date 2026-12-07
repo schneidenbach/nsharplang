@@ -265,7 +265,7 @@ class ColumnarPropertyResultTable {
 
 func ParseColumnarUnionInfoInto(source: string, tokenKinds: int[], tokenStarts: int[], tokenValueLengths: int[], count: int, unionIndex: int, outCaseNameTexts: string[], outCaseFieldCounts: int[], outFieldNameTexts: string[], outFieldTypeTexts: string[], outTypeParamTexts: string[], outUnionNameTexts: string[], outWhereOwnerTexts: string[], outWhereItemCodes: int[], outWhereTypeTexts: string[], outResult: int[]): int {
     tokens := new ColumnarUnionTokenTable(tokenKinds, tokenStarts, tokenValueLengths, count)
-    scratch := new ColumnarUnionScratchTable(new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1))
+    scratch := new ColumnarUnionScratchTable(new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)))
     outputs := new ColumnarUnionTextOutputTable(outCaseNameTexts, outCaseFieldCounts, outFieldNameTexts, outFieldTypeTexts, outTypeParamTexts, outUnionNameTexts, outWhereOwnerTexts, outWhereItemCodes, outWhereTypeTexts)
     result := new ColumnarUnionResultTable(outResult)
     return ParseColumnarUnionInfoCore(source, tokens, unionIndex, scratch, outputs, result)
@@ -273,7 +273,7 @@ func ParseColumnarUnionInfoInto(source: string, tokenKinds: int[], tokenStarts: 
 
 func ParseColumnarUnionInfoCore(source: string, tokens: ColumnarUnionTokenTable, unionIndex: int, scratch: ColumnarUnionScratchTable, outputs: ColumnarUnionTextOutputTable, result: ColumnarUnionResultTable): int {
     declarationTokens := new ParserDeclarationTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths)
-    unionWhere := new ParserDeclarationWhereTable(new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1))
+    unionWhere := new ParserDeclarationWhereTable(new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
     decl := new UnionDeclarationTable(scratch.CaseNameStarts, scratch.CaseNameLengths, outputs.CaseFieldCounts, scratch.FieldNameStarts, scratch.FieldNameLengths, scratch.FieldTypeStarts, scratch.FieldTypeLengths, scratch.TypeParamStarts, scratch.TypeParamLengths, unionWhere)
     declarationResult := new ParserDeclarationResultTable(result.Values)
     caseCount := ParseUnionDeclarationCore(declarationTokens, tokens.Count, unionIndex, decl, declarationResult)
@@ -289,7 +289,11 @@ func ParseColumnarUnionInfoCore(source: string, tokens: ColumnarUnionTokenTable,
         i = i + 1
     }
 
-    if outputs.UnionNameTexts.Length < 1 || caseCount > outputs.CaseNameTexts.Length || fieldCount > outputs.FieldNameTexts.Length || fieldCount > outputs.FieldTypeTexts.Length || typeParamCount > outputs.TypeParamTexts.Length {
+    ColumnarScratch.Require(outputs.CaseNameTexts, caseCount)
+    ColumnarScratch.Require(outputs.FieldNameTexts, fieldCount)
+    ColumnarScratch.Require(outputs.FieldTypeTexts, fieldCount)
+    ColumnarScratch.Require(outputs.TypeParamTexts, typeParamCount)
+    if outputs.UnionNameTexts.Length < 1 {
         return -1
     }
 
@@ -318,9 +322,9 @@ func ParseColumnarUnionInfoCore(source: string, tokens: ColumnarUnionTokenTable,
         unionWhereCount = result.Values[5]
     }
 
-    if unionWhereCount > outputs.WhereOwnerTexts.Length || unionWhereCount > outputs.WhereItemCodes.Length || unionWhereCount > outputs.WhereTypeTexts.Length {
-        return -1
-    }
+    ColumnarScratch.Require(outputs.WhereOwnerTexts, unionWhereCount)
+    ColumnarScratch.Require(outputs.WhereItemCodes, unionWhereCount)
+    ColumnarScratch.Require(outputs.WhereTypeTexts, unionWhereCount)
 
     w := 0
     while w < unionWhereCount {
@@ -329,8 +333,8 @@ func ParseColumnarUnionInfoCore(source: string, tokens: ColumnarUnionTokenTable,
             return -1
         }
 
-        outputs.WhereOwnerTexts[w] = ownerName
-        outputs.WhereItemCodes[w] = decl.Where.ItemCodes[w]
+        ColumnarScratch.Write(outputs.WhereOwnerTexts, w, ownerName)
+        ColumnarScratch.Write(outputs.WhereItemCodes, w, decl.Where.ItemCodes[w])
         constraintText := ""
         if decl.Where.ItemCodes[w] == 0 {
             constraintText = ParserDeclarationCanonicalTypeText(source, decl.Where.TypeStarts[w], decl.Where.TypeLengths[w])
@@ -339,7 +343,7 @@ func ParseColumnarUnionInfoCore(source: string, tokens: ColumnarUnionTokenTable,
             }
         }
 
-        outputs.WhereTypeTexts[w] = constraintText
+        ColumnarScratch.Write(outputs.WhereTypeTexts, w, constraintText)
         w = w + 1
     }
 
@@ -350,7 +354,7 @@ func ParseColumnarUnionInfoCore(source: string, tokens: ColumnarUnionTokenTable,
             return -1
         }
 
-        outputs.TypeParamTexts[i] = text
+        ColumnarScratch.Write(outputs.TypeParamTexts, i, text)
         i = i + 1
     }
 
@@ -361,7 +365,7 @@ func ParseColumnarUnionInfoCore(source: string, tokens: ColumnarUnionTokenTable,
             return -1
         }
 
-        outputs.CaseNameTexts[i] = text
+        ColumnarScratch.Write(outputs.CaseNameTexts, i, text)
         i = i + 1
     }
 
@@ -377,8 +381,8 @@ func ParseColumnarUnionInfoCore(source: string, tokens: ColumnarUnionTokenTable,
             return -1
         }
 
-        outputs.FieldNameTexts[i] = fieldName
-        outputs.FieldTypeTexts[i] = fieldType
+        ColumnarScratch.Write(outputs.FieldNameTexts, i, fieldName)
+        ColumnarScratch.Write(outputs.FieldTypeTexts, i, fieldType)
         i = i + 1
     }
 
@@ -438,9 +442,7 @@ func ColumnarUnionIsValueStructEmittable(caseFieldCounts: int[], caseCount: int,
         return 0
     }
 
-    if caseCount > caseFieldCounts.Length {
-        return 0
-    }
+    ColumnarScratch.Require(caseFieldCounts, caseCount)
 
     i := 0
     while i < caseCount {
@@ -456,7 +458,7 @@ func ColumnarUnionIsValueStructEmittable(caseFieldCounts: int[], caseCount: int,
 
 func ParseColumnarEnumInfoInto(source: string, tokenKinds: int[], tokenStarts: int[], tokenValueLengths: int[], count: int, enumIndex: int, outNameTexts: string[], outMemberValues: int[], outMemberStringValues: string[], outEnumNameTexts: string[], outResult: int[], outMemberDeclTokens: int[]): int {
     tokens := new ColumnarEnumTokenTable(tokenKinds, tokenStarts, tokenValueLengths, count)
-    scratch := new ColumnarEnumMemberScratchTable(new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), outMemberDeclTokens)
+    scratch := new ColumnarEnumMemberScratchTable(new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), outMemberDeclTokens)
     outputs := new ColumnarEnumTextOutputTable(outNameTexts, outMemberValues, outMemberStringValues, outEnumNameTexts)
     result := new ColumnarEnumResultTable(outResult)
     return ParseColumnarEnumInfoCore(source, tokens, enumIndex, scratch, outputs, result)
@@ -493,7 +495,8 @@ func ParseColumnarEnumInfoCore(source: string, tokens: ColumnarEnumTokenTable, e
         return -1
     }
 
-    if outputs.EnumNameTexts.Length < 1 || memberCount > outputs.MemberNameTexts.Length {
+    ColumnarScratch.Require(outputs.MemberNameTexts, memberCount)
+    if outputs.EnumNameTexts.Length < 1 {
         return -1
     }
 
@@ -521,7 +524,7 @@ func ParseColumnarEnumInfoCore(source: string, tokens: ColumnarEnumTokenTable, e
             return -1
         }
 
-        outputs.MemberNameTexts[i] = memberName
+        ColumnarScratch.Write(outputs.MemberNameTexts, i, memberName)
         i = i + 1
     }
 
@@ -593,7 +596,8 @@ func ColumnarEnumValueTokenKind(tokens: ColumnarEnumTokenTable, valueStart: int)
 }
 
 func ColumnarEnumStringMemberValues(source: string, scratch: ColumnarEnumMemberScratchTable, memberCount: int, outputs: ColumnarEnumTextOutputTable): bool {
-    if memberCount < 0 || memberCount > outputs.MemberStringValues.Length {
+    ColumnarScratch.Require(outputs.MemberStringValues, memberCount)
+    if memberCount < 0 {
         return false
     }
 
@@ -610,7 +614,7 @@ func ColumnarEnumStringMemberValues(source: string, scratch: ColumnarEnumMemberS
             return false
         }
 
-        outputs.MemberStringValues[i] = valueText
+        ColumnarScratch.Write(outputs.MemberStringValues, i, valueText)
         i = i + 1
     }
 
@@ -619,7 +623,7 @@ func ColumnarEnumStringMemberValues(source: string, scratch: ColumnarEnumMemberS
 
 func ParseColumnarInterfaceInfoInto(source: string, tokenKinds: int[], tokenStarts: int[], tokenValueLengths: int[], count: int, interfaceIndex: int, outMethodFuncIndices: int[], outBaseNameTexts: string[], outInterfaceNameTexts: string[], outMethodNameTexts: string[], outMethodReturnTexts: string[], outMethodParamCounts: int[], outMethodBodyFlags: int[], outMethodParamNameTexts: string[], outMethodParamTypeTexts: string[], outMethodParamModifierKinds: int[], outTypeParamTexts: string[], outWhereOwnerTexts: string[], outWhereItemCodes: int[], outWhereTypeTexts: string[], outResult: int[], outEventNameTexts: string[], outEventTypeTexts: string[], outPropertyNameTexts: string[], outPropertyTypeTexts: string[]): int {
     tokens := new ColumnarInterfaceTokenTable(tokenKinds, tokenStarts, tokenValueLengths, count)
-    scratch := new ColumnarInterfaceBaseScratchTable(new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1))
+    scratch := new ColumnarInterfaceBaseScratchTable(new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)))
     outputs := new ColumnarInterfaceOutputTable(outMethodFuncIndices, outBaseNameTexts, outInterfaceNameTexts, outMethodNameTexts, outMethodReturnTexts, outMethodParamCounts, outMethodBodyFlags, outMethodParamNameTexts, outMethodParamTypeTexts, outMethodParamModifierKinds, outTypeParamTexts, outWhereOwnerTexts, outWhereItemCodes, outWhereTypeTexts, outEventNameTexts, outEventTypeTexts, outPropertyNameTexts, outPropertyTypeTexts)
     result := new ColumnarInterfaceResultTable(outResult)
     return ParseColumnarInterfaceInfoCore(source, tokens, interfaceIndex, scratch, outputs, result)
@@ -629,14 +633,14 @@ func ParseColumnarInterfaceInfoCore(source: string, tokens: ColumnarInterfaceTok
     signatureTokens := new ParserTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths, source)
     baseOutputs := new InterfaceSignatureBaseOutputTable(scratch.BaseNameStarts, scratch.BaseNameLengths, outputs.BaseNameTexts, outputs.InterfaceNameTexts, outputs.TypeParamTexts, outputs.WhereOwnerTexts, outputs.WhereItemCodes, outputs.WhereTypeTexts, outputs.EventNameTexts, outputs.EventTypeTexts, outputs.PropertyNameTexts, outputs.PropertyTypeTexts)
     methodOutputs := new InterfaceSignatureMethodOutputTable(outputs.MethodFuncIndices, outputs.MethodNameTexts, outputs.MethodReturnTexts, outputs.MethodParamCounts, outputs.MethodBodyFlags, outputs.MethodParamNameTexts, outputs.MethodParamTypeTexts, outputs.MethodParamModifierKinds)
-    typeStack := new ParserArgumentStack(new int[](tokens.Count + 1))
-    nodes := new ParserNodeTable(new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1))
-    children := new ParserChildIndexTable(new int[](tokens.Count + 1))
+    typeStack := new ParserArgumentStack(new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
+    nodes := new ParserNodeTable(new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
+    children := new ParserChildIndexTable(new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
     canonicalNodes := new TypeReferenceCanonicalTable(nodes.Kinds, nodes.ValueStarts, nodes.ValueLengths, nodes.ChildStart, nodes.ChildCount, children.Indices)
     tupleNodes := new InterfaceSignatureTupleNodeTable(nodes.Kinds, nodes.ChildStart, nodes.ChildCount, children.Indices)
-    parameters := new ParserFunctionParameterTable(new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1))
-    typeParams := new ParserFunctionTypeParameterTable(new int[](tokens.Count + 1), new int[](tokens.Count + 1))
-    whereItems := new ParserFunctionWhereTable(new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1))
+    parameters := new ParserFunctionParameterTable(new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
+    typeParams := new ParserFunctionTypeParameterTable(new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
+    whereItems := new ParserFunctionWhereTable(new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
     signatureResult := new ParserResultTable(new int[](8))
     interfaceResult := new ParserResultTable(result.Values)
     methodCount := ParseInterfaceDeclarationSignatureInfoCore(source, signatureTokens, tokens.Count, interfaceIndex, baseOutputs, methodOutputs, typeStack, nodes, children, canonicalNodes, tupleNodes, parameters, typeParams, whereItems, signatureResult, interfaceResult)
@@ -733,7 +737,9 @@ func ColumnarInterfaceMethodNamesDistinct(outputs: ColumnarInterfaceOutputTable,
 // overload. A value member's own name must also be non-empty, which the scan already guarantees and
 // this re-reads so a malformed row cannot reach the emitter.
 func ColumnarInterfaceMemberNamesDistinct(outputs: ColumnarInterfaceOutputTable, methodCount: int, eventCount: int, propertyCount: int): int {
-    if eventCount < 0 || propertyCount < 0 || eventCount > outputs.EventNameTexts.Length || propertyCount > outputs.PropertyNameTexts.Length {
+    ColumnarScratch.Require(outputs.EventNameTexts, eventCount)
+    ColumnarScratch.Require(outputs.PropertyNameTexts, propertyCount)
+    if eventCount < 0 || propertyCount < 0 {
         return 0
     }
 
@@ -822,7 +828,7 @@ func ColumnarInterfaceMethodParamNamesDistinct(outputs: ColumnarInterfaceOutputT
 
 func InterfaceDefaultMethodLocalFunctionStatus(source: string, tokens: ColumnarInterfaceTokenTable, outputs: ColumnarInterfaceOutputTable, methodCount: int): int {
     functionTokens := new ColumnarFunctionTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths, tokens.Count)
-    cap := tokens.Count + 1
+    cap := ColumnarScratch.Capacity(tokens.Count + 1)
     signatureOutputs := new ColumnarFunctionSignatureOutputTable(new string[](1), new string[](1), new string[](cap), new string[](cap), new int[](cap), new int[](cap), new string[](cap), new int[](cap), new string[](cap), new string[](cap), new string[](1), new string[](cap), new string[](cap), new int[](cap), new int[](cap), new string[](cap))
     body := new ColumnarFunctionBodyTable(new int[](cap), new int[](cap), new int[](cap), new int[](cap), new int[](cap), new int[](cap), new int[](cap), new int[](cap))
     locals := new ColumnarFunctionLocalTable(new int[](cap), new int[](cap))
@@ -959,7 +965,7 @@ func ParseColumnarPropertyInfoCore(source: string, tokens: ColumnarPropertyToken
 func ColumnarPropertyDirectLocalFunctionStatus(tokens: ColumnarPropertyTokenTable, body: ColumnarPropertyBodyTable, rootBlock: int): int {
     localTokens := new LocalFunctionTokenTable(tokens.Kinds, tokens.Starts, tokens.Count)
     localNodes := new LocalFunctionNodeTable(body.NodeKinds, body.ValueStarts, body.ChildStart, body.ChildCount, body.ChildIndices)
-    cap := tokens.Count + 1
+    cap := ColumnarScratch.Capacity(tokens.Count + 1)
     localResults := new LocalFunctionResultTable(new int[](cap), new int[](cap))
     localFunctionCount := DirectLocalFunctionTokenIndicesCore(localTokens, localNodes, rootBlock, localResults)
     if localFunctionCount < 0 {

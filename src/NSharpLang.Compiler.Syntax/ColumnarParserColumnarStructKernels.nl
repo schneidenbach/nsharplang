@@ -126,7 +126,12 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
     typeParamCount := result.Values[7]
     baseNameCount := result.Values[8]
     ctorCount := result.Values[3]
-    if fieldCount < 0 || outputs.StructNameTexts.Length < 1 || fieldCount > outputs.FieldNameTexts.Length || fieldCount > outputs.FieldTypeTexts.Length || fieldCount > outputs.FieldInitTexts.Length || typeParamCount > outputs.TypeParamTexts.Length || baseNameCount > outputs.BaseNameTexts.Length {
+    ColumnarScratch.Require(outputs.FieldNameTexts, fieldCount)
+    ColumnarScratch.Require(outputs.FieldTypeTexts, fieldCount)
+    ColumnarScratch.Require(outputs.FieldInitTexts, fieldCount)
+    ColumnarScratch.Require(outputs.TypeParamTexts, typeParamCount)
+    ColumnarScratch.Require(outputs.BaseNameTexts, baseNameCount)
+    if fieldCount < 0 || outputs.StructNameTexts.Length < 1 {
         return -1
     }
 
@@ -233,7 +238,7 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
             return -1
         }
 
-        outputs.TypeParamTexts[i] = typeParamName
+        ColumnarScratch.Write(outputs.TypeParamTexts, i, typeParamName)
         i = i + 1
     }
 
@@ -244,7 +249,7 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
             return -1
         }
 
-        outputs.BaseNameTexts[i] = baseName
+        ColumnarScratch.Write(outputs.BaseNameTexts, i, baseName)
         i = i + 1
     }
 
@@ -256,9 +261,9 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
         whereItemCount = result.Values[10]
     }
 
-    if whereItemCount > outputs.WhereOwnerTexts.Length || whereItemCount > outputs.WhereItemCodes.Length || whereItemCount > outputs.WhereTypeTexts.Length {
-        return -1
-    }
+    ColumnarScratch.Require(outputs.WhereOwnerTexts, whereItemCount)
+    ColumnarScratch.Require(outputs.WhereItemCodes, whereItemCount)
+    ColumnarScratch.Require(outputs.WhereTypeTexts, whereItemCount)
 
     i = 0
     while i < whereItemCount {
@@ -267,8 +272,8 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
             return -1
         }
 
-        outputs.WhereOwnerTexts[i] = ownerName
-        outputs.WhereItemCodes[i] = scratch.Where.ItemCodes[i]
+        ColumnarScratch.Write(outputs.WhereOwnerTexts, i, ownerName)
+        ColumnarScratch.Write(outputs.WhereItemCodes, i, scratch.Where.ItemCodes[i])
         constraintText := ""
         if scratch.Where.ItemCodes[i] == 0 {
             constraintText = ParserDeclarationCanonicalTypeText(source, scratch.Where.TypeStarts[i], scratch.Where.TypeLengths[i])
@@ -277,7 +282,7 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
             }
         }
 
-        outputs.WhereTypeTexts[i] = constraintText
+        ColumnarScratch.Write(outputs.WhereTypeTexts, i, constraintText)
         i = i + 1
     }
 
@@ -293,15 +298,15 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
             return -1
         }
 
-        outputs.FieldNameTexts[i] = fieldName
-        outputs.FieldTypeTexts[i] = text
+        ColumnarScratch.Write(outputs.FieldNameTexts, i, fieldName)
+        ColumnarScratch.Write(outputs.FieldTypeTexts, i, text)
         if outputs.FieldInitKinds[i] >= 0 {
             initText := source.Substring(scratch.FieldInitStarts[i], scratch.FieldInitLengths[i])
             if initText.Length == 0 {
                 return -1
             }
 
-            outputs.FieldInitTexts[i] = initText
+            ColumnarScratch.Write(outputs.FieldInitTexts, i, initText)
         }
 
         i = i + 1
@@ -337,7 +342,7 @@ func BuildColumnarStaticInitializerBodyCore(source: string, tokens: ColumnarStru
     expressionTokens := new ParserTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths, source)
     expressionNodes := new ParserExpressionNodeTable(body.NodeKinds, body.ValueStarts, body.ValueLengths, body.ChildStart, body.ChildCount, body.SpanStarts, body.SpanLengths)
     expressionChildren := new ParserChildIndexTable(body.ChildIndices)
-    expressionStack := new ParserArgumentStack(new int[](tokens.Count + 1))
+    expressionStack := new ParserArgumentStack(new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
     nodeCursor := 0
     childCursor := 0
     statementCount := 0
@@ -375,13 +380,14 @@ func BuildColumnarStaticInitializerBodyCore(source: string, tokens: ColumnarStru
             childCursor,
             cursorResult
         )
-        if statementNode < 0 || statementCount >= statementIndices.Length {
+        ColumnarScratch.Require(statementIndices, statementCount + 1)
+        if statementNode < 0 {
             return -1
         }
 
         nodeCursor = cursorResult.Values[0]
         childCursor = cursorResult.Values[1]
-        statementIndices[statementCount] = statementNode
+        ColumnarScratch.Write(statementIndices, statementCount, statementNode)
         statementCount = statementCount + 1
         if firstInitializerStart < 0 {
             firstInitializerStart = scratch.FieldNameStarts[i]
@@ -395,21 +401,20 @@ func BuildColumnarStaticInitializerBodyCore(source: string, tokens: ColumnarStru
         return 0
     }
 
-    if nodeCursor >= body.NodeKinds.Length || childCursor + statementCount > body.ChildIndices.Length {
-        return -1
-    }
+    ColumnarScratch.Require(body.NodeKinds, nodeCursor + 1)
+    ColumnarScratch.Require(body.ChildIndices, childCursor + statementCount)
 
     root := nodeCursor
-    body.NodeKinds[root] = 25
-    body.ValueStarts[root] = -1
-    body.ValueLengths[root] = 0
-    body.ChildStart[root] = childCursor
-    body.ChildCount[root] = statementCount
-    body.SpanStarts[root] = firstInitializerStart
-    body.SpanLengths[root] = lastInitializerEnd - firstInitializerStart
+    ColumnarScratch.Write(body.NodeKinds, root, 25)
+    ColumnarScratch.Write(body.ValueStarts, root, -1)
+    ColumnarScratch.Write(body.ValueLengths, root, 0)
+    ColumnarScratch.Write(body.ChildStart, root, childCursor)
+    ColumnarScratch.Write(body.ChildCount, root, statementCount)
+    ColumnarScratch.Write(body.SpanStarts, root, firstInitializerStart)
+    ColumnarScratch.Write(body.SpanLengths, root, lastInitializerEnd - firstInitializerStart)
     i = 0
     while i < statementCount {
-        body.ChildIndices[childCursor + i] = statementIndices[i]
+        ColumnarScratch.Write(body.ChildIndices, childCursor + i, statementIndices[i])
         i = i + 1
     }
 
@@ -540,7 +545,7 @@ func ColumnarStructMethodUnsupportedStatus(source: string, tokens: ColumnarStruc
     methodParamCounts := new int[](methodCount + 1)
     methodParamStarts := new int[](methodCount + 1)
     methodNameTexts := new string[](methodCount + 1)
-    methodParamTypeTexts := new string[](ColumnarAccumulatedDeclarationScratchCapacity(tokens.Kinds, tokens.Count, outputs.MethodFuncIndices, methodCount, (tokens.Count + 1) * 4))
+    methodParamTypeTexts := new string[](ColumnarAccumulatedDeclarationScratchCapacity(tokens.Kinds, tokens.Count, outputs.MethodFuncIndices, methodCount, ColumnarScratch.Capacity((tokens.Count + 1) * 4)))
     nextMethodParamType := 0
 
     for i := 0; i < methodCount; i++ {
@@ -569,11 +574,9 @@ func ColumnarStructMethodUnsupportedStatus(source: string, tokens: ColumnarStruc
             return -1
         }
 
-        if nextMethodParamType + paramCount > methodParamTypeTexts.Length {
-            return -1
-        }
+        ColumnarScratch.Require(methodParamTypeTexts, nextMethodParamType + paramCount)
 
-        methodParamCounts[i] = paramCount
+        ColumnarScratch.Write(methodParamCounts, i, paramCount)
         if ColumnarStructMethodFlagIsStatic(outputs.MethodStaticFlags[i]) {
             j := 0
             while j < i {
@@ -622,15 +625,15 @@ func ColumnarStructMethodUnsupportedStatus(source: string, tokens: ColumnarStruc
             }
         }
 
-        methodNameTexts[i] = methodName
-        methodParamStarts[i] = nextMethodParamType
+        ColumnarScratch.Write(methodNameTexts, i, methodName)
+        ColumnarScratch.Write(methodParamStarts, i, nextMethodParamType)
         paramSlot := 0
         while paramSlot < paramCount {
             if signatureOutputs.ParamTypeTexts[paramSlot] == "" {
                 return -1
             }
 
-            methodParamTypeTexts[nextMethodParamType + paramSlot] = signatureOutputs.ParamTypeTexts[paramSlot]
+            ColumnarScratch.Write(methodParamTypeTexts, nextMethodParamType + paramSlot, signatureOutputs.ParamTypeTexts[paramSlot])
             paramSlot = paramSlot + 1
         }
 
@@ -649,7 +652,7 @@ func ColumnarStructConstructorUnsupportedStatus(source: string, tokens: Columnar
     localResults := new LocalFunctionResultTable(new int[](cap), new int[](cap))
     ctorParamCounts := new int[](ctorCount + 1)
     ctorParamStarts := new int[](ctorCount + 1)
-    ctorParamTypeTexts := new string[](ColumnarAccumulatedDeclarationScratchCapacity(tokens.Kinds, tokens.Count, outputs.CtorIndices, ctorCount, (tokens.Count + 1) * 4))
+    ctorParamTypeTexts := new string[](ColumnarAccumulatedDeclarationScratchCapacity(tokens.Kinds, tokens.Count, outputs.CtorIndices, ctorCount, ColumnarScratch.Capacity((tokens.Count + 1) * 4)))
     nextCtorParamType := 0
 
     for i := 0; i < ctorCount; i++ {
@@ -681,19 +684,17 @@ func ColumnarStructConstructorUnsupportedStatus(source: string, tokens: Columnar
             previousCtor = previousCtor + 1
         }
 
-        if nextCtorParamType + paramCount > ctorParamTypeTexts.Length {
-            return -1
-        }
+        ColumnarScratch.Require(ctorParamTypeTexts, nextCtorParamType + paramCount)
 
-        ctorParamCounts[i] = paramCount
-        ctorParamStarts[i] = nextCtorParamType
+        ColumnarScratch.Write(ctorParamCounts, i, paramCount)
+        ColumnarScratch.Write(ctorParamStarts, i, nextCtorParamType)
         paramSlot := 0
         while paramSlot < paramCount {
             if signatureOutputs.ParamTypeTexts[paramSlot] == "" {
                 return -1
             }
 
-            ctorParamTypeTexts[nextCtorParamType + paramSlot] = signatureOutputs.ParamTypeTexts[paramSlot]
+            ColumnarScratch.Write(ctorParamTypeTexts, nextCtorParamType + paramSlot, signatureOutputs.ParamTypeTexts[paramSlot])
             paramSlot = paramSlot + 1
         }
 

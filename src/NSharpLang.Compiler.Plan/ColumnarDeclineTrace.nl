@@ -88,6 +88,24 @@ class ColumnarDeclineTrace {
         }
     }
 
+    // A position in this thread's trace, and the rollback to it: an owner that abandons an attempt
+    // (a parse that exhausted its scratch and runs again) drops the records the attempt made, so the
+    // retry's records are not reported twice.
+    static func Mark(): int {
+        records := ColumnarDeclineTrace.Records
+        if records == null {
+            return 0
+        }
+        return records.Count
+    }
+
+    static func RollbackTo(mark: int) {
+        records := ColumnarDeclineTrace.Records
+        if records != null && records.Count > mark {
+            records.RemoveRange(mark, records.Count - mark)
+        }
+    }
+
     static func Snapshot(): IReadOnlyList<ColumnarDeclineReason> {
         records := ColumnarDeclineTrace.Records
         if records == null {

@@ -42,8 +42,8 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 return -1
             }
 
-            decl.TypeParamStarts[typeParamCount] = tokens.Starts[pos]
-            decl.TypeParamLengths[typeParamCount] = tokens.ValueLengths[pos]
+            ColumnarScratch.Write(decl.TypeParamStarts, typeParamCount, tokens.Starts[pos])
+            ColumnarScratch.Write(decl.TypeParamLengths, typeParamCount, tokens.ValueLengths[pos])
             typeParamCount = typeParamCount + 1
             pos = pos + 1
 
@@ -71,10 +71,10 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
 
     result.Values[7] = typeParamCount
 
-    primaryParameters := new PrimaryConstructorParameterTable(new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1))
+    primaryParameters := new PrimaryConstructorParameterTable(new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)))
     primaryResult := new ParserDeclarationResultTable(new int[](1))
     primaryCtorParamCount := 0
-    primaryAssignedFlags := new int[](count + 1)
+    primaryAssignedFlags := new int[](ColumnarScratch.Capacity(count + 1))
     if pos < count && tokens.Kinds[pos] == 127 {
         primaryCtorParamCount = ParsePrimaryConstructorParameterSpansCore(source, tokens, count, pos, primaryParameters, primaryResult)
         if primaryCtorParamCount < 0 {
@@ -103,8 +103,8 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 return -1
             }
 
-            decl.BaseNameStarts[baseNameCount] = baseTypeResult.Values[0]
-            decl.BaseNameLengths[baseNameCount] = baseTypeResult.Values[1]
+            ColumnarScratch.Write(decl.BaseNameStarts, baseNameCount, baseTypeResult.Values[0])
+            ColumnarScratch.Write(decl.BaseNameLengths, baseNameCount, baseTypeResult.Values[1])
             if baseNameCount == 0 {
                 result.Values[5] = baseTypeResult.Values[0]
                 result.Values[6] = baseTypeResult.Values[1]
@@ -206,8 +206,8 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 return -1
             }
         } else if tokens.Kinds[memberStart] == 0 && memberStart + 3 < count && tokens.Kinds[memberStart + 1] == 122 && tokens.Kinds[memberStart + 2] == 0 && tokens.Kinds[memberStart + 3] == 129 {
-            decl.PropIndices[propCount] = memberStart
-            decl.PropStaticFlags[propCount] = memberModifiers.Values[0] | (memberModifiers.Values[4] * 2) | (memberModifiers.Values[5] * 4) | ParseDeclarationMemberPropertyModifierBits(memberModifiers)
+            ColumnarScratch.Write(decl.PropIndices, propCount, memberStart)
+            ColumnarScratch.Write(decl.PropStaticFlags, propCount, memberModifiers.Values[0] | (memberModifiers.Values[4] * 2) | (memberModifiers.Values[5] * 4) | ParseDeclarationMemberPropertyModifierBits(memberModifiers))
             propCount = propCount + 1
             pos = memberStart + 3
 
@@ -240,8 +240,8 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
             // `event` IS CONTEXTUAL. A field spelled `event` is `event: Type` — a `:` where this arm
             // requires a NAME — so the two shapes cannot be confused, and `event` keeps working as an
             // ordinary identifier everywhere else in the language.
-            decl.FieldNameStarts[fieldCount] = tokens.Starts[memberStart + 1]
-            decl.FieldNameLengths[fieldCount] = tokens.ValueLengths[memberStart + 1]
+            ColumnarScratch.Write(decl.FieldNameStarts, fieldCount, tokens.Starts[memberStart + 1])
+            ColumnarScratch.Write(decl.FieldNameLengths, fieldCount, tokens.ValueLengths[memberStart + 1])
             pos = memberStart + 3
 
             pos = ParseDeclarationTypeSpanCore(tokens, count, pos, fieldTypeResult)
@@ -249,14 +249,14 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 return -1
             }
 
-            decl.FieldTypeStarts[fieldCount] = fieldTypeResult.Values[0]
-            decl.FieldTypeLengths[fieldCount] = fieldTypeResult.Values[1]
-            decl.FieldStaticFlags[fieldCount] = ParseDeclarationMemberFieldModifierWord(memberModifiers) | 256
-            decl.FieldInitKinds[fieldCount] = -1
-            decl.FieldInitStarts[fieldCount] = -1
-            decl.FieldInitLengths[fieldCount] = 0
-            decl.FieldInitTokens[fieldCount] = -1
-            decl.FieldDeclTokens[fieldCount] = memberStart + 1
+            ColumnarScratch.Write(decl.FieldTypeStarts, fieldCount, fieldTypeResult.Values[0])
+            ColumnarScratch.Write(decl.FieldTypeLengths, fieldCount, fieldTypeResult.Values[1])
+            ColumnarScratch.Write(decl.FieldStaticFlags, fieldCount, ParseDeclarationMemberFieldModifierWord(memberModifiers) | 256)
+            ColumnarScratch.Write(decl.FieldInitKinds, fieldCount, -1)
+            ColumnarScratch.Write(decl.FieldInitStarts, fieldCount, -1)
+            ColumnarScratch.Write(decl.FieldInitLengths, fieldCount, 0)
+            ColumnarScratch.Write(decl.FieldInitTokens, fieldCount, -1)
+            ColumnarScratch.Write(decl.FieldDeclTokens, fieldCount, memberStart + 1)
             fieldCount = fieldCount + 1
         } else {
             if tokens.Kinds[memberStart] != 0 {
@@ -267,8 +267,8 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
             // an explicit interface implementation of a value member — so the `:` is looked for past
             // the whole name rather than one token in.
             memberNameEnd := ParseDeclarationMemberNameEnd(tokens, count, memberStart)
-            decl.FieldNameStarts[fieldCount] = tokens.Starts[memberStart]
-            decl.FieldNameLengths[fieldCount] = ParseDeclarationMemberNameSpanLength(tokens, memberStart, memberNameEnd)
+            ColumnarScratch.Write(decl.FieldNameStarts, fieldCount, tokens.Starts[memberStart])
+            ColumnarScratch.Write(decl.FieldNameLengths, fieldCount, ParseDeclarationMemberNameSpanLength(tokens, memberStart, memberNameEnd))
             pos = memberNameEnd
 
             if pos >= count || tokens.Kinds[pos] != 122 {
@@ -282,18 +282,18 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 return -1
             }
 
-            decl.FieldTypeStarts[fieldCount] = fieldTypeResult.Values[0]
-            decl.FieldTypeLengths[fieldCount] = fieldTypeResult.Values[1]
-            decl.FieldStaticFlags[fieldCount] = ParseDeclarationMemberFieldModifierWord(memberModifiers)
-            decl.FieldInitKinds[fieldCount] = -1
-            decl.FieldInitStarts[fieldCount] = -1
-            decl.FieldInitLengths[fieldCount] = 0
-            decl.FieldInitTokens[fieldCount] = -1
-            decl.FieldDeclTokens[fieldCount] = memberStart
+            ColumnarScratch.Write(decl.FieldTypeStarts, fieldCount, fieldTypeResult.Values[0])
+            ColumnarScratch.Write(decl.FieldTypeLengths, fieldCount, fieldTypeResult.Values[1])
+            ColumnarScratch.Write(decl.FieldStaticFlags, fieldCount, ParseDeclarationMemberFieldModifierWord(memberModifiers))
+            ColumnarScratch.Write(decl.FieldInitKinds, fieldCount, -1)
+            ColumnarScratch.Write(decl.FieldInitStarts, fieldCount, -1)
+            ColumnarScratch.Write(decl.FieldInitLengths, fieldCount, 0)
+            ColumnarScratch.Write(decl.FieldInitTokens, fieldCount, -1)
+            ColumnarScratch.Write(decl.FieldDeclTokens, fieldCount, memberStart)
 
             if pos < count && tokens.Kinds[pos] == 129 {
-                decl.PropIndices[propCount] = memberStart
-                decl.PropStaticFlags[propCount] = memberModifiers.Values[0] | (memberModifiers.Values[4] * 2) | (memberModifiers.Values[5] * 4) | ParseDeclarationMemberPropertyModifierBits(memberModifiers)
+                ColumnarScratch.Write(decl.PropIndices, propCount, memberStart)
+                ColumnarScratch.Write(decl.PropStaticFlags, propCount, memberModifiers.Values[0] | (memberModifiers.Values[4] * 2) | (memberModifiers.Values[5] * 4) | ParseDeclarationMemberPropertyModifierBits(memberModifiers))
                 propCount = propCount + 1
 
                 pdepth := 0
@@ -319,8 +319,8 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
             }
 
             if pos < count && tokens.Kinds[pos] == 120 {
-                decl.PropIndices[propCount] = memberStart
-                decl.PropStaticFlags[propCount] = memberModifiers.Values[0] | (memberModifiers.Values[4] * 2) | (memberModifiers.Values[5] * 4) | ParseDeclarationMemberPropertyModifierBits(memberModifiers)
+                ColumnarScratch.Write(decl.PropIndices, propCount, memberStart)
+                ColumnarScratch.Write(decl.PropStaticFlags, propCount, memberModifiers.Values[0] | (memberModifiers.Values[4] * 2) | (memberModifiers.Values[5] * 4) | ParseDeclarationMemberPropertyModifierBits(memberModifiers))
                 propCount = propCount + 1
                 pos = ParseDeclarationExpressionBodyEndCore(source, tokens, count, pos)
                 if pos < 0 {
@@ -359,7 +359,7 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 if initKind == 0 && initEnd == pos + 1 {
                     primaryParamIndex := PrimaryConstructorParameterIndexOf(source, primaryParameters, primaryCtorParamCount, initStart, initLength)
                     if primaryParamIndex >= 0 {
-                        primaryAssignedFlags[primaryParamIndex] = 1
+                        ColumnarScratch.Write(primaryAssignedFlags, primaryParamIndex, 1)
                     }
                 }
 
@@ -367,10 +367,10 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 pos = initEnd - 1
 
                 if memberModifiers.Values[0] == 1 {
-                    decl.FieldInitKinds[fieldCount] = initKind
-                    decl.FieldInitStarts[fieldCount] = initStart
-                    decl.FieldInitLengths[fieldCount] = initLength
-                    decl.FieldInitTokens[fieldCount] = initTokenIndex
+                    ColumnarScratch.Write(decl.FieldInitKinds, fieldCount, initKind)
+                    ColumnarScratch.Write(decl.FieldInitStarts, fieldCount, initStart)
+                    ColumnarScratch.Write(decl.FieldInitLengths, fieldCount, initLength)
+                    ColumnarScratch.Write(decl.FieldInitTokens, fieldCount, initTokenIndex)
                 } else {
                     hasInstanceInitializer = 1
                 }
@@ -386,16 +386,16 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
         paramIndex := 0
         while paramIndex < primaryCtorParamCount {
             if primaryAssignedFlags[paramIndex] == 0 && StructDeclarationFieldIndexOf(source, decl, fieldCount, primaryParameters.NameStarts[paramIndex], primaryParameters.NameLengths[paramIndex]) < 0 {
-                decl.FieldNameStarts[fieldCount] = primaryParameters.NameStarts[paramIndex]
-                decl.FieldNameLengths[fieldCount] = primaryParameters.NameLengths[paramIndex]
-                decl.FieldTypeStarts[fieldCount] = primaryParameters.TypeStarts[paramIndex]
-                decl.FieldTypeLengths[fieldCount] = primaryParameters.TypeLengths[paramIndex]
-                decl.FieldStaticFlags[fieldCount] = 0
-                decl.FieldInitKinds[fieldCount] = -1
-                decl.FieldInitStarts[fieldCount] = -1
-                decl.FieldInitLengths[fieldCount] = 0
-                decl.FieldInitTokens[fieldCount] = -1
-                decl.FieldDeclTokens[fieldCount] = -1
+                ColumnarScratch.Write(decl.FieldNameStarts, fieldCount, primaryParameters.NameStarts[paramIndex])
+                ColumnarScratch.Write(decl.FieldNameLengths, fieldCount, primaryParameters.NameLengths[paramIndex])
+                ColumnarScratch.Write(decl.FieldTypeStarts, fieldCount, primaryParameters.TypeStarts[paramIndex])
+                ColumnarScratch.Write(decl.FieldTypeLengths, fieldCount, primaryParameters.TypeLengths[paramIndex])
+                ColumnarScratch.Write(decl.FieldStaticFlags, fieldCount, 0)
+                ColumnarScratch.Write(decl.FieldInitKinds, fieldCount, -1)
+                ColumnarScratch.Write(decl.FieldInitStarts, fieldCount, -1)
+                ColumnarScratch.Write(decl.FieldInitLengths, fieldCount, 0)
+                ColumnarScratch.Write(decl.FieldInitTokens, fieldCount, -1)
+                ColumnarScratch.Write(decl.FieldDeclTokens, fieldCount, -1)
                 fieldCount = fieldCount + 1
             }
 
@@ -420,7 +420,7 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
     ctorCount := 0
     syntheticCtorNeeded := primaryCtorParamCount > 0 || hasInstanceInitializer == 1
     if syntheticCtorNeeded {
-        decl.CtorIndices[ctorCount] = structIndex
+        ColumnarScratch.Write(decl.CtorIndices, ctorCount, structIndex)
         ctorCount = ctorCount + 1
     }
 
@@ -454,10 +454,10 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 // method attributes and no IL. A `static abstract` member has no slot to be abstract
                 // in, so it falls through to the native-import gate and declines there.
                 if ColumnarStructMethodFlagIsAbstract(methodFlags) && !ColumnarStructMethodFlagIsStatic(methodFlags) {
-                    decl.MethodFuncIndices[methodCount] = memberStart
-                    decl.MethodStaticFlags[methodCount] = methodFlags
+                    ColumnarScratch.Write(decl.MethodFuncIndices, methodCount, memberStart)
+                    ColumnarScratch.Write(decl.MethodStaticFlags, methodCount, methodFlags)
                     if decl.MethodModifierFlags.Length > methodCount {
-                        decl.MethodModifierFlags[methodCount] = methodFlags
+                        ColumnarScratch.Write(decl.MethodModifierFlags, methodCount, methodFlags)
                     }
 
                     methodCount = methodCount + 1
@@ -470,10 +470,10 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 }
 
                 methodFlags = methodFlags | ColumnarFunctionModifierFlags.NativeImportModifierFlag()
-                decl.MethodFuncIndices[methodCount] = memberStart
-                decl.MethodStaticFlags[methodCount] = methodFlags
+                ColumnarScratch.Write(decl.MethodFuncIndices, methodCount, memberStart)
+                ColumnarScratch.Write(decl.MethodStaticFlags, methodCount, methodFlags)
                 if decl.MethodModifierFlags.Length > methodCount {
-                    decl.MethodModifierFlags[methodCount] = methodFlags
+                    ColumnarScratch.Write(decl.MethodModifierFlags, methodCount, methodFlags)
                 }
 
                 methodCount = methodCount + 1
@@ -481,10 +481,10 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 continue
             }
 
-            decl.MethodFuncIndices[methodCount] = memberStart
-            decl.MethodStaticFlags[methodCount] = methodFlags
+            ColumnarScratch.Write(decl.MethodFuncIndices, methodCount, memberStart)
+            ColumnarScratch.Write(decl.MethodStaticFlags, methodCount, methodFlags)
             if decl.MethodModifierFlags.Length > methodCount {
-                decl.MethodModifierFlags[methodCount] = methodFlags
+                ColumnarScratch.Write(decl.MethodModifierFlags, methodCount, methodFlags)
             }
 
             methodCount = methodCount + 1
@@ -494,7 +494,7 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                 return -1
             }
 
-            decl.CtorIndices[ctorCount] = memberStart
+            ColumnarScratch.Write(decl.CtorIndices, ctorCount, memberStart)
             ctorCount = ctorCount + 1
             pos = memberStart + 1
         } else if ParseDeclarationNestedTypeDeclarationKind(tokens.Kinds[memberStart]) {
@@ -709,13 +709,14 @@ func ParseConstructorChainInfoCore(source: string, tokens: ParserDeclarationToke
     expressionState := new ParserState(pos, 0, 0, 0, 0, 0, source)
     argCount := 0
     while pos < count && tokens.Kinds[pos] != 128 {
-        if argCount >= args.Kinds.Length || argCount >= args.Starts.Length || argCount >= args.Lengths.Length || argCount >= args.Names.Length {
-            return -1
-        }
+        ColumnarScratch.Require(args.Kinds, argCount + 1)
+        ColumnarScratch.Require(args.Starts, argCount + 1)
+        ColumnarScratch.Require(args.Lengths, argCount + 1)
+        ColumnarScratch.Require(args.Names, argCount + 1)
 
-        args.Names[argCount] = ""
+        ColumnarScratch.Write(args.Names, argCount, "")
         if pos + 1 < count && tokens.Kinds[pos] == 0 && tokens.Kinds[pos + 1] == 122 {
-            args.Names[argCount] = source.Substring(tokens.Starts[pos], tokens.ValueLengths[pos])
+            ColumnarScratch.Write(args.Names, argCount, source.Substring(tokens.Starts[pos], tokens.ValueLengths[pos]))
             pos = pos + 2
         }
         argumentStartToken := pos
@@ -733,9 +734,9 @@ func ParseConstructorChainInfoCore(source: string, tokens: ParserDeclarationToke
             return -1
         }
 
-        args.Kinds[argCount] = tokens.Kinds[argumentStartToken]
-        args.Starts[argCount] = expressionNodes.SpanStarts[expressionRoot]
-        args.Lengths[argCount] = expressionNodes.SpanLengths[expressionRoot]
+        ColumnarScratch.Write(args.Kinds, argCount, tokens.Kinds[argumentStartToken])
+        ColumnarScratch.Write(args.Starts, argCount, expressionNodes.SpanStarts[expressionRoot])
+        ColumnarScratch.Write(args.Lengths, argCount, expressionNodes.SpanLengths[expressionRoot])
         argCount = argCount + 1
         pos = expressionState.Pos
 
@@ -787,8 +788,8 @@ func ParseUnionDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, 
                 return -1
             }
 
-            decl.TypeParamStarts[typeParamCount] = tokens.Starts[pos]
-            decl.TypeParamLengths[typeParamCount] = tokens.ValueLengths[pos]
+            ColumnarScratch.Write(decl.TypeParamStarts, typeParamCount, tokens.Starts[pos])
+            ColumnarScratch.Write(decl.TypeParamLengths, typeParamCount, tokens.ValueLengths[pos])
             typeParamCount = typeParamCount + 1
             pos = pos + 1
 
@@ -841,8 +842,8 @@ func ParseUnionDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, 
             return -1
         }
 
-        decl.CaseNameStarts[caseCount] = tokens.Starts[pos]
-        decl.CaseNameLengths[caseCount] = tokens.ValueLengths[pos]
+        ColumnarScratch.Write(decl.CaseNameStarts, caseCount, tokens.Starts[pos])
+        ColumnarScratch.Write(decl.CaseNameLengths, caseCount, tokens.ValueLengths[pos])
         pos = pos + 1
 
         caseFieldCount := 0
@@ -854,8 +855,8 @@ func ParseUnionDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, 
                     return -1
                 }
 
-                decl.FieldNameStarts[totalFields] = tokens.Starts[pos]
-                decl.FieldNameLengths[totalFields] = tokens.ValueLengths[pos]
+                ColumnarScratch.Write(decl.FieldNameStarts, totalFields, tokens.Starts[pos])
+                ColumnarScratch.Write(decl.FieldNameLengths, totalFields, tokens.ValueLengths[pos])
                 pos = pos + 1
 
                 if pos >= count || tokens.Kinds[pos] != 122 {
@@ -868,8 +869,8 @@ func ParseUnionDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, 
                     return -1
                 }
 
-                decl.FieldTypeStarts[totalFields] = tokens.Starts[pos]
-                decl.FieldTypeLengths[totalFields] = tokens.ValueLengths[pos]
+                ColumnarScratch.Write(decl.FieldTypeStarts, totalFields, tokens.Starts[pos])
+                ColumnarScratch.Write(decl.FieldTypeLengths, totalFields, tokens.ValueLengths[pos])
                 pos = pos + 1
 
                 totalFields = totalFields + 1
@@ -893,7 +894,7 @@ func ParseUnionDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, 
             return -1
         }
 
-        decl.CaseFieldCounts[caseCount] = caseFieldCount
+        ColumnarScratch.Write(decl.CaseFieldCounts, caseCount, caseFieldCount)
         caseCount = caseCount + 1
     }
 

@@ -623,7 +623,22 @@ func TokenizeColumnarSourceInto(source: string, rawKinds: int[], rawStarts: int[
         return -1
     }
 
-    rawMetadata := new LexerTokenMetadataTable(new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1))
+    // THE TOKEN TABLES ARE SIZED FROM A PROVEN BOUND, which is why the lexer's hot loops write them
+    // unchecked. Every token but the final Eof consumes at least one character, so a source of `L`
+    // characters lexes to at most `L + 1` raw tokens (`rawMetadata`). Indentation inserts one `{` per
+    // token that starts a deeper line and one `}` per level it closes, and it closes no more levels
+    // than it opened, so the indentation-expanded stream holds at most `3 * (L + 1)` rows; the
+    // indent stack is pushed at most once per token (`L + 2` with its base row); and compaction only
+    // drops rows. The caller's six columns are checked against that bound once, here.
+    expandedRows := 3 * (source.Length + 1)
+    ColumnarScratch.Require(rawKinds, expandedRows)
+    ColumnarScratch.Require(rawStarts, expandedRows)
+    ColumnarScratch.Require(rawValueLengths, expandedRows)
+    ColumnarScratch.Require(compactKinds, expandedRows)
+    ColumnarScratch.Require(compactStarts, expandedRows)
+    ColumnarScratch.Require(compactValueLengths, expandedRows)
+
+    rawMetadata :=new LexerTokenMetadataTable(new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1))
     rawTarget := new LexerCompactTokenMetadataTable(rawKinds, rawStarts, rawValueLengths)
     tokenCount := TokenizeMetadataCore(source, rawMetadata)
     indentStack := new LexerIndentStackTable(new int[](source.Length + 2))

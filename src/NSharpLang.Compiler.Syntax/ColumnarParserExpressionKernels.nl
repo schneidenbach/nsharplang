@@ -451,20 +451,20 @@ class ParserExpressionNodeTable {
 
 func EmitExpressionNode(st: ParserState, nodes: ParserExpressionNodeTable, kind: int, valueStart: int, valueLength: int, childStart: int, childCount: int, spanStart: int, spanLength: int): int {
     id := st.NodeCursor
-    nodes.Kinds[id] = kind
-    nodes.ValueStarts[id] = valueStart
-    nodes.ValueLengths[id] = valueLength
-    nodes.ChildStart[id] = childStart
-    nodes.ChildCount[id] = childCount
-    nodes.SpanStarts[id] = spanStart
-    nodes.SpanLengths[id] = spanLength
+    ColumnarScratch.Write(nodes.Kinds, id, kind)
+    ColumnarScratch.Write(nodes.ValueStarts, id, valueStart)
+    ColumnarScratch.Write(nodes.ValueLengths, id, valueLength)
+    ColumnarScratch.Write(nodes.ChildStart, id, childStart)
+    ColumnarScratch.Write(nodes.ChildCount, id, childCount)
+    ColumnarScratch.Write(nodes.SpanStarts, id, spanStart)
+    ColumnarScratch.Write(nodes.SpanLengths, id, spanLength)
     st.NodeCursor = id + 1
     return id
 }
 
 func AppendExpressionChild(st: ParserState, children: ParserChildIndexTable, childId: int): int {
     slot := st.ChildCursor
-    children.Indices[slot] = childId
+    ColumnarScratch.Write(children.Indices, slot, childId)
     st.ChildCursor = slot + 1
     return slot
 }
@@ -488,7 +488,7 @@ func ParseArrayLiteralExpressionNode(tokens: ParserTokenTable, count: int, st: P
                 return -1
             }
 
-            argStack.Values[st.ArgStackTop] = element
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, element)
             st.ArgStackTop = st.ArgStackTop + 1
 
             if st.Pos < count && tokens.Kinds[st.Pos] == 134 {
@@ -751,7 +751,7 @@ func ParseRelationalPatternNode(tokens: ParserTokenTable, count: int, st: Parser
     if nodes.Kinds[leaf] == 8 && st.Pos < count && tokens.Kinds[st.Pos] == 129 {
         st.Pos = st.Pos + 1
         caseArgBase := st.ArgStackTop
-        argStack.Values[st.ArgStackTop] = leaf
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, leaf)
         st.ArgStackTop = st.ArgStackTop + 1
         while st.Pos < count && tokens.Kinds[st.Pos] != 130 {
             bindNode := ParsePropertyPatternEntryNode(tokens, count, st, argStack, nodes, children, depth + 1)
@@ -760,7 +760,7 @@ func ParseRelationalPatternNode(tokens: ParserTokenTable, count: int, st: Parser
                 return -1
             }
 
-            argStack.Values[st.ArgStackTop] = bindNode
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, bindNode)
             st.ArgStackTop = st.ArgStackTop + 1
             if st.Pos < count && tokens.Kinds[st.Pos] != 130 {
                 if tokens.Kinds[st.Pos] != 134 {
@@ -834,7 +834,7 @@ func ParseObjectPatternNode(tokens: ParserTokenTable, count: int, st: ParserStat
             return -1
         }
 
-        argStack.Values[st.ArgStackTop] = entry
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, entry)
         st.ArgStackTop = st.ArgStackTop + 1
 
         if st.Pos < count && tokens.Kinds[st.Pos] != 130 {
@@ -938,7 +938,7 @@ func ParseListPatternNode(tokens: ParserTokenTable, count: int, st: ParserState,
                 }
             }
 
-            argStack.Values[st.ArgStackTop] = pattern
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, pattern)
             st.ArgStackTop = st.ArgStackTop + 1
 
             if st.Pos < count && tokens.Kinds[st.Pos] == 134 {
@@ -1145,7 +1145,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
             return -1
         }
 
-        argStack.Values[st.ArgStackTop] = matchValue
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, matchValue)
         st.ArgStackTop = st.ArgStackTop + 1
 
         if st.Pos >= count || tokens.Kinds[st.Pos] != 129 {
@@ -1187,7 +1187,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                 matchPattern = EmitExpressionNode(st, nodes, 19, -1, 0, guardChildRun, 2, guardSpanStart, guardSpanEnd - guardSpanStart)
             }
 
-            argStack.Values[st.ArgStackTop] = matchPattern
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, matchPattern)
             st.ArgStackTop = st.ArgStackTop + 1
 
             if st.Pos >= count || tokens.Kinds[st.Pos] != 120 {
@@ -1203,7 +1203,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                 return -1
             }
 
-            argStack.Values[st.ArgStackTop] = matchResult
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, matchResult)
             st.ArgStackTop = st.ArgStackTop + 1
             matchCaseCount = matchCaseCount + 1
 
@@ -1263,7 +1263,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
 
                 st.Pos = st.Pos + 1
                 anonNameNode := EmitExpressionNode(st, nodes, 6, anonNameStart, anonNameLen, -1, 0, anonNameStart, anonNameLen)
-                argStack.Values[st.ArgStackTop] = anonNameNode
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, anonNameNode)
                 st.ArgStackTop = st.ArgStackTop + 1
                 anonValue := ParseLambdaOrAssignmentExpressionNode(tokens, count, st, argStack, nodes, children, depth + 1)
                 if anonValue < 0 {
@@ -1271,7 +1271,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = anonValue
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, anonValue)
                 st.ArgStackTop = st.ArgStackTop + 1
                 if st.Pos < count && tokens.Kinds[st.Pos] == 134 {
                     st.Pos = st.Pos + 1
@@ -1309,7 +1309,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = targetFirstArg
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, targetFirstArg)
                 st.ArgStackTop = st.ArgStackTop + 1
 
                 while st.Pos < count && tokens.Kinds[st.Pos] == 134 {
@@ -1320,7 +1320,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                         return -1
                     }
 
-                    argStack.Values[st.ArgStackTop] = targetNextArg
+                    ColumnarScratch.Write(argStack.Values, st.ArgStackTop, targetNextArg)
                     st.ArgStackTop = st.ArgStackTop + 1
                 }
             }
@@ -1374,9 +1374,9 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
             arrayTypeRoot := EmitExpressionNode(st, nodes, 2, -1, 0, arrayTypeChildRun, 1, nodes.SpanStarts[typeRoot], arrayEnd - nodes.SpanStarts[typeRoot])
 
             sizedArgBase := st.ArgStackTop
-            argStack.Values[st.ArgStackTop] = arrayTypeRoot
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, arrayTypeRoot)
             st.ArgStackTop = st.ArgStackTop + 1
-            argStack.Values[st.ArgStackTop] = lengthExpression
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, lengthExpression)
             st.ArgStackTop = st.ArgStackTop + 1
 
             sizedChildRun := st.ChildCursor
@@ -1397,7 +1397,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
         if st.Pos < count && tokens.Kinds[st.Pos] == 129 && st.Pos != st.UsingBodyBrace {
             st.Pos = st.Pos + 1
             objArgBase := st.ArgStackTop
-            argStack.Values[st.ArgStackTop] = typeRoot
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, typeRoot)
             st.ArgStackTop = st.ArgStackTop + 1
             while st.Pos < count && tokens.Kinds[st.Pos] != 130 {
                 if tokens.Kinds[st.Pos] != 0 {
@@ -1415,7 +1415,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
 
                 st.Pos = st.Pos + 1
                 fieldNameNode := EmitExpressionNode(st, nodes, 6, fieldNameStart, fieldNameLen, -1, 0, fieldNameStart, fieldNameLen)
-                argStack.Values[st.ArgStackTop] = fieldNameNode
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, fieldNameNode)
                 st.ArgStackTop = st.ArgStackTop + 1
                 fieldVal := ParseLambdaOrAssignmentExpressionNode(tokens, count, st, argStack, nodes, children, depth + 1)
                 if fieldVal < 0 {
@@ -1423,7 +1423,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = fieldVal
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, fieldVal)
                 st.ArgStackTop = st.ArgStackTop + 1
                 if st.Pos < count && tokens.Kinds[st.Pos] == 134 {
                     st.Pos = st.Pos + 1
@@ -1465,7 +1465,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
         st.Pos = st.Pos + 1
 
         argBase := st.ArgStackTop
-        argStack.Values[st.ArgStackTop] = typeRoot
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, typeRoot)
         st.ArgStackTop = st.ArgStackTop + 1
 
         if st.Pos < count && tokens.Kinds[st.Pos] != 128 {
@@ -1475,7 +1475,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                 return -1
             }
 
-            argStack.Values[st.ArgStackTop] = firstArg
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, firstArg)
             st.ArgStackTop = st.ArgStackTop + 1
 
             while st.Pos < count && tokens.Kinds[st.Pos] == 134 {
@@ -1486,7 +1486,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = nextArg
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, nextArg)
                 st.ArgStackTop = st.ArgStackTop + 1
             }
         }
@@ -1512,7 +1512,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
         if st.Pos < count && tokens.Kinds[st.Pos] == 129 && st.Pos != st.UsingBodyBrace {
             st.Pos = st.Pos + 1
             initArgBase := st.ArgStackTop
-            argStack.Values[st.ArgStackTop] = newCall
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, newCall)
             st.ArgStackTop = st.ArgStackTop + 1
             while st.Pos < count && tokens.Kinds[st.Pos] != 130 {
                 if tokens.Kinds[st.Pos] != 0 {
@@ -1530,7 +1530,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
 
                 st.Pos = st.Pos + 1
                 initNameNode := EmitExpressionNode(st, nodes, 6, initNameStart, initNameLength, -1, 0, initNameStart, initNameLength)
-                argStack.Values[st.ArgStackTop] = initNameNode
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, initNameNode)
                 st.ArgStackTop = st.ArgStackTop + 1
                 initValue := ParseLambdaOrAssignmentExpressionNode(tokens, count, st, argStack, nodes, children, depth + 1)
                 if initValue < 0 {
@@ -1538,7 +1538,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = initValue
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, initValue)
                 st.ArgStackTop = st.ArgStackTop + 1
                 if st.Pos < count && tokens.Kinds[st.Pos] == 134 {
                     st.Pos = st.Pos + 1
@@ -1652,7 +1652,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
         // (variable arity, exactly like a block/call), then append the contiguous child run after `)`.
         if st.Pos < count && tokens.Kinds[st.Pos] == 134 {
             tupleArgBase := st.ArgStackTop
-            argStack.Values[st.ArgStackTop] = inner
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, inner)
             st.ArgStackTop = st.ArgStackTop + 1
             while st.Pos < count && tokens.Kinds[st.Pos] == 134 {
                 st.Pos = st.Pos + 1
@@ -1677,7 +1677,7 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     tupleElem = EmitExpressionNode(st, nodes, 43, elemNameStart, elemNameLength, elemWrapRun, 1, elemNameStart, nodes.SpanStarts[tupleElem] + nodes.SpanLengths[tupleElem] - elemNameStart)
                 }
 
-                argStack.Values[st.ArgStackTop] = tupleElem
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, tupleElem)
                 st.ArgStackTop = st.ArgStackTop + 1
             }
 
@@ -1903,7 +1903,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                 return -1
             }
 
-            argStack.Values[st.ArgStackTop] = firstReceiverArg
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, firstReceiverArg)
             st.ArgStackTop = st.ArgStackTop + 1
 
             while st.SplitGreaterDepth == 0 && st.Pos < count && tokens.Kinds[st.Pos] == 134 {
@@ -1914,7 +1914,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = nextReceiverArg
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, nextReceiverArg)
                 st.ArgStackTop = st.ArgStackTop + 1
             }
 
@@ -1963,7 +1963,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
 
             st.Pos = pos + 1
             gArgBase := st.ArgStackTop
-            argStack.Values[st.ArgStackTop] = expr
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, expr)
             st.ArgStackTop = st.ArgStackTop + 1
             st.SplitGreaterDepth = 0
             firstTypeArg := ParseExpressionTypeReferenceNode(tokens, count, st, argStack, nodes, children, 0)
@@ -1972,7 +1972,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                 return -1
             }
 
-            argStack.Values[st.ArgStackTop] = firstTypeArg
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, firstTypeArg)
             st.ArgStackTop = st.ArgStackTop + 1
 
             // Owed-`>` discipline (see the type kernel's argument loop): a split `>>` close must not
@@ -1985,7 +1985,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = nextTypeArg
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, nextTypeArg)
                 st.ArgStackTop = st.ArgStackTop + 1
             }
 
@@ -2015,7 +2015,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
             objSpanStart := nodes.SpanStarts[expr]
             st.Pos = pos + 1
             argBase := st.ArgStackTop
-            argStack.Values[st.ArgStackTop] = expr
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, expr)
             st.ArgStackTop = st.ArgStackTop + 1
 
             if st.Pos < count && tokens.Kinds[st.Pos] != 128 {
@@ -2025,7 +2025,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = firstArg
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, firstArg)
                 st.ArgStackTop = st.ArgStackTop + 1
 
                 while st.Pos < count && tokens.Kinds[st.Pos] == 134 {
@@ -2036,7 +2036,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                         return -1
                     }
 
-                    argStack.Values[st.ArgStackTop] = nextArg
+                    ColumnarScratch.Write(argStack.Values, st.ArgStackTop, nextArg)
                     st.ArgStackTop = st.ArgStackTop + 1
                 }
             }
@@ -2068,7 +2068,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
             receiverSpanStart := nodes.SpanStarts[expr]
             st.Pos = pos + 2
             wArgBase := st.ArgStackTop
-            argStack.Values[st.ArgStackTop] = expr
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, expr)
             st.ArgStackTop = st.ArgStackTop + 1
             while st.Pos < count && tokens.Kinds[st.Pos] != 130 {
                 if tokens.Kinds[st.Pos] != 0 {
@@ -2086,7 +2086,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
 
                 st.Pos = st.Pos + 1
                 wNameNode := EmitExpressionNode(st, nodes, 6, wNameStart, wNameLen, -1, 0, wNameStart, wNameLen)
-                argStack.Values[st.ArgStackTop] = wNameNode
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, wNameNode)
                 st.ArgStackTop = st.ArgStackTop + 1
                 wValue := ParseLambdaOrAssignmentExpressionNode(tokens, count, st, argStack, nodes, children, depth + 1)
                 if wValue < 0 {
@@ -2094,7 +2094,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
                     return -1
                 }
 
-                argStack.Values[st.ArgStackTop] = wValue
+                ColumnarScratch.Write(argStack.Values, st.ArgStackTop, wValue)
                 st.ArgStackTop = st.ArgStackTop + 1
                 if st.Pos < count && tokens.Kinds[st.Pos] == 134 {
                     st.Pos = st.Pos + 1
@@ -2906,7 +2906,7 @@ func ParseLambdaOrAssignmentExpressionNode(tokens: ParserTokenTable, count: int,
     argBase := st.ArgStackTop
     if tokens.Kinds[st.Pos] == 0 {
         paramNode := EmitExpressionNode(st, nodes, 6, tokens.Starts[st.Pos], tokens.ValueLengths[st.Pos], -1, 0, tokens.Starts[st.Pos], tokens.ValueLengths[st.Pos])
-        argStack.Values[st.ArgStackTop] = paramNode
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, paramNode)
         st.ArgStackTop = st.ArgStackTop + 1
         st.Pos = st.Pos + 1
     } else {
@@ -2927,7 +2927,7 @@ func ParseLambdaOrAssignmentExpressionNode(tokens: ParserTokenTable, count: int,
             // ValueSpan remains the parameter's identifier. Span includes a written annotation so
             // the emitter can resolve an untargeted typed lambda without inventing a parallel AST.
             paramNode := EmitExpressionNode(st, nodes, 6, tokens.Starts[parameterIndex], tokens.ValueLengths[parameterIndex], -1, 0, tokens.Starts[parameterIndex], parameterSpanEnd - tokens.Starts[parameterIndex])
-            argStack.Values[st.ArgStackTop] = paramNode
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, paramNode)
             st.ArgStackTop = st.ArgStackTop + 1
             if st.Pos < count && tokens.Kinds[st.Pos] == 134 {
                 st.Pos = st.Pos + 1
@@ -2960,7 +2960,7 @@ func ParseLambdaOrAssignmentExpressionNode(tokens: ParserTokenTable, count: int,
         return -1
     }
 
-    argStack.Values[st.ArgStackTop] = body
+    ColumnarScratch.Write(argStack.Values, st.ArgStackTop, body)
     st.ArgStackTop = st.ArgStackTop + 1
 
     childRunStart := st.ChildCursor

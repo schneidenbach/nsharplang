@@ -33,8 +33,8 @@ func ParseInterfaceDeclarationCore(source: string, tokens: ParserDeclarationToke
                 return -1
             }
 
-            decl.TypeParamStarts[typeParamCount] = tokens.Starts[pos]
-            decl.TypeParamLengths[typeParamCount] = tokens.ValueLengths[pos]
+            ColumnarScratch.Write(decl.TypeParamStarts, typeParamCount, tokens.Starts[pos])
+            ColumnarScratch.Write(decl.TypeParamLengths, typeParamCount, tokens.ValueLengths[pos])
             typeParamCount = typeParamCount + 1
             pos = pos + 1
 
@@ -71,8 +71,8 @@ func ParseInterfaceDeclarationCore(source: string, tokens: ParserDeclarationToke
                 return -1
             }
 
-            decl.BaseNameStarts[baseCount] = baseTypeResult.Values[0]
-            decl.BaseNameLengths[baseCount] = baseTypeResult.Values[1]
+            ColumnarScratch.Write(decl.BaseNameStarts, baseCount, baseTypeResult.Values[0])
+            ColumnarScratch.Write(decl.BaseNameLengths, baseCount, baseTypeResult.Values[1])
             baseCount = baseCount + 1
             pos = typeEnd
 
@@ -115,16 +115,16 @@ func ParseInterfaceDeclarationCore(source: string, tokens: ParserDeclarationToke
         // struct body — the word is an ordinary identifier followed by a NAME and a `:`, which no
         // other interface member spells — so `event` keeps working as a name everywhere else.
         if ParseInterfaceDeclarationMemberIsEvent(source, tokens, count, pos) {
-            decl.EventNameStarts[eventCount] = tokens.Starts[pos + 1]
-            decl.EventNameLengths[eventCount] = tokens.ValueLengths[pos + 1]
+            ColumnarScratch.Write(decl.EventNameStarts, eventCount, tokens.Starts[pos + 1])
+            ColumnarScratch.Write(decl.EventNameLengths, eventCount, tokens.ValueLengths[pos + 1])
             pos = pos + 3
             pos = ParseDeclarationTypeSpanCore(tokens, count, pos, eventTypeResult)
             if pos < 0 {
                 return -1
             }
 
-            decl.EventTypeStarts[eventCount] = eventTypeResult.Values[0]
-            decl.EventTypeLengths[eventCount] = eventTypeResult.Values[1]
+            ColumnarScratch.Write(decl.EventTypeStarts, eventCount, eventTypeResult.Values[0])
+            ColumnarScratch.Write(decl.EventTypeLengths, eventCount, eventTypeResult.Values[1])
             eventCount = eventCount + 1
             continue
         }
@@ -133,16 +133,16 @@ func ParseInterfaceDeclarationCore(source: string, tokens: ParserDeclarationToke
         // is read AFTER the event arm because an event is `event Name :` — an identifier more — and
         // what it declares is a get-only abstract property slot.
         if ParseInterfaceDeclarationMemberIsValue(tokens, count, pos) {
-            decl.PropertyNameStarts[propertyCount] = tokens.Starts[pos]
-            decl.PropertyNameLengths[propertyCount] = tokens.ValueLengths[pos]
+            ColumnarScratch.Write(decl.PropertyNameStarts, propertyCount, tokens.Starts[pos])
+            ColumnarScratch.Write(decl.PropertyNameLengths, propertyCount, tokens.ValueLengths[pos])
             pos = pos + 2
             pos = ParseDeclarationTypeSpanCore(tokens, count, pos, propertyTypeResult)
             if pos < 0 {
                 return -1
             }
 
-            decl.PropertyTypeStarts[propertyCount] = propertyTypeResult.Values[0]
-            decl.PropertyTypeLengths[propertyCount] = propertyTypeResult.Values[1]
+            ColumnarScratch.Write(decl.PropertyTypeStarts, propertyCount, propertyTypeResult.Values[0])
+            ColumnarScratch.Write(decl.PropertyTypeLengths, propertyCount, propertyTypeResult.Values[1])
             propertyCount = propertyCount + 1
             continue
         }
@@ -151,7 +151,7 @@ func ParseInterfaceDeclarationCore(source: string, tokens: ParserDeclarationToke
             return -1
         }
 
-        decl.MethodFuncIndices[methodCount] = pos
+        ColumnarScratch.Write(decl.MethodFuncIndices, methodCount, pos)
         pos = pos + 1
         // A PARAMETER IS SPELLED `name: type` TOO, so the value-member test can only be asked OUTSIDE
         // the signature's own brackets — `func Mutate(ref left: int)` otherwise ends the method at
@@ -248,7 +248,7 @@ func ParseEnumMemberValuesCore(source: string, members: EnumMemberTable, memberC
 
             value = values.Values[i]
         } else {
-            values.Values[i] = value
+            ColumnarScratch.Write(values.Values, i, value)
         }
 
         nextValue = ParserDeclarationNextEnumValue(value)
@@ -560,7 +560,7 @@ func ParserDeclarationTryParseIntLiteralCore(source: string, start: int, length:
         if value == 214748364 {
             if negative {
                 if digit == 8 && ParserDeclarationOnlyNumericSeparatorsRemain(source, index + 1, end) {
-                    result.Values[resultIndex] = 0 - 2147483647 - 1
+                    ColumnarScratch.Write(result.Values, resultIndex, 0 - 2147483647 - 1)
                     return true
                 }
 
@@ -581,9 +581,9 @@ func ParserDeclarationTryParseIntLiteralCore(source: string, start: int, length:
     }
 
     if negative {
-        result.Values[resultIndex] = 0 - value
+        ColumnarScratch.Write(result.Values, resultIndex, 0 - value)
     } else {
-        result.Values[resultIndex] = value
+        ColumnarScratch.Write(result.Values, resultIndex, value)
     }
 
     return true
@@ -651,12 +651,12 @@ func ParseEnumDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, e
             return -1
         }
 
-        members.NameStarts[memberCount] = tokens.Starts[pos]
-        members.NameLengths[memberCount] = tokens.ValueLengths[pos]
-        members.NameTokens[memberCount] = pos
-        members.HasValue[memberCount] = 0
-        members.ValueStarts[memberCount] = -1
-        members.ValueLengths[memberCount] = 0
+        ColumnarScratch.Write(members.NameStarts, memberCount, tokens.Starts[pos])
+        ColumnarScratch.Write(members.NameLengths, memberCount, tokens.ValueLengths[pos])
+        ColumnarScratch.Write(members.NameTokens, memberCount, pos)
+        ColumnarScratch.Write(members.HasValue, memberCount, 0)
+        ColumnarScratch.Write(members.ValueStarts, memberCount, -1)
+        ColumnarScratch.Write(members.ValueLengths, memberCount, 0)
         pos = pos + 1
 
         if pos < count && tokens.Kinds[pos] == 93 {
@@ -665,9 +665,9 @@ func ParseEnumDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, e
                 return -1
             }
 
-            members.HasValue[memberCount] = 1
-            members.ValueStarts[memberCount] = tokens.Starts[pos]
-            members.ValueLengths[memberCount] = tokens.ValueLengths[pos]
+            ColumnarScratch.Write(members.HasValue, memberCount, 1)
+            ColumnarScratch.Write(members.ValueStarts, memberCount, tokens.Starts[pos])
+            ColumnarScratch.Write(members.ValueLengths, memberCount, tokens.ValueLengths[pos])
             pos = pos + 1
         }
 
@@ -1608,9 +1608,9 @@ func ParsePrimaryConstructorParameterSpansCore(_source: string, tokens: ParserDe
     typeResult := new ParserDeclarationResultTable(new int[](2))
 
     while pos < count && tokens.Kinds[pos] != 128 {
-        if paramCount >= parameters.NameStarts.Length || paramCount >= parameters.TypeStarts.Length || paramCount >= parameters.DefaultKinds.Length {
-            return -1
-        }
+        ColumnarScratch.Require(parameters.NameStarts, paramCount + 1)
+        ColumnarScratch.Require(parameters.TypeStarts, paramCount + 1)
+        ColumnarScratch.Require(parameters.DefaultKinds, paramCount + 1)
 
         pos = SkipPrimaryConstructorParameterAttributeGroups(tokens, count, pos)
         if pos < 0 || pos >= count {
@@ -1637,8 +1637,8 @@ func ParsePrimaryConstructorParameterSpansCore(_source: string, tokens: ParserDe
             return -1
         }
 
-        parameters.NameStarts[paramCount] = tokens.Starts[pos]
-        parameters.NameLengths[paramCount] = tokens.ValueLengths[pos]
+        ColumnarScratch.Write(parameters.NameStarts, paramCount, tokens.Starts[pos])
+        ColumnarScratch.Write(parameters.NameLengths, paramCount, tokens.ValueLengths[pos])
         pos = pos + 1
 
         if pos >= count || tokens.Kinds[pos] != 122 {
@@ -1652,12 +1652,12 @@ func ParsePrimaryConstructorParameterSpansCore(_source: string, tokens: ParserDe
             return -1
         }
 
-        parameters.TypeStarts[paramCount] = typeResult.Values[0]
-        parameters.TypeLengths[paramCount] = typeResult.Values[1]
-        parameters.ModifierKinds[paramCount] = modifierKind
-        parameters.DefaultKinds[paramCount] = -1
-        parameters.DefaultStarts[paramCount] = -1
-        parameters.DefaultLengths[paramCount] = 0
+        ColumnarScratch.Write(parameters.TypeStarts, paramCount, typeResult.Values[0])
+        ColumnarScratch.Write(parameters.TypeLengths, paramCount, typeResult.Values[1])
+        ColumnarScratch.Write(parameters.ModifierKinds, paramCount, modifierKind)
+        ColumnarScratch.Write(parameters.DefaultKinds, paramCount, -1)
+        ColumnarScratch.Write(parameters.DefaultStarts, paramCount, -1)
+        ColumnarScratch.Write(parameters.DefaultLengths, paramCount, 0)
 
         if pos < count && tokens.Kinds[pos] == 93 {
             foundDefault = 1
@@ -1706,9 +1706,9 @@ func ParsePrimaryConstructorParameterSpansCore(_source: string, tokens: ParserDe
                 return -1
             }
 
-            parameters.DefaultKinds[paramCount] = defaultKind
-            parameters.DefaultStarts[paramCount] = defaultStart
-            parameters.DefaultLengths[paramCount] = defaultLength
+            ColumnarScratch.Write(parameters.DefaultKinds, paramCount, defaultKind)
+            ColumnarScratch.Write(parameters.DefaultStarts, paramCount, defaultStart)
+            ColumnarScratch.Write(parameters.DefaultLengths, paramCount, defaultLength)
         } else if foundDefault == 1 {
             return -1
         }

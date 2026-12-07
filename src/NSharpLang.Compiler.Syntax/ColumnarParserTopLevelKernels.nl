@@ -405,15 +405,13 @@ func ParseDeclarationWhereClausesCore(tokens: ParserDeclarationTokenTable, count
                 i = typeEnd
             }
 
-            if whereItemCount >= whereItems.ItemCodes.Length {
-                return -1
-            }
+            ColumnarScratch.Require(whereItems.ItemCodes, whereItemCount + 1)
 
-            whereItems.NameStarts[whereItemCount] = whereNameStart
-            whereItems.NameLengths[whereItemCount] = whereNameLength
-            whereItems.ItemCodes[whereItemCount] = itemCode
-            whereItems.TypeStarts[whereItemCount] = typeStart
-            whereItems.TypeLengths[whereItemCount] = typeLength
+            ColumnarScratch.Write(whereItems.NameStarts, whereItemCount, whereNameStart)
+            ColumnarScratch.Write(whereItems.NameLengths, whereItemCount, whereNameLength)
+            ColumnarScratch.Write(whereItems.ItemCodes, whereItemCount, itemCode)
+            ColumnarScratch.Write(whereItems.TypeStarts, whereItemCount, typeStart)
+            ColumnarScratch.Write(whereItems.TypeLengths, whereItemCount, typeLength)
             whereItemCount = whereItemCount + 1
 
             if i < count && tokens.Kinds[i] == 134 {
@@ -628,10 +626,10 @@ func NamespaceImportSpansCore(tokens: ParserDeclarationTokenTable, count: int, i
                     }
                 }
 
-                imports.NsStarts[outCount] = nsStart
-                imports.NsLengths[outCount] = nsEnd - nsStart
-                imports.AliasStarts[outCount] = aliasStart
-                imports.AliasLengths[outCount] = aliasLength
+                ColumnarScratch.Write(imports.NsStarts, outCount, nsStart)
+                ColumnarScratch.Write(imports.NsLengths, outCount, nsEnd - nsStart)
+                ColumnarScratch.Write(imports.AliasStarts, outCount, aliasStart)
+                ColumnarScratch.Write(imports.AliasLengths, outCount, aliasLength)
                 outCount = outCount + 1
                 continue
             }
@@ -765,8 +763,8 @@ func TopLevelDeclarationModifiersCore(source: string, tokens: ParserDeclarationT
                 if flag != 0 {
                     pending = pending | flag
                 } else if headKind != 0 && !IsRecordStructTailToken(tokens.Kinds, i) {
-                    decls.Kinds[outCount] = headKind
-                    decls.Modifiers[outCount] = pending
+                    ColumnarScratch.Write(decls.Kinds, outCount, headKind)
+                    ColumnarScratch.Write(decls.Modifiers, outCount, pending)
                     outCount = outCount + 1
                     pending = 0
                 } else if kind != 136 {
@@ -872,8 +870,8 @@ func TopLevelDeclarationNameSpansCore(source: string, tokens: ParserDeclarationT
                 // is an ordinary identifier, which is what lets the name read below and every
                 // downstream whitelist stay exactly as they were.
                 kind = TopLevelDeclarationHeadKind(source, tokens, count, i)
-                decls.Kinds[outCount] = kind
-                decls.Indices[outCount] = i
+                ColumnarScratch.Write(decls.Kinds, outCount, kind)
+                ColumnarScratch.Write(decls.Indices, outCount, i)
                 nameIndex := i + 1
                 // Iterator declarations spell the generator marker as `func*`: skip the `*` (Star 90)
                 // so the name span reads the identifier that follows, exactly as a normal `func` does.
@@ -885,11 +883,11 @@ func TopLevelDeclarationNameSpansCore(source: string, tokens: ParserDeclarationT
                 }
 
                 if nameIndex < count && tokens.Kinds[nameIndex] == 0 {
-                    decls.NameStarts[outCount] = tokens.Starts[nameIndex]
-                    decls.NameLengths[outCount] = tokens.ValueLengths[nameIndex]
+                    ColumnarScratch.Write(decls.NameStarts, outCount, tokens.Starts[nameIndex])
+                    ColumnarScratch.Write(decls.NameLengths, outCount, tokens.ValueLengths[nameIndex])
                 } else {
-                    decls.NameStarts[outCount] = -1
-                    decls.NameLengths[outCount] = 0
+                    ColumnarScratch.Write(decls.NameStarts, outCount, -1)
+                    ColumnarScratch.Write(decls.NameLengths, outCount, 0)
                 }
 
                 outCount = outCount + 1
@@ -947,7 +945,7 @@ func TopLevelDeclarationKindsCore(source: string, tokens: ParserDeclarationToken
             if kind == 53 {
                 inWhereClause = true
             } else if !inWhereClause && TopLevelDeclarationHeadKind(source, tokens, count, i) != 0 && !IsRecordStructTailToken(tokens.Kinds, i) {
-                decls.Kinds[outCount] = TopLevelDeclarationHeadKind(source, tokens, count, i)
+                ColumnarScratch.Write(decls.Kinds, outCount, TopLevelDeclarationHeadKind(source, tokens, count, i))
                 outCount = outCount + 1
             }
         }
@@ -1037,7 +1035,7 @@ func ColumnarEnumDeclarationIndicesCore(tokens: ParserDeclarationKindStream, cou
                 return -1
             }
 
-            indices.Indices[outCount] = i
+            ColumnarScratch.Write(indices.Indices, outCount, i)
             outCount = outCount + 1
         }
 
@@ -1140,7 +1138,7 @@ func ColumnarProgramDeclarationIndicesInto(source: string, rawTokenKinds: int[],
     }
     topLevelStructIndex := 0
     while topLevelStructIndex < topLevelStructCount {
-        outStructVisibilityFlags[topLevelStructIndex] = ColumnarStructDeclarationMetadataModifierFlagsAt(compactTokenKinds, outStructIndices[topLevelStructIndex])
+        ColumnarScratch.Write(outStructVisibilityFlags, topLevelStructIndex, ColumnarStructDeclarationMetadataModifierFlagsAt(compactTokenKinds, outStructIndices[topLevelStructIndex]))
         topLevelStructIndex = topLevelStructIndex + 1
     }
 
@@ -1163,8 +1161,8 @@ func NestedColumnarStructDeclarationIndicesInto(source: string, tokenKinds: int[
         return -1
     }
 
-    ownerNames := new string[](count + 1)
-    ownerBodyDepths := new int[](count + 1)
+    ownerNames := new string[](ColumnarScratch.Capacity(count + 1))
+    ownerBodyDepths := new int[](ColumnarScratch.Capacity(count + 1))
     ownerCount := 0
     pendingOwnerName := ""
     pendingOwnerDepth := -1
@@ -1198,16 +1196,16 @@ func NestedColumnarStructDeclarationIndicesInto(source: string, tokenKinds: int[
                     if outputIndex >= outStructIndices.Length || outputIndex >= outStructReferenceFlags.Length || outputIndex >= outStructRecordFlags.Length || outputIndex >= outStructVisibilityFlags.Length || outputIndex >= outEnclosingTypeNames.Length {
                         return -1
                     }
-                    outStructIndices[outputIndex] = index
+                    ColumnarScratch.Write(outStructIndices, outputIndex, index)
                     isRecord := kind == 13
                     isReference := kind == 8 || isRecord
                     if isRecord && index + 1 < count && tokenKinds[index + 1] == 9 {
                         isReference = false
                     }
-                    outStructReferenceFlags[outputIndex] = isReference ? 1 : 0
-                    outStructRecordFlags[outputIndex] = isRecord ? 1 : 0
-                    outStructVisibilityFlags[outputIndex] = ColumnarStructDeclarationMetadataModifierFlagsAt(tokenKinds, index)
-                    outEnclosingTypeNames[outputIndex] = enclosingName
+                    ColumnarScratch.Write(outStructReferenceFlags, outputIndex, isReference ? 1 : 0)
+                    ColumnarScratch.Write(outStructRecordFlags, outputIndex, isRecord ? 1 : 0)
+                    ColumnarScratch.Write(outStructVisibilityFlags, outputIndex, ColumnarStructDeclarationMetadataModifierFlagsAt(tokenKinds, index))
+                    ColumnarScratch.Write(outEnclosingTypeNames, outputIndex, enclosingName)
                     outputCount = outputCount + 1
                 }
             }
@@ -1216,8 +1214,8 @@ func NestedColumnarStructDeclarationIndicesInto(source: string, tokenKinds: int[
         if kind == 129 {
             braceDepth = braceDepth + 1
             if pendingOwnerName.Length > 0 && pendingOwnerDepth == braceDepth - 1 {
-                ownerNames[ownerCount] = pendingOwnerName
-                ownerBodyDepths[ownerCount] = braceDepth
+                ColumnarScratch.Write(ownerNames, ownerCount, pendingOwnerName)
+                ColumnarScratch.Write(ownerBodyDepths, ownerCount, braceDepth)
                 ownerCount = ownerCount + 1
                 pendingOwnerName = ""
                 pendingOwnerDepth = -1
@@ -1269,7 +1267,7 @@ func TopLevelColumnarProgramDeclarationIndicesCore(source: string, rawTokens: Pa
         return -2
     }
 
-    names := new TopLevelDeclarationNameTable(new int[](rawCount + 1), new int[](rawCount + 1), new int[](rawCount + 1), new int[](rawCount + 1))
+    names := new TopLevelDeclarationNameTable(new int[](ColumnarScratch.Capacity(rawCount + 1)), new int[](ColumnarScratch.Capacity(rawCount + 1)), new int[](ColumnarScratch.Capacity(rawCount + 1)), new int[](ColumnarScratch.Capacity(rawCount + 1)))
     nameCount := TopLevelDeclarationNameSpansCore(source, rawTokens, rawCount, names)
     if nameCount != functionResult.Values[0] {
         return -3
@@ -1458,9 +1456,9 @@ func TopLevelStructLikeDeclarationIndicesAppend(tokens: ParserDeclarationKindStr
                     declReferenceFlag = 0
                 }
 
-                output.Indices[outCount] = i
-                output.ReferenceFlags[outCount] = declReferenceFlag
-                output.RecordFlags[outCount] = isRecord
+                ColumnarScratch.Write(output.Indices, outCount, i)
+                ColumnarScratch.Write(output.ReferenceFlags, outCount, declReferenceFlag)
+                ColumnarScratch.Write(output.RecordFlags, outCount, isRecord)
                 outCount = outCount + 1
             }
         }
@@ -1488,7 +1486,7 @@ func TopLevelColumnarFunctionDeclarationIndicesCore(source: string, rawTokens: P
         return -1
     }
 
-    decls := new TopLevelDeclarationKindTable(new int[](rawCount + 1))
+    decls := new TopLevelDeclarationKindTable(new int[](ColumnarScratch.Capacity(rawCount + 1)))
     declCount := TopLevelDeclarationKindsCore(source, rawTokens, rawCount, decls)
     if declCount < 0 {
         return -1
@@ -1497,7 +1495,7 @@ func TopLevelColumnarFunctionDeclarationIndicesCore(source: string, rawTokens: P
     // A file whose only top-level declarations are PLAIN test declarations (a `.tests.nl` file)
     // has zero declaration keywords; that is a valid empty function list, not a refusal.
     if declCount == 0 {
-        testOnlyIndices := new int[](rawCount + 1)
+        testOnlyIndices := new int[](ColumnarScratch.Capacity(rawCount + 1))
         testOnlyResult := new int[](1)
         if TopLevelColumnarTestDeclarationIndicesInto(source, rawTokens.Kinds, rawTokens.Starts, rawTokens.ValueLengths, rawCount, testOnlyIndices, testOnlyResult) <= 0 {
             return -1
@@ -1518,7 +1516,7 @@ func TopLevelColumnarFunctionDeclarationIndicesCore(source: string, rawTokens: P
         i = i + 1
     }
 
-    names := new TopLevelDeclarationNameTable(new int[](rawCount + 1), new int[](rawCount + 1), new int[](rawCount + 1), new int[](rawCount + 1))
+    names := new TopLevelDeclarationNameTable(new int[](ColumnarScratch.Capacity(rawCount + 1)), new int[](ColumnarScratch.Capacity(rawCount + 1)), new int[](ColumnarScratch.Capacity(rawCount + 1)), new int[](ColumnarScratch.Capacity(rawCount + 1)))
     nameCount := TopLevelDeclarationNameSpansCore(source, rawTokens, rawCount, names)
     if nameCount > 0 && result.Values.Length > 2 {
         result.Values[2] = names.NameStarts[0]
@@ -1531,7 +1529,7 @@ func TopLevelColumnarFunctionDeclarationIndicesCore(source: string, rawTokens: P
         return -1
     }
 
-    modifiers := new TopLevelDeclarationModifierTable(new int[](rawCount + 1), new int[](rawCount + 1))
+    modifiers := new TopLevelDeclarationModifierTable(new int[](ColumnarScratch.Capacity(rawCount + 1)), new int[](ColumnarScratch.Capacity(rawCount + 1)))
     modifierCount := TopLevelDeclarationModifiersCore(source, rawTokens, rawCount, modifiers)
     if modifierCount != declCount {
         return -1
@@ -1557,7 +1555,7 @@ func TopLevelColumnarFunctionDeclarationIndicesCore(source: string, rawTokens: P
                 asyncFlag = 1
             }
 
-            outputs.AsyncFlags[asyncCount] = asyncFlag
+            ColumnarScratch.Write(outputs.AsyncFlags, asyncCount, asyncFlag)
             asyncCount = asyncCount + 1
         }
 
@@ -1583,7 +1581,7 @@ func TopLevelColumnarFunctionDeclarationIndicesCore(source: string, rawTokens: P
             generatorFlag = 1
         }
 
-        outputs.GeneratorFlags[gi] = generatorFlag
+        ColumnarScratch.Write(outputs.GeneratorFlags, gi, generatorFlag)
         gi = gi + 1
     }
 
@@ -1664,7 +1662,7 @@ func TopLevelDeclarationIndicesCore(tokens: ParserDeclarationKindStream, count: 
                     return -1
                 }
 
-                indices.Indices[outCount] = i
+                ColumnarScratch.Write(indices.Indices, outCount, i)
                 outCount = outCount + 1
             }
         }
