@@ -155,6 +155,7 @@ These are not style rules; style is `nlc format`'s job and produces no diagnosti
 | [`NL413`](./NL413.md) | A member, local or parameter named before `(` whose value is not a delegate. |
 | [`NL414`](./NL414.md) | A call that two overloads match equally well. |
 | [`NL415`](./NL415.md) | A type named before `(` like a function, where N# wants `new`. |
+| [`NL416`](./NL416.md) | A `main` whose signature the runtime cannot use as an entry point. |
 
 ## Patterns — `NL5xx`
 

@@ -172,6 +172,7 @@ class DiagnosticCatalog {
         AddCompiler(descriptors, ErrorCode.MemberNotCallable)
         AddCompiler(descriptors, ErrorCode.AmbiguousCall)
         AddCompiler(descriptors, ErrorCode.TypeNotCallable)
+        AddCompiler(descriptors, ErrorCode.InvalidEntryPoint)
 
         AddCompiler(descriptors, ErrorCode.NonExhaustiveMatch)
         AddCompiler(descriptors, ErrorCode.UnreachablePattern)
@@ -234,7 +235,7 @@ class DiagnosticCatalog {
             return DiagnosticCategory.Semantic
         }
 
-        if value >= Convert.ToInt32(ErrorCode.WrongArgumentCount) && value <= Convert.ToInt32(ErrorCode.TypeNotCallable) {
+        if value >= Convert.ToInt32(ErrorCode.WrongArgumentCount) && value <= Convert.ToInt32(ErrorCode.InvalidEntryPoint) {
             return DiagnosticCategory.Function
         }
 

@@ -81,6 +81,7 @@ enum ErrorCode {
     MemberNotCallable = 413,
     AmbiguousCall = 414,
     TypeNotCallable = 415,
+    InvalidEntryPoint = 416,
     NonExhaustiveMatch = 501,
     UnreachablePattern = 502,
     InvalidPattern = 503,
