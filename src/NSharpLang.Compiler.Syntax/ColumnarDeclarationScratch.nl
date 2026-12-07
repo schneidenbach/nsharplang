@@ -17,10 +17,10 @@ import NSharpLang.Compiler
 // So a declaration's scratch is sized from its own extent. But NO token count is an upper bound on
 // the rows a parse writes: a parse produces MORE rows than tokens -- synthesized nodes, a block per
 // branch, a statement wrapping each expression (`x = x + 1` is five tokens and six nodes) -- and a
-// rewound speculative parse leaves its rows behind. The old `min(4 * (extent + 1) + 64, count + 1)`
-// let the whole-file term win whenever one declaration was most of a small file, and nine
-// reassignments in `main` wrote past the node table (#444). Every capacity in the columnar parse is
-// therefore an ESTIMATE, and correctness comes from three rules instead:
+// rewound speculative parse leaves its rows behind. `min(4 * (extent + 1) + 64, count + 1)` was
+// treated as a bound and written without checks, so when the whole-file term won for a small file
+// nine reassignments in `main` wrote past the node table (#444). Every capacity in the columnar
+// parse is therefore an ESTIMATE, and correctness comes from three rules instead:
 //   * Every write into a scratch column goes through `ColumnarScratch.Write`, and every up-front
 //     room check through `ColumnarScratch.Require`. A row past a column's end is refused with
 //     `ColumnarScratchExhaustedException` -- never an IndexOutOfRange, never a silent "not parsed"
@@ -167,15 +167,25 @@ func ColumnarDeclarationTokenEnd(tokenKinds: int[], count: int, start: int): int
 }
 
 // The scratch-column capacity for a kernel that parses the declaration beginning at `start`: four
-// rows per token of its extent plus a constant, scaled by the growth scale. An estimate (see the
-// header), never a bound: the owner grows the scale when a parse exhausts it.
+// rows per token of its extent plus a constant, or the whole file's token count when that is
+// smaller, scaled by the growth scale. An estimate (see the header), never a bound: the owner grows
+// the scale when a parse exhausts it.
+//   * The extent term keeps a file of many declarations linear: each pays for its own tokens.
+//   * The whole-file term keeps a declaration that IS most of the file -- a type whose members are
+//     the file -- from paying four times the file per column. It is short only for a small, dense
+//     body (#444's nine reassignments in `main`), and one growth retry of that small file covers it;
+//     dropping it instead made Compiler.Model's emit parse allocate 12% more on every build.
 func ColumnarDeclarationScratchCapacity(tokenKinds: int[], count: int, start: int): int {
     if start < 0 || start >= count {
         return ColumnarScratch.Capacity(count + 1)
     }
 
     extent := ColumnarDeclarationTokenEnd(tokenKinds, count, start) - start
-    return ColumnarScratch.Capacity(4 * (extent + 1) + 64)
+    windowed := 4 * (extent + 1) + 64
+    if windowed > count + 1 {
+        return ColumnarScratch.Capacity(count + 1)
+    }
+    return ColumnarScratch.Capacity(windowed)
 }
 
 // Scratch SHARED by consecutive parses of several declarations -- one struct's methods, parsed one

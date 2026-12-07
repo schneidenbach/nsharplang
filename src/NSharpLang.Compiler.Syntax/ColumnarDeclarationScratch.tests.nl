@@ -110,19 +110,21 @@ test "a table-driven test's extent runs from its keyword through its rows to the
     assert ColumnarDeclarationTokenEnd(tokens.Kinds, tokens.Count, testIndex) == bodyClosing + 1
 }
 
-test "the scratch capacity is four rows per token of the extent, with no whole-file cap" {
+test "the scratch estimate is four rows per token of the extent, and never more than the whole file's" {
     tokens := DeclarationScratchTokenize(DeclarationScratchClassSource())
     funcIndex := tokens.IndexOf("func", 0)
     extent := ColumnarDeclarationTokenEnd(tokens.Kinds, tokens.Count, funcIndex) - funcIndex
     capacity := ColumnarDeclarationScratchCapacity(tokens.Kinds, tokens.Count, funcIndex)
-    assert capacity == 4 * (extent + 1) + 64, capacity.ToString()
+    assert capacity == 4 * (extent + 1) + 64 || capacity == tokens.Count + 1
+    assert capacity <= tokens.Count + 1
 
-    // A declaration that is most of a small file is NOT capped at the file's token count: a body
-    // writes more rows than it has tokens (`x = x + 1` is five tokens, six nodes), which is how nine
-    // reassignments in `main` overflowed the node table (#444).
+    // The whole-file term is an ESTIMATE, not a bound: a body writes more rows than it has tokens
+    // (`x = x + 1` is five tokens, six nodes), so nine reassignments in a small file's `main` need
+    // more than it (#444). The parse's owner grows the scale and parses again -- the growth test
+    // below and tests/native/census-parse-shapes run that shape end to end.
     small := DeclarationScratchTokenize("func main() {\n    x := 0\n    x = x + 1\n    x = x + 1\n    print x\n}\n")
     mainIndex := small.IndexOf("func", 0)
-    assert ColumnarDeclarationScratchCapacity(small.Kinds, small.Count, mainIndex) > small.Count + 1
+    assert ColumnarDeclarationScratchCapacity(small.Kinds, small.Count, mainIndex) == small.Count + 1
 
     // An extent that cannot be measured falls back to the whole file.
     assert ColumnarDeclarationScratchCapacity(tokens.Kinds, tokens.Count, -1) == tokens.Count + 1
