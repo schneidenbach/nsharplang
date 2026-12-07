@@ -202,8 +202,14 @@ record CompilerError(code: ErrorCode, message: string, line: int, column: int, s
     }
 
     func Format(useColors: bool = true): string {
+        return FormatText(useColors, CompilerFault.StackTraceRequested())
+    }
+
+    // `Format` with the `NSHARP_STACK_TRACE` switch's value supplied by the caller: whether an
+    // internal compiler error's stack trace follows its suggestion.
+    func FormatText(useColors: bool, includeStackTrace: bool): string {
         if HumanExplanation != null {
-            return FormatElmStyle(useColors)
+            return FormatElmStyle(useColors, includeStackTrace)
         }
 
         return FormatRustStyle(useColors)
@@ -227,7 +233,7 @@ record CompilerError(code: ErrorCode, message: string, line: int, column: int, s
     //
     // A DIAGNOSTIC WHOSE MESSAGE IS ITS EXPLANATION IS NOT PRINTED TWICE. Several owners pass the same
     // sentence to both fields; rendering it once is what keeps this from reading as a stutter.
-    func FormatElmStyle(useColors: bool): string {
+    func FormatElmStyle(useColors: bool, includeStackTrace: bool): string {
         builder := new StringBuilder()
         severityText := GetElmSeverityText()
 
@@ -315,7 +321,7 @@ record CompilerError(code: ErrorCode, message: string, line: int, column: int, s
             builder.AppendLine()
         }
 
-        stackTrace := InternalFaultStackTraceText()
+        stackTrace := InternalFaultStackTraceText(includeStackTrace)
         if stackTrace.Length > 0 {
             builder.AppendLine(stackTrace)
             builder.AppendLine()
@@ -339,10 +345,10 @@ record CompilerError(code: ErrorCode, message: string, line: int, column: int, s
     }
 
     // An internal compiler error's stack trace, for TEXT renderings, when `NSHARP_STACK_TRACE` asks for
-    // it; the empty string otherwise. JSON output carries the trace unconditionally.
-    func InternalFaultStackTraceText(): string {
+    // it (`includeStackTrace`); the empty string otherwise. JSON output carries the trace unconditionally.
+    func InternalFaultStackTraceText(includeStackTrace: bool): string {
         fault := InternalFault
-        if fault == null || !CompilerFault.StackTraceRequested() {
+        if fault == null || !includeStackTrace {
             return ""
         }
         return "Stack trace:\n" + fault.Trace.TrimEnd()

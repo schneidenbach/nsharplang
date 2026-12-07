@@ -7,23 +7,32 @@ import NSharpLang.Compiler
 // each command. The action is the entry-point seam, not a second command dispatcher.
 class InternalErrorBoundary {
     static func Execute(action: Func<int>): int {
+        return InternalErrorBoundary.Execute(action, Console.Error, CompilerFault.StackTraceRequested())
+    }
+
+    // The boundary with its two inputs supplied: where the report goes, and whether the exception's
+    // whole report follows it (`NSHARP_STACK_TRACE`, which the entry point above reads).
+    static func Execute(action: Func<int>, errorWriter: System.IO.TextWriter, includeStackTrace: bool): int {
         try {
             return action()
         } catch error: Exception {
+            if CompilerFault.IsFatal(error) {
+                throw
+            }
             // A CANCELLATION IS NOT A COMPILER BUG. The command catch-alls report one as their ordinary
             // failure; one that escapes a command (a package-index request that timed out, say) is
             // reported here as what it is, with the ordinary failure status, never as NL924.
             if CompilerFault.IsCancellation(error) {
-                Console.Error.WriteLine(RenderCancellation(error))
-                if CompilerFault.StackTraceRequested() {
-                    Console.Error.WriteLine(error.ToString())
+                errorWriter.WriteLine(RenderCancellation(error))
+                if includeStackTrace {
+                    errorWriter.WriteLine(CompilerFault.ExceptionReport(error))
                 }
                 return CancellationExitCode()
             }
-            Console.Error.WriteLine(Render(error, ""))
+            errorWriter.WriteLine(Render(error, ""))
             // The stack is for the report; it is printed only when asked for (`NSHARP_STACK_TRACE=1`).
-            if CompilerFault.StackTraceRequested() {
-                Console.Error.WriteLine(error.ToString())
+            if includeStackTrace {
+                errorWriter.WriteLine(CompilerFault.ExceptionReport(error))
             }
             return ExitCode()
         }

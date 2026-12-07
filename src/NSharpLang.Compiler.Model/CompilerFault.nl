@@ -16,8 +16,8 @@ import System.Threading
 // as NL924 (`ColumnarEmissionDiagnostics.InternalCompilerError`) — a compiler bug, never advice to
 // change the source.
 //
-// `Stage` is `parse`, `plan` or `emit`. `Trace` is `Exception.ToString()`: type, message, inner
-// exceptions and every stack frame, which is what a report needs.
+// `Stage` is `parse`, `plan` or `emit`. `Trace` is `ExceptionReport`: type, message and every stack
+// frame, then the same for each inner exception, which is what a report needs.
 class CompilerFault {
     stageValue: string
     memberNameValue: string
@@ -51,7 +51,7 @@ class CompilerFault {
         boxed: object = error
         errorType := boxed.GetType()
         typeName := errorType.FullName ?? errorType.Name
-        return new CompilerFault(stage, memberName, typeName, error.Message, error.ToString())
+        return new CompilerFault(stage, memberName, typeName, error.Message, CompilerFault.ExceptionReport(error))
     }
 
     // NOT CONVERTED AT A STAGE BOUNDARY: a stage fault boundary turns every other exception into an
@@ -73,8 +73,7 @@ class CompilerFault {
 
     // FATAL: a process that is out of memory, out of stack, aborting or interrupting a thread or
     // reading freed memory cannot trust a diagnostic it would build. Every catch-all rethrows these:
-    // the stage boundaries, and the command catch-alls (`CommandFailureText`), so they reach the process
-    // boundary, which reports them as NL924. Cancellation is not fatal (`IsCancellation`).
+    // the stage boundaries, the command catch-alls and the process boundary.
     static func IsFatal(error: Exception): bool {
         if error is OutOfMemoryException || error is StackOverflowException {
             return true
@@ -116,18 +115,61 @@ class CompilerFault {
         return ""
     }
 
-    // A COMMAND'S CATCH-ALL. `build`, `run`, `check`, `lint`, `fix`, `query` and the rest report an
-    // exception that escapes their work as a one-line "... failed: <message>" with exit status 1,
-    // because a malformed project file or an unreadable path arrives as an exception too and is not a
-    // compiler bug. The message stays the documented one; with `NSHARP_STACK_TRACE=1` it is followed
-    // by the exception's whole text (type, message, inner exceptions, stack), so a failure that IS a
-    // compiler bug can still be reported with a stack. Callers rethrow `IsFatal` exceptions first; a
+    // A COMMAND'S CATCH-ALL. `build`, `run`, `check`, `lint`, `fix`, `query`, `test` and the rest
+    // report an exception that escapes their work as a one-line "... failed: <message>" with exit
+    // status 1, because a malformed project file or an unreadable path arrives as an exception too and
+    // is not a compiler bug. The message stays the documented one; with `NSHARP_STACK_TRACE=1` it is
+    // followed by the exception's whole report (`ExceptionReport`), so a failure that IS a compiler
+    // bug can still be reported with a stack. Callers rethrow `IsFatal` exceptions first; a
     // cancellation stays here and is reported as the command's ordinary failure.
     static func CommandFailureText(error: Exception): string {
-        if !CompilerFault.StackTraceRequested() {
+        return CompilerFault.CommandFailureText(error, CompilerFault.StackTraceRequested())
+    }
+
+    // The same, with the switch's value supplied by the caller instead of read from the process
+    // environment.
+    static func CommandFailureText(error: Exception, includeStackTrace: bool): string {
+        if !includeStackTrace {
             return error.Message
         }
-        return error.Message + "\n" + error.ToString()
+        return error.Message + "\n" + CompilerFault.ExceptionReport(error)
+    }
+
+    // THE WHOLE EXCEPTION, SPELLED OUT RATHER THAN `ToString()`. An exception type may override
+    // `ToString` (YamlDotNet's `YamlException` prints its mark and message and nothing else), and a
+    // report built on it then carries no exception type and no stack. This writes, for the exception
+    // and then each inner exception in turn (every one of an `AggregateException`'s): its full type
+    // name and message on one line, then its stack frames.
+    static func ExceptionReport(error: Exception): string {
+        builder := new System.Text.StringBuilder()
+        CompilerFault.AppendExceptionReport(builder, error, 0)
+        return builder.ToString().TrimEnd()
+    }
+
+    private static func AppendExceptionReport(builder: System.Text.StringBuilder, error: Exception, depth: int) {
+        boxed: object = error
+        errorType := boxed.GetType()
+        if depth > 0 {
+            builder.Append(" ---> ")
+        }
+        builder.Append(errorType.FullName ?? errorType.Name)
+        builder.Append(": ")
+        builder.AppendLine(error.Message)
+        stackTrace := error.StackTrace
+        if stackTrace != null && stackTrace.Length > 0 {
+            builder.AppendLine(stackTrace.TrimEnd())
+        }
+        if error is AggregateException {
+            aggregate := (AggregateException)boxed
+            for aggregated in aggregate.InnerExceptions {
+                CompilerFault.AppendExceptionReport(builder, aggregated, depth + 1)
+            }
+            return
+        }
+        innerException := error.InnerException
+        if innerException != null {
+            CompilerFault.AppendExceptionReport(builder, innerException, depth + 1)
+        }
     }
 
     static func StackTraceRequested(): bool {

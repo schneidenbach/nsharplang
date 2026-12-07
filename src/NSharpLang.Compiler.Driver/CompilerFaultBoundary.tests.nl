@@ -231,51 +231,88 @@ test "the stage of a fault is the planner's or the code generator's by the assem
     }
 }
 
-test "NSHARP_STACK_TRACE=1 prints an internal compiler error's stack in both text renderings, and only then" {
+// The renderers take the `NSHARP_STACK_TRACE` switch's value as an input (`Format` and
+// `FormatSingleDiagnosticText` read the environment and pass it on), so these rows never write the
+// process environment; the switch itself is driven end to end in a child process by
+// tests/native/cli-command-contracts/InternalErrorBoundary.tests.nl.
+test "an internal compiler error's stack is printed in both text renderings when asked for, and only then" {
     fault := new CompilerFault("emit", "Owner.Member", "System.IndexOutOfRangeException", "Index was outside the bounds of the array.", "System.IndexOutOfRangeException: Index was outside the bounds of the array.\n   at Owner.Member()\n")
     message := ColumnarEmissionDiagnostics.InternalCompilerErrorMessage(fault, "Probe.nl", 3, 5)
     assert message == "Internal compiler error in the emit stage while compiling 'Owner.Member' (Probe.nl:3:5): System.IndexOutOfRangeException: Index was outside the bounds of the array.", message
     error := ColumnarEmissionDiagnostics.InternalCompilerError(fault, message, "Probe.nl", 3, 5, 4)
     diagnostic := CodeIntelligenceDiagnostics.FromCompilerError(error, Path.GetTempPath(), null)
     stack := "Stack trace:\nSystem.IndexOutOfRangeException: Index was outside the bounds of the array.\n   at Owner.Member()"
-    previous := Environment.GetEnvironmentVariable(CompilerFault.StackTraceVariable)
-    try {
-        Environment.SetEnvironmentVariable(CompilerFault.StackTraceVariable, null)
-        build := error.Format(false)
-        check := OutputFormatterTextBuilders.FormatSingleDiagnosticText(diagnostic)
-        assert build.Contains(message, StringComparison.Ordinal), build
-        assert build.Contains("Read more: https://schneidenbach.github.io/nsharplang/docs/errors/NL924", StringComparison.Ordinal), build
-        assert !build.Contains("Stack trace:", StringComparison.Ordinal), build
-        assert !check.Contains("Stack trace:", StringComparison.Ordinal), check
 
-        Environment.SetEnvironmentVariable(CompilerFault.StackTraceVariable, "1")
-        build = error.Format(false)
-        check = OutputFormatterTextBuilders.FormatSingleDiagnosticText(diagnostic)
-        assert build.Contains(stack, StringComparison.Ordinal), build
-        assert check.Contains("Stack trace:", StringComparison.Ordinal) && check.Contains("   at Owner.Member()", StringComparison.Ordinal), check
-    } finally {
-        Environment.SetEnvironmentVariable(CompilerFault.StackTraceVariable, previous)
-    }
+    build := error.FormatText(false, false)
+    check := OutputFormatterTextBuilders.FormatSingleDiagnosticText(diagnostic, false)
+    assert build.Contains(message, StringComparison.Ordinal), build
+    assert build.Contains("Read more: https://schneidenbach.github.io/nsharplang/docs/errors/NL924", StringComparison.Ordinal), build
+    assert !build.Contains("Stack trace:", StringComparison.Ordinal), build
+    assert !check.Contains("Stack trace:", StringComparison.Ordinal), check
+
+    build = error.FormatText(false, true)
+    check = OutputFormatterTextBuilders.FormatSingleDiagnosticText(diagnostic, true)
+    assert build.Contains(stack, StringComparison.Ordinal), build
+    assert check.Contains("Stack trace:", StringComparison.Ordinal) && check.Contains("   at Owner.Member()", StringComparison.Ordinal), check
 }
 
-test "a command's catch-all keeps its one-line message unless NSHARP_STACK_TRACE=1 asks for the exception" {
+test "a command's catch-all keeps its one-line message unless the stack is asked for" {
     thrown: Exception = new InvalidOperationException("placeholder")
     try {
         throw new InvalidOperationException("Invalid backend: 'jit'. Must be 'il'.")
     } catch caught: InvalidOperationException {
         thrown = caught
     }
-    previous := Environment.GetEnvironmentVariable(CompilerFault.StackTraceVariable)
-    try {
-        Environment.SetEnvironmentVariable(CompilerFault.StackTraceVariable, null)
-        assert CompilerFault.CommandFailureText(thrown) == "Invalid backend: 'jit'. Must be 'il'."
-        Environment.SetEnvironmentVariable(CompilerFault.StackTraceVariable, "true")
-        text := CompilerFault.CommandFailureText(thrown)
-        assert text.StartsWith("Invalid backend: 'jit'. Must be 'il'.\nSystem.InvalidOperationException: Invalid backend: 'jit'. Must be 'il'.", StringComparison.Ordinal), text
-        assert text.Contains(" at ", StringComparison.Ordinal), text
-    } finally {
-        Environment.SetEnvironmentVariable(CompilerFault.StackTraceVariable, previous)
+    assert CompilerFault.CommandFailureText(thrown, false) == "Invalid backend: 'jit'. Must be 'il'."
+    text := CompilerFault.CommandFailureText(thrown, true)
+    assert text.StartsWith("Invalid backend: 'jit'. Must be 'il'.\nSystem.InvalidOperationException: Invalid backend: 'jit'. Must be 'il'.", StringComparison.Ordinal), text
+    assert text.Contains(" at ", StringComparison.Ordinal), text
+}
+
+// AN EXCEPTION THAT OVERRIDES `ToString` STILL REPORTS ITS TYPE AND STACK. YamlDotNet's
+// `YamlException` prints only its mark and message from `ToString`, so a report built on `ToString`
+// carried no exception type and not one frame.
+class FaultOpaqueException: Exception {
+    constructor(message: string, inner: Exception?): base(message, inner) {
     }
+
+    override func ToString(): string {
+        return "(Line: 1, Col: 7) - " + Message
+    }
+}
+
+func FaultThrowOpaque(): int {
+    try {
+        return FaultThrowInner()
+    } catch inner: FormatException {
+        throw new FaultOpaqueException("No node deserializer was able to deserialize the node.", inner)
+    }
+}
+
+func FaultThrowInner(): int {
+    throw new FormatException("unclosed flow sequence")
+}
+
+test "the exception report spells out the type, message and stack of an exception and its inner exceptions, whatever ToString says" {
+    thrown: Exception = new InvalidOperationException("placeholder")
+    try {
+        FaultThrowOpaque()
+    } catch caught: FaultOpaqueException {
+        thrown = caught
+    }
+    raw := CompilerFault.ExceptionReport(thrown)
+    report := raw.Replace("\r\n", "\n")
+    assert report.StartsWith("NSharpLang.Compiler.FaultOpaqueException: No node deserializer was able to deserialize the node.\n", StringComparison.Ordinal), report
+    assert report.Contains("   at ", StringComparison.Ordinal) && report.Contains("FaultThrowOpaque", StringComparison.Ordinal), report
+    assert report.Contains(" ---> System.FormatException: unclosed flow sequence\n", StringComparison.Ordinal), report
+    assert report.Contains("FaultThrowInner", StringComparison.Ordinal), report
+    assert !report.Contains("(Line: 1, Col: 7)", StringComparison.Ordinal), report
+
+    command := CompilerFault.CommandFailureText(thrown, true)
+    assert command == thrown.Message + "\n" + raw, command
+    fault := CompilerFault.FromException(CompilerFault.ParseStage, "Member", thrown)
+    assert fault.ExceptionType == "NSharpLang.Compiler.FaultOpaqueException", fault.ExceptionType
+    assert fault.Trace == raw, fault.Trace
 }
 
 // ── Bodies that never pass through `EmitBody` ──────────────────────────────────────────────────

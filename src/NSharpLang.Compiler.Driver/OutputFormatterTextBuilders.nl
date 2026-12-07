@@ -398,6 +398,11 @@ class OutputFormatterTextBuilders {
     }
 
     static func FormatSingleDiagnosticText(diagnostic: DiagnosticResult): string {
+        return FormatSingleDiagnosticText(diagnostic, CompilerFault.StackTraceRequested())
+    }
+
+    // The same, with the `NSHARP_STACK_TRACE` switch's value supplied by the caller.
+    static func FormatSingleDiagnosticText(diagnostic: DiagnosticResult, includeStackTrace: bool): string {
         builder := new StringBuilder()
 
         title := OutputFormatterDiagnosticKernels.GetDiagnosticTitle(diagnostic.Code, diagnostic.Severity)
@@ -446,7 +451,7 @@ class OutputFormatterTextBuilders {
 
         // An internal compiler error's stack trace, behind the same switch `nlc build` honours.
         internalError := diagnostic.InternalError
-        if internalError != null && CompilerFault.StackTraceRequested() {
+        if internalError != null && includeStackTrace {
             builder.AppendLine()
             builder.AppendLine("Stack trace:")
             builder.AppendLine(internalError.Trace.TrimEnd())
