@@ -541,6 +541,37 @@ class AnalyzerScopeStack {
         Peek().StructConstrainedTypeParameters.Add(name)
     }
 
+    // THE `new()` (OR `struct`) CONSTRAINT, the guarantee `new T()` needs. Every `where` clause that
+    // gives a type parameter a parameterless constructor records it here, on the scope that declared
+    // the parameter, for the generic type's members and a generic function's body alike.
+    func RecordConstructibleTypeParameters(constraints: List<GenericConstraint>?) {
+        if constraints == null {
+            return
+        }
+
+        constructibleFlags := Convert.ToInt32(SpecialConstraintKind.New) | Convert.ToInt32(SpecialConstraintKind.Struct)
+        for constraint in constraints {
+            if (Convert.ToInt32(constraint.SpecialConstraints) & constructibleFlags) != 0 {
+                Peek().ConstructibleTypeParameters.Add(constraint.TypeParameter)
+            }
+        }
+    }
+
+    // Whether a type parameter visible here may be constructed with `new T()`. The INNERMOST
+    // declaration of the name decides, since an inner declaration of the same name hides the outer one.
+    func IsConstructibleTypeParameter(name: string): bool {
+        index := scopes.Count - 1
+        while index >= 0 {
+            if scopes[index].ConstructibleTypeParameters.Contains(name) {
+                return true
+            }
+
+            index = index - 1
+        }
+
+        return false
+    }
+
     // Whether a bare name visible here is a type parameter its declaration constrained to `struct`.
     // Any other name — an unconstrained parameter, or an ordinary type that merely shares a spelling
     // with one — answers false.

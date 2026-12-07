@@ -27926,7 +27926,10 @@ sealed class ColumnarIlEmitter {
     // at `new T(...)`, none at an object initializer's `new T { ... }`, whose children are its members.
     private func TryEmitReferencedConstructionOf(callIdx: int, argCount: int, constructedType: Type, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
-        if (argCount < 0 || constructedType.IsGenericTypeDefinition || constructedType.IsGenericParameter || constructedType.IsAbstract || constructedType.IsInterface || constructedType.IsArray || constructedType.IsByRef || constructedType.IsPointer) {
+        if (constructedType.IsGenericParameter) {
+            return argCount == 0 && TryEmitTypeParameterConstruction(constructedType, out columnarResolvedType)
+        }
+        if (argCount < 0 || constructedType.IsGenericTypeDefinition || constructedType.IsAbstract || constructedType.IsInterface || constructedType.IsArray || constructedType.IsByRef || constructedType.IsPointer) {
             return false
         }
 
@@ -27991,6 +27994,27 @@ sealed class ColumnarIlEmitter {
 
         _il.Emit(OpCodes.Newobj, rebindOntoClosedType ? TypeBuilder.GetConstructor(constructedType, selected) : selected)
         columnarResolvedType = constructedType
+        return true
+    }
+
+    // `new T()` OVER A TYPE PARAMETER. The analyzer admits it only under a `new()` (or `struct`)
+    // constraint, which is the CLR's own guarantee that `T` has a public parameterless constructor;
+    // the instance is made the way C# makes it (ECMA-334 §12.8.17.2), through
+    // `Activator.CreateInstance<T>()` closed over the type parameter, so a value-type argument is its
+    // zeroed value and a class argument runs its constructor.
+    private func TryEmitTypeParameterConstruction(typeParameter: Type, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        let createInstance: System.Reflection.MethodInfo? = null
+        for candidate in typeof(Activator).GetMethods(BindingFlags.Public | BindingFlags.Static) {
+            if (candidate.Name == "CreateInstance" && candidate.IsGenericMethodDefinition && candidate.GetParameters().Length == 0) {
+                createInstance = candidate
+            }
+        }
+        if (createInstance == null) {
+            return false
+        }
+        _il.Emit(OpCodes.Call, createInstance.MakeGenericMethod([typeParameter]))
+        columnarResolvedType = typeParameter
         return true
     }
 
@@ -34199,6 +34223,12 @@ sealed class ColumnarIlEmitter {
             let def: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
             if (_structRegistry.TryGetValue(typeName, out def)) {
                 columnarResolvedType = def.Builder
+                return true
+            }
+            // `new T()` over a type parameter in scope answers `T` itself.
+            let typeParameter: System.Type? = null
+            if (_nodes.ChildCount(node) == 1 && TryResolveBodyType(typeName, out typeParameter) && typeParameter != null && typeParameter.IsGenericParameter) {
+                columnarResolvedType = typeParameter
                 return true
             }
             return false

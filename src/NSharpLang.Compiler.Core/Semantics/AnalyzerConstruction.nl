@@ -343,6 +343,7 @@ class AnalyzerConstruction {
             state.ConstructedType = typeResolverValue.ResolveDeclaredType(node.Type)
             ReportBareGenericConstructionIfNeeded(state, node)
             ReportAbstractInstantiationIfNeeded(state, node)
+            ReportTypeParameterConstructionIfNeeded(state, node)
             ReportConstructionConstraintViolationsIfNeeded(state, node)
             ResolveUnionCaseConstruction(state, node)
         }
@@ -1021,6 +1022,31 @@ class AnalyzerConstruction {
         }
 
         diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot create an instance of " + kind + " '" + writtenName + "'", line, column, UninstantiableSuggestion(kind, writtenName), length)
+    }
+
+    // `new T()` OVER A TYPE PARAMETER. Only a `new()` or `struct` constraint promises `T` a public
+    // parameterless constructor, so any other `T` cannot be constructed (C# CS0304); and that promise
+    // covers exactly the parameterless constructor, so no arguments may be written (C# CS0417).
+    func ReportTypeParameterConstructionIfNeeded(state: ConstructionState, node: NewExpression) {
+        if node.ArrayLengthExpression != null {
+            return
+        }
+
+        simpleReference := node.Type as SimpleTypeReference
+        typeParameter := state.ConstructedType as SimpleTypeInfo
+        if simpleReference == null || typeParameter == null || typeParameter.Name != simpleReference.Name || !scopesValue.IsTypeParameterInScope(simpleReference.Name) {
+            return
+        }
+
+        name := simpleReference.Name
+        if !scopesValue.IsConstructibleTypeParameter(name) {
+            diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot create an instance of type parameter '" + name + "' because it does not have the `new()` constraint", simpleReference.Line, simpleReference.Column, "Add `where " + name + " : new()` to the declaration that introduces '" + name + "'", MaxSpanLength(name))
+            return
+        }
+
+        if node.ConstructorArguments != null && node.ConstructorArguments.Count > 0 {
+            diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot pass arguments when creating an instance of type parameter '" + name + "': the `new()` constraint promises only a parameterless constructor", simpleReference.Line, simpleReference.Column, "Write `new " + name + "()` and set the value afterwards, or take a factory such as `Func<" + name + ">`", MaxSpanLength(name))
+        }
     }
 
     // WHICH UNINSTANTIABLE SHAPE THIS IS, or "" for every type that may have a direct instance.

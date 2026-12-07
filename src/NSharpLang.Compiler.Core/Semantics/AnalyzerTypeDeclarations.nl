@@ -3441,6 +3441,33 @@ class AnalyzerTypeDeclarations {
         for typeParameter in typeParameters {
             scopesValue.DeclareTypeParameter(typeParameter.Name)
         }
+
+        scopesValue.RecordConstructibleTypeParameters(TypeConstraints(state))
+    }
+
+    // The `where` clauses of the declaration, for each form that may write one.
+    func TypeConstraints(state: TypeDeclarationState): List<GenericConstraint>? {
+        classDeclaration := state.Declaration as ClassDeclaration
+        if classDeclaration != null {
+            return classDeclaration.Constraints
+        }
+
+        structDeclaration := state.Declaration as StructDeclaration
+        if structDeclaration != null {
+            return structDeclaration.Constraints
+        }
+
+        recordDeclaration := state.Declaration as RecordDeclaration
+        if recordDeclaration != null {
+            return recordDeclaration.Constraints
+        }
+
+        interfaceDeclaration := state.Declaration as InterfaceDeclaration
+        if interfaceDeclaration != null {
+            return interfaceDeclaration.Constraints
+        }
+
+        return null
     }
 
     // THE BASES, IN THE ORDER EACH FORM WRITES THEM. A class resolves its base class and THEN its
