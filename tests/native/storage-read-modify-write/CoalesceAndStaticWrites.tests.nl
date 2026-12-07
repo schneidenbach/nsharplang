@@ -32,3 +32,8 @@ test "mixed-width integral operators and small-type unary operators promote like
 test "uint and ushort widen implicitly without sign-extension" {
     assert UnsignedWidening() == "4294967295 4294967295 4294967295 65535 4294967295 4294967295 4294967295 4294967295 65536"
 }
+
+test "async bodies store external static properties and promote operands before concatenation" {
+    result := await ReadAfterAsyncStaticStoreAndPromotion(1, 5)
+    assert result == "value=-4, code=7"
+}

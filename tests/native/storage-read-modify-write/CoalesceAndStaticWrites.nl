@@ -1,6 +1,7 @@
 namespace NSharpLang.StorageReadModifyWrite.Tests
 
 import System
+import System.Threading.Tasks
 import System.Collections.Generic
 
 // ISSUE #361: `x ??= v` assigns only when the storage holds no value, and evaluates `v` only then.
@@ -82,4 +83,15 @@ func UnsignedWidening(): string {
     cast := (double)u
     castLong := (long)u
     return asLong.ToString() + " " + asULong.ToString() + " " + asDouble.ToString() + " " + asUInt.ToString() + " " + TakeDouble(u).ToString() + " " + TakeLong(u).ToString() + " " + cast.ToString() + " " + castLong.ToString() + " " + Math.Sqrt(u).ToString("F0")
+}
+
+async func ReadAfterAsyncStaticStoreAndPromotion(left: uint, right: short): Task<string> {
+    await Task.Yield()
+    original := Environment.ExitCode
+    try {
+        Environment.ExitCode = 7
+        return "value=" + (left - right) + ", code=" + Environment.ExitCode
+    } finally {
+        Environment.ExitCode = original
+    }
 }

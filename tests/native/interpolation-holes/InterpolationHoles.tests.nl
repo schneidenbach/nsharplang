@@ -96,3 +96,9 @@ test "alignment inside a method and an iterator" {
     assert new Holder().Padded() == "[   3|03|6  ]"
     assert String.Join(",", stamps()) == "<  0:000 >,<  1:010 >"
 }
+
+test "interpolation types a conditional whose comparison promotes an operand" {
+    value := 3.14159
+    assert $"{(value > 3 ? value : 0.0):F2}" == "3.14"
+    assert $"{value > 3 ? 1.5 : 0.5}" == "1.5"
+}

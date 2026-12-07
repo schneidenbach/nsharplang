@@ -34,4 +34,3 @@ test "a conditional arm reads what its condition proved" {
     assert LengthOrZero("abc") == 3
     assert LengthOrZero(2) == 0
 }
-

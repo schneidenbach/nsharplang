@@ -54,4 +54,3 @@ func ShoutAfterElse(value: object): string {
 func LengthOrZero(value: object): int {
     return (value is string) ? value.Length : 0
 }
-

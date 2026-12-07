@@ -1,6 +1,7 @@
 namespace NSharpLang.StorageReadModifyWrite.Tests
 
 import System.Collections.Generic
+import System.Threading.Tasks
 
 // THE TARGETS A READ-MODIFY-WRITE REACHES. Every shape here is a storage location a plain `=` can
 // write, and each of `++`, `--`, `op=` and `??=` must reach it too — the operator does not get to
@@ -201,4 +202,19 @@ class IndexedSlot<T> {
         get { return stored }
         set { stored = value }
     }
+}
+
+async func StepIndexesAcrossAwait(): Task<string> {
+    grid := new IndexedGrid()
+    grid["score"] = 42
+    items := [8, 9]
+    list := new List<int>()
+    list.Add(11)
+    await Task.Yield()
+
+    oldScore := grid["score"]++
+    oldItem := items[1]--
+    items[1] += 10
+    oldList := list[0]++
+    return $"{oldScore} {grid["score"]} {grid.Reads()} {oldItem} {items[1]} {oldList} {list[0]}"
 }

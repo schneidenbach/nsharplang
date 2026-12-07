@@ -71,3 +71,8 @@ test "a constructed generic indexer substitutes its value type" {
     slot[0] = "hello"
     assert slot[0].Length == 5
 }
+
+test "indexed postfix steps survive async state-machine lowering" {
+    result := await StepIndexesAcrossAwait()
+    assert result == "42 43 2 9 18 11 12"
+}
