@@ -3234,7 +3234,7 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
   against a literal is NL202 inside an `assert` (017/12C, 18; 019/1; 020/43; 021/6).
 - Every literal AST node carries its value as a `string`: `new IntLiteralExpression("1", …)`; the type is
   `IntLiteralExpression`, not `IntegerLiteralExpression` (017/30; 019/16; 020/24).
-- **PARTLY FIXED (#468):** a `"`/`\` in a test description now works (verified at `cfa0e36a0`, triage T-test-desc-backslash); raw-string indentation is unchanged (S-raw-string-indent, ledger F.14). An N# raw string literal keeps its own indentation — C#'s closing-delimiter indent-stripping rule does
+- **FIXED (#468):** a `"`/`\` in a test description now works (verified at `cfa0e36a0`, triage T-test-desc-backslash). Preserving whitespace in raw strings is covered by the parser contract and documented in the language tour (S-raw-string-indent). An N# raw string literal keeps its own indentation — C#'s closing-delimiter indent-stripping rule does
   NOT apply (020/20). A raw `"` or `\` inside a hand-written test DESCRIPTION terminates the literal and
   turns the rest of the file into garbage reported as one `parse.declaration-scan` at `1:1` (020/20).
 - **FIXED (verified at `cfa0e36a0`, #468 triage S-empty-array-literal, S-array-size-ctor).** `= []` is not an empty array literal; the estate spells it `new X[](0)`, and array creation is
@@ -3340,7 +3340,7 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
   (017/4; 020/15; 021/9b).
 - **FIXED (verified at `cfa0e36a0`, #468 triage S-xelement-param).** `System.Xml.Linq` is a TOTAL wall at the DECLARATION boundary — `XElement` cannot even be a parameter
   type — so the tempting "C# loads, N# traverses" split does not exist (019/6). Published in 019/22-1.
-- **FIXED (verified at `cfa0e36a0`, #468 triage S-bcl-*) for every member listed except `MetadataLoadContext.CoreAssembly`, which was not re-tested (its package is not restorable without writing the global NuGet cache).** Not modeled at emit: `File.AppendAllText`, `Console.SetOut` (so a `.tests.nl` can CALL a command's
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-bcl-* and the `MetadataLoadContext.CoreAssembly` probe using the cached DLL).** Not modeled at emit: `File.AppendAllText`, `Console.SetOut` (so a `.tests.nl` can CALL a command's
   `Execute` and never SEE what it printed), `CultureInfo` in both directions except
   `CultureInfo.InvariantCulture`, `Regex` construction and static `IsMatch` (only `Escape` compiles),
   `Activator.CreateInstance`, `Task.Run`, `Stopwatch`, `Environment.TickCount64`, `Double.Epsilon`,

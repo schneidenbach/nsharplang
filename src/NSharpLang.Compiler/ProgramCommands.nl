@@ -555,9 +555,9 @@ static class ProgramCommands {
         return result.Text
     }
 
-    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-yield-iterator); this spelling waits only on
-    // the pinned seed and can be collapsed to `func* Files(): IEnumerable<string> { yield … }` at the next
-    // reseed.
+    // #468: this directory walk still declines when its catch condition is lowered in an iterator
+    // body (`emit.iterator.unsupported-shape`). Keep the list until that body emits and the seed
+    // includes the fix.
     //
     // The C# was an iterator (`yield return`), and its one caller consumed it with `.ToArray()`
     // immediately. An iterator body of this shape declines at emit.iterator.unsupported-shape
