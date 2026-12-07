@@ -14170,14 +14170,14 @@ sealed class ColumnarIlEmitter {
             return true
         }
         let nsharpOwned: bool = false
-        let legacyWholeSubtreePlanning: bool = false
+        let legacyWholeSubtreePlanning: bool = SubtreeNeedsTypeNarrowing(idx)
         // A MEMBER READ OFF A NAME FLOW HAS PROVED PRESENT IS NOT THE DOOR'S. The recursive expression
         // door resolves the receiver's binding from the raw maps, where the name still has the
         // `Nullable<T>` its declaration gave it, so `found.Line` on a narrowed `(Uri: string, Line: int)?`
         // reaches it as a member of `Nullable<…>` and no such member exists. The read belongs to the
         // arm below, which emits its receiver through THIS door's caller — where the unwrap lives — and
         // then reads the element off the tuple the unwrap produced.
-        if (!IsNarrowedNullableMemberRead(idx) && !SubtreeNeedsTypeNarrowing(idx) && ColumnarRangeIndexPlanner.TryEmitFromFacts(
+        if (!IsNarrowedNullableMemberRead(idx) && !legacyWholeSubtreePlanning && ColumnarRangeIndexPlanner.TryEmitFromFacts(
             _nodes,
             _source,
             idx,
@@ -15022,7 +15022,7 @@ sealed class ColumnarIlEmitter {
                     return EmitCapturedEnclosingThisCall(idx, enclosingMethod, out columnarResolvedType)
                 }
                 let ownStatic: NSharpLang.Compiler.Columnar.ColumnarStaticMethodDef = null
-                if (_enclosingType != null && TryFindStaticMethodOnChain(_enclosingType, name, _nodes.ChildCount(idx) - 1, out ownStatic)) {
+                if (_enclosingType != null && TrySelectStaticMethodOnChain(_enclosingType, name, idx, _nodes.ChildCount(idx) - 1, out ownStatic)) {
                     if (!legacyWholeSubtreePlanning && !ColumnarSourceDirectCallResolver.IsExcludedStaticDefinition(ownStatic)) {
                         return false
                     }
@@ -25866,7 +25866,7 @@ sealed class ColumnarIlEmitter {
                 return true
             }
             let ownStatic: NSharpLang.Compiler.Columnar.ColumnarStaticMethodDef = null
-            if (_enclosingType != null && TryFindStaticMethodOnChain(_enclosingType, calleeName, _nodes.ChildCount(node) - 1, out ownStatic)) {
+            if (_enclosingType != null && TrySelectStaticMethodOnChain(_enclosingType, calleeName, node, _nodes.ChildCount(node) - 1, out ownStatic)) {
                 if (!legacyWholeSubtreePlanning && !ColumnarSourceDirectCallResolver.IsExcludedStaticDefinition(ownStatic)) {
                     return false
                 }

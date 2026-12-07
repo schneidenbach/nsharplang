@@ -54,3 +54,16 @@ func ShoutAfterElse(value: object): string {
 func LengthOrZero(value: object): int {
     return (value is string) ? value.Length : 0
 }
+
+class NarrowedCall {
+    static func Join(value: object): string {
+        if !(value is string) {
+            return "?"
+        }
+        return AppendMarker(value)
+    }
+
+    static func AppendMarker(value: object): string {
+        return "!" + value
+    }
+}

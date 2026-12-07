@@ -34,3 +34,8 @@ test "a conditional arm reads what its condition proved" {
     assert LengthOrZero("abc") == 3
     assert LengthOrZero(2) == 0
 }
+
+test "type-narrowed values can reach an enclosing static method expecting their declared type" {
+    assert NarrowedCall.Join("text") == "!text"
+    assert NarrowedCall.Join(5) == "?"
+}
