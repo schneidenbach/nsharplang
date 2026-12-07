@@ -3175,6 +3175,32 @@ kernel change.
 
 **Receivers and chaining.** Every instance call needs a NAMED receiver.
 
+- **FIXED 2026-12-07 (issue #467 member-call half, branch `fix/closed-allow-lists`): a member call the
+  ANALYZER bound no longer declines as `emit.call.static-member-unmodeled` /
+  `emit.call.instance-member-unmodeled` because the emitter's second overload resolution ran out.** The
+  emitter now reads the analyzer's own choice (`AnalyzerInvocationBinding.ReflectedMethod`, keyed by the
+  call's `(`) through `ColumnarAnalyzerBoundCallFacts`, finds the SAME declaration among the runtime
+  candidates by declaration key (declaring definition, name, generic arity, open parameter list), and emits
+  it: ordinary, params-expanded, optional-filled, generic (closed by the existing contextual inference) and
+  reduced extension calls, on static, reference and value receivers (`constrained.` for inherited
+  `GetType`/`ToString`/`Equals`/`GetHashCode`). It runs only after every existing tier declined, so it
+  changes no call that already emitted; an argument that then cannot be emitted declines at
+  `emit.call.argument` naming the argument and parameter type. Measured: `Parallel.For`/`Parallel.Invoke`
+  with inline lambdas (#410) in top-level, static, instance, constructor, accessor, nested-lambda and async
+  bodies; PLINQ `AsParallel().Select(x => ...)`; `x.GetType()` on an `int` local (#408); a `with`
+  argument to another project's static (#277); `ToTable("People")` on an EF `EntityTypeBuilder` (#219).
+  Separately, a lambda that captures a REFERENCE-typed local whose MEMBER the body writes (`job.Output =
+  ...`) is a snapshot capture again (#285): only a value-type, generic-parameter or by-ref variable is
+  written by a member write. Pinned by `tests/native/census-emit-shapes/ModeledMemberCalls.tests.nl`,
+  `tests/native/census-closures/ReferenceMemberWrites.tests.nl` and `record-with-external`. Still open:
+  an ITERATOR body plans calls through `ColumnarDirectCallPlanner`, where any lambda argument to an
+  external call declines (`Task.Run(() => 41)` as much as `Parallel.For`) at
+  `emit.iterator.unsupported-shape`; a lambda converted to an `Expression<...>` (EF `HasKey(p => p.Id)`)
+  now declines at `emit.call.argument` (expression trees are not lowered); a construction with a lambda
+  argument (`new Timer(_ => ..., ...)`) still declines at `emit.local.initializer`; calls the per-API hand
+  arms own and refuse (they return without falling through) do not reach the bound tier; a named or
+  reordered argument list keeps its existing route.
+
 - A chained call on a CALL RESULT, on a member-access, or on an ARRAY/LIST INDEX declines
   (`emit.call.instance-member-unmodeled` / `emit.return.expression`); bind the receiver to a local
   (017/5, 6, 20B, 26, 56; 019/2, 6). A three-deep chain `type.get_Assembly().GetName().Name` declines on

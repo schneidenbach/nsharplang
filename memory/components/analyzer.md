@@ -6352,3 +6352,50 @@ Tests: `tests/native/generic-call-inference` (BCL shapes, runtime values),
 `ToQueryString()`), the refusal rows in
 `tests/native/columnar-emit-facts/MultiFileCompilerCanonicalHarness.tests.nl`, and the constraint and
 cross-tier selection rows in `ColumnarRuntimeGenericMethodResolver.tests.nl`.
+
+## The emitter emits the call the analyzer bound (issue #467, 2026-12-07)
+
+The analyzer resolves every member call's overload and records it as an `AnalyzerInvocationBinding`
+(`ReflectedMethod`, `IsExtension`, `ParameterIndexByArgument`) at the position of the call's `(`. The
+columnar emitter used to resolve the call a SECOND time from its own reflection plus whatever argument
+types `TryGetPreflightExpressionType` could answer. Where that second pass ran out (an inline lambda
+whose body preflight could not type, a params tail, an argument shape it did not know), the call
+declined as `emit.call.static-member-unmodeled` / `emit.call.instance-member-unmodeled`, and whether it
+did depended on the surrounding context rather than on the call.
+
+`ColumnarAnalyzerBoundCallFacts` (Compiler.Plan) reads the binding back: `CallOpenParenOffset` finds the
+`(` by walking back from the first argument (or forward to the closing `)` of an empty list), and
+`TryGetBoundReflectedMethod` returns the method when the name agrees and the arguments are positional
+(a params tail is allowed; for an extension the receiver may fill parameter 0). The two sides do not
+share type objects (`MetadataLoadContext` vs runtime types), so the method is matched by
+`DeclarationKey`: the declaring definition's full name, `::Name`, the generic arity and the open
+parameter list, with generic parameters written as `!n` / `!!n`.
+
+`ColumnarIlEmitter.TryEmitAnalyzerBoundCall` runs in `TryEmitStaticCall` and `TryEmitInstanceCall` AFTER
+every existing tier, immediately before the unmodeled declines, so a call that already emitted is
+untouched. It picks the unique runtime candidate with the same key and emits it in normal, expanded or
+optional-fill form (`EmitOrdinaryRuntimeCallArguments`), closes a generic definition through the
+existing contextual inference (`TryEmitAnalyzerBoundGenericCall`), or emits a reduced extension through
+the scope's extension candidates (`TryEmitAnalyzerBoundExtensionCall`). A value receiver is spilled and
+addressed: its own methods get `call`, and inherited ones get `constrained. T callvirt`. Once a method is
+bound, an argument that cannot be emitted declines at `emit.call.argument` with the argument index and
+parameter type, never as "unmodeled". The tier is skipped while an interpolation hole has swapped
+`_source` (`_bodySource` guard), since node offsets would not be positions in the analyzed file.
+
+Not covered by it:
+- Iterator (`func*`) bodies plan calls through `ColumnarDirectCallPlanner`, where a lambda argument to
+  any external call declines at `emit.iterator.unsupported-shape`.
+- Per-API hand arms that own a call and refuse it return without falling through.
+- Construction (`new T(lambda)`).
+- `Expression<...>` targets.
+
+CAPTURE. `ColumnarClosureBindingPlanner.IsAnyNameWritten(..., memberWritesAreWrites)` decides whether a
+captured name is written. A write THROUGH a member or index (`job.Output = v`) writes the variable only
+when the variable is a value type, a generic parameter or a by-ref. For a reference-typed local it
+writes the object, and the snapshot capture stays valid (C# semantics; #285). `TryBuildLambdaDisplay`
+passes the flag from the captured local's or parameter's type.
+
+Tests:
+- `tests/native/census-emit-shapes/ModeledMemberCalls.tests.nl`
+- `tests/native/census-closures/ReferenceMemberWrites.tests.nl`
+- the `Desk.Keep(s with {...})` row in `tests/native/record-with-external`

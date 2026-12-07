@@ -1312,6 +1312,46 @@ first := handlers[0](event)            // and the one the list holds
 convert := items.Select((string s) => int.Parse(s))
 ```
 
+### Passing a lambda to a framework method
+
+A lambda written directly at a .NET method's argument calls the overload the compiler chose when it
+checked the call, the same one `nlc check` and your editor report, wherever the call is written: in a
+top-level function, a static or instance method, a constructor, a property getter, another lambda or
+an `async` function.
+
+```n#
+import System.Collections.Concurrent
+import System.Linq
+import System.Threading.Tasks
+
+func Squares(n: int): int {
+    seen := new ConcurrentQueue<int>()
+    Parallel.For(0, n, i => seen.Enqueue(i * i))   // Parallel.For(int, int, Action<int>)
+    return seen.Count
+}
+
+func Doubled(): int => Enumerable.Range(0, 100).AsParallel().Select(x => x * 2).Sum()
+```
+
+A lambda can capture a local that holds an object and still let the enclosing body change that
+object's members. Writing `job.Output = "..."` changes the object, not the variable `job`, so the
+lambda and the body keep sharing the same object.
+
+```n#
+func Run(job: Job) {
+    worker := Task.Run(() => Fill(job))
+    worker.Wait()
+    if job.Output == "" {
+        job.Output = "empty"
+    }
+}
+```
+
+Two shapes are not lowered yet and report [`NL103`](./errors/NL103.md). The first is a lambda passed
+to a .NET method from inside a generator (`func*`): bind it to a delegate local outside the call's
+argument list first. The second is a lambda that a method takes as an expression tree
+(`Expression<Func<...>>`, such as Entity Framework's `HasKey(p => p.Id)`).
+
 ### Lambda Without Parentheses (Single Parameter)
 
 ```n#
