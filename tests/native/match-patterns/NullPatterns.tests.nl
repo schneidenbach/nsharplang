@@ -24,3 +24,9 @@ test "not null is the presence test" {
     assert NotNull("a") == "present"
     assert NotNull(null) == "absent"
 }
+
+test "null and literal arms distinguish absent and present nullable values" {
+    assert DescribeNullableLiteral(null) == "none"
+    assert DescribeNullableLiteral(1) == "one"
+    assert DescribeNullableLiteral(2) == "other"
+}

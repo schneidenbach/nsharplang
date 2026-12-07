@@ -17808,19 +17808,28 @@ sealed class ColumnarIlEmitter {
                 return EmitTypeTestPattern(namedType, "_", matchValueType, matchLocal, successLabel, failLabel)
             }
 
-            // literal pattern (kinds 0-4) -> equality test; any other primary (null/paren/call/index/…) declines.
             if (!ColumnarPatternFacts.IsLiteralPatternKind(_nodes.Kind(patternNode))) {
                 return false
             }
-            _il.Emit(OpCodes.Ldloc, matchLocal)
+            literalTargetType := matchValueType
+            if (ColumnarTypeOfPlanner.IsSupportedNullable(matchValueType)) {
+                literalTargetType = matchValueType.GetGenericArguments()[0]
+                _il.Emit(OpCodes.Ldloca, matchLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "HasValue"))
+                _il.Emit(OpCodes.Brfalse, failLabel)
+                _il.Emit(OpCodes.Ldloca, matchLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "Value"))
+            } else {
+                _il.Emit(OpCodes.Ldloc, matchLocal)
+            }
             let patType: System.Type? = null
-            if (!EmitExpression(patternNode, out patType) || patType != matchValueType) {
+            if (!EmitExpression(patternNode, out patType) || !TypesEquivalent(patType, literalTargetType)) {
                 return false
             }
-            if (matchValueType == typeof(string)) {
+            if (literalTargetType == typeof(string)) {
                 ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(string).GetMethod("op_Equality", [typeof(string), typeof(string)]), "CLR method op_Equality")
             } else {
-                if (!matchValueType.IsPrimitive && !RuntimeTypeShapeFacts.IsEnumType(matchValueType)) {
+                if (!literalTargetType.IsPrimitive && !RuntimeTypeShapeFacts.IsEnumType(literalTargetType)) {
                     return false
                 }
                 _il.Emit(OpCodes.Ceq)
@@ -21065,6 +21074,14 @@ sealed class ColumnarIlEmitter {
     // other side is a value this operator takes: anything with a type except `void`, unless that
     // type declares a `+` of its own over this pair.
     private func IsStringValueConcat(leftNode: int, rightNode: int): bool {
+        if (_nodes.Kind(UnwrapParenthesizedNode(leftNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+            let rightStringType: System.Type? = null
+            return TryGetPreflightExpressionType(rightNode, out rightStringType) && rightStringType == typeof(string)
+        }
+        if (_nodes.Kind(UnwrapParenthesizedNode(rightNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+            let leftStringType: System.Type? = null
+            return TryGetPreflightExpressionType(leftNode, out leftStringType) && leftStringType == typeof(string)
+        }
         let leftType: System.Type? = null
         let rightType: System.Type? = null
         if (!TryGetPreflightExpressionType(leftNode, out leftType) || !TryGetPreflightExpressionType(rightNode, out rightType) || leftType == null || rightType == null) {
@@ -21086,6 +21103,10 @@ sealed class ColumnarIlEmitter {
     }
 
     private func EmitStringConcatOperandAsObject(node: int): bool {
+        if (_nodes.Kind(UnwrapParenthesizedNode(node)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+            _il.Emit(OpCodes.Ldnull)
+            return true
+        }
         let operandType: System.Type? = null
         if (!EmitExpression(node, out operandType) || operandType == null) {
             return false
@@ -24176,7 +24197,8 @@ sealed class ColumnarIlEmitter {
         // A LIFTED TARGET combines through the lifted binary, absent in, absent out.
         if (ColumnarTypeOfPlanner.IsSupportedNullable(targetType)) {
             let liftedValueType: System.Type? = null
-            if (!TryEmitIntLiteralAsType(valueNode, targetType.GetGenericArguments()[0], out liftedValueType) && !EmitExpression(valueNode, out liftedValueType)) {
+            adopted := op != "<<" && op != ">>" && TryEmitIntLiteralAsType(valueNode, targetType.GetGenericArguments()[0], out liftedValueType)
+            if (!adopted && !EmitExpression(valueNode, out liftedValueType)) {
                 return false
             }
             return TryEmitLiftedCompoundOperation(op, targetType, liftedValueType)
@@ -25946,6 +25968,11 @@ sealed class ColumnarIlEmitter {
         // Short-circuit `&&`/`||` has NO preflight residual (task 007): N# types every plannable `&&`/`||` at
         // the front door, and a residual one is only ever EMITTED (case-12 arm), never preflight-typed, so the
         // old `&&`/`||` sub-arm here was dead and is deleted, not fenced.
+        if (op == "+" && IsStringValueConcat(Child(node, 0), Child(node, 1))) {
+            columnarResolvedType = typeof(string)
+            return true
+        }
+
         let leftType: System.Type? = null
         let rightType: System.Type? = null
         if (!TryGetPreflightExpressionType(Child(node, 0), out leftType) || !TryGetPreflightExpressionType(Child(node, 1), out rightType)) {
@@ -25960,11 +25987,6 @@ sealed class ColumnarIlEmitter {
             columnarResolvedType = typeof(string)
             return true
         }
-        if (op == "+" && IsStringValueConcat(Child(node, 0), Child(node, 1))) {
-            columnarResolvedType = typeof(string)
-            return true
-        }
-
         // A MIXED-WIDTH OR NARROW NUMERIC BINARY IS TYPED BY THE RULE THAT EMITS IT. `x / 2` over a
         // `double` runs as `double`, `uint + int` as `long` and `b << 1` over a `byte` as `int`:
         // `TryEmitPromotedNumericBinary` widens each operand to the promoted type and the answer is

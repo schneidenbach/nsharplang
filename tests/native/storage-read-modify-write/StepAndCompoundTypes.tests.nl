@@ -62,3 +62,16 @@ test "a string concatenates any value on either side of + and +=" {
     assert ConcatenateValues(2, true, 0.5, null) == "k=2;True0.5c12"
     assert ConcatenateValues(3, false, 1.0, 9) == "k=3;False1c912"
 }
+
+test "string addition and compound assignment treat a null literal as empty" {
+    value := "abc" + null
+    value += null
+    assert value == "abc"
+    assert null + value == "abc"
+}
+
+test "a nullable long's compound shift keeps the count as int" {
+    value: long? = 1
+    value <<= 3
+    assert value == 8L
+}

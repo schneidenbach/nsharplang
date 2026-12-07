@@ -37,3 +37,11 @@ func NotNull(value: string?): string {
         _ => "absent"
     }
 }
+
+func DescribeNullableLiteral(value: int?): string {
+    return match value {
+        null => "none",
+        1 => "one",
+        _ => "other"
+    }
+}
