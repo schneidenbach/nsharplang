@@ -151,3 +151,23 @@ func AddAndRead(tallies: Tally[], n: int): int {
     tallies[i++].Add(n)
     return tallies[0].count * 10 + i
 }
+
+struct TallyHolderLink {
+    holder: TallyHolder
+}
+
+class ReadonlyTallyRegistry {
+    static readonly holder: TallyHolder = new TallyHolder()
+    static readonly link: TallyHolderLink = new TallyHolderLink { holder: new TallyHolder() }
+    static readonly pair: TallyPair = new TallyPair()
+
+    static func BumpThroughReferences(): int {
+        holder.tally.count = 0
+        holder.tally.Inc()
+        holder.tally.Inc()
+        link.holder.tally.count = 0
+        link.holder.tally.Add(5)
+        pair.left.Inc()
+        return holder.tally.count * 100 + link.holder.tally.count * 10 + pair.left.count
+    }
+}

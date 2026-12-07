@@ -202,7 +202,13 @@ class ColumnarBoundIdentifierPlanner {
 
         selection := EmptySelection()
         if !TryResolve(nodes, source, node, bindings, out selection) {
-            return false
+            staticField: FieldInfo? = null
+            if !TryFindBareStaticField(nodes, source, node, bindings, out staticField, out resultType) || staticField == null {
+                return false
+            }
+
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldsfld(), ColumnarSourceStaticMemberPlanner.AddStaticField(plan, staticField, resultType))
+            return true
         }
 
         if selection.Kind == ColumnarBoundIdentifierKind.BoxedCapture {
@@ -454,6 +460,18 @@ class ColumnarBoundIdentifierPlanner {
         return ColumnarSourceStaticMemberPlanner.TryBindStorageStaticField(enclosing, name, out field, out fieldType)
     }
 
+    // This lookup follows lexical/current-instance resolution. Its result can be loaded even when
+    // readonly; callers asking for a writable address still have to check the field's flags.
+    static func TryFindBareStaticField(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, out field: FieldInfo?, out fieldType: Type): bool {
+        field = null
+        fieldType = typeof(int)
+        if nodes.Kind(node) != ColumnarExpressionNodeKind.IdentifierExpression || nodes.ChildCount(node) != 0 || ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(nodes, source, node) {
+            return false
+        }
+
+        return TryFindEnclosingStaticField(bindings, nodes.Text(source, node), out field, out fieldType)
+    }
+
     // Member planning needs the semantic receiver type before it chooses a field/getter and,
     // for source value types, must preserve the original local/argument storage address. Ref/out
     // parameters with typed-ldind elements resolve directly (value reads deref through the table);
@@ -486,7 +504,8 @@ class ColumnarBoundIdentifierPlanner {
 
         name := nodes.Text(source, candidate)
         if name.Length == 0 || !bindings.ParameterOrdinals.ContainsKey(name) || !bindings.ParameterTypes.ContainsKey(name) {
-            return false
+            staticField: FieldInfo? = null
+            return TryFindBareStaticField(nodes, source, candidate, bindings, out staticField, out resultType)
         }
 
         parameterType := bindings.ParameterTypes[name]

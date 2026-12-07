@@ -250,3 +250,20 @@ test "a CLR value-type element read through a postfix index is its value" {
     assert nums[z++].ToString() == "7"
     assert z == 2
 }
+
+test "bare readonly statics still reach a referenced object's storage" {
+    assert ReadonlyTallyRegistry.BumpThroughReferences() == 250
+}
+
+test "a field in an array element keeps its address through a computed index" {
+    a := [new TallyPair(), new TallyPair()]
+    b := [new TallyPair(), new TallyPair()]
+    i := 0
+    a[i++].left.Inc()
+    a[match i { 1 => 1, _ => 0 }].left.Add(3)
+    (i == 1 ? b : a)[i++].right.Add(5)
+    assert a[0].left.count == 1
+    assert a[1].left.count == 3
+    assert b[1].right.count == 5
+    assert i == 2
+}

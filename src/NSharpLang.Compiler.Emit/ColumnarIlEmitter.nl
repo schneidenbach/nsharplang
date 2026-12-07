@@ -30832,7 +30832,7 @@ sealed class ColumnarIlEmitter {
             }
             let bareStaticField: System.Reflection.FieldInfo? = null
             let bareStaticFieldType: System.Type? = null
-            if (TryFindBareStaticStorageField(name, out bareStaticField, out bareStaticFieldType)) {
+            if (TryFindBareStaticStorageField(name, out bareStaticField, out bareStaticFieldType) && !bareStaticField.IsInitOnly) {
                 targetType = bareStaticFieldType
                 return true
             }
@@ -30878,10 +30878,9 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
-    // A BARE NAME THAT IS A STATIC FIELD of the type being compiled (or a base): storage every body
-    // the type owns can address, with `ldsflda`. A `const` has no storage, and a `readonly` static is
-    // not a variable outside its initializer -- a call on it runs on a copy, as in C# -- so neither is
-    // answered. Every local, parameter and capture shadows the field, as it does for a read.
+    // Find the backing storage of a bare static field. A readonly slot can be read to reach a
+    // referenced object, but callers must check IsInitOnly before taking the slot's address.
+    // Constants have no storage, and lexical bindings shadow the field.
     private func TryFindBareStaticStorageField(name: string, out field: System.Reflection.FieldInfo, out fieldType: Type): bool {
         field = null
         fieldType = null
@@ -30891,7 +30890,7 @@ sealed class ColumnarIlEmitter {
         let staticOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
         let staticField: System.Reflection.FieldInfo? = null
         let staticFieldType: System.Type? = null
-        if (!ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(_enclosingType, name, out staticOwner, out staticField, out staticFieldType) || staticField == null || staticField.IsInitOnly || staticField.IsLiteral) {
+        if (!ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(_enclosingType, name, out staticOwner, out staticField, out staticFieldType) || staticField == null || staticField.IsLiteral) {
             return false
         }
         let literalValue: int = 0
@@ -30968,7 +30967,7 @@ sealed class ColumnarIlEmitter {
             }
             let bareStaticField: System.Reflection.FieldInfo? = null
             let bareStaticFieldType: System.Type? = null
-            if (TryFindBareStaticStorageField(name, out bareStaticField, out bareStaticFieldType)) {
+            if (TryFindBareStaticStorageField(name, out bareStaticField, out bareStaticFieldType) && !bareStaticField.IsInitOnly) {
                 if (!TypesEquivalent(bareStaticFieldType, expectedElementType)) {
                     return false
                 }
@@ -31700,6 +31699,21 @@ sealed class ColumnarIlEmitter {
                 if (!TryResolveMemberWriteHops(hopNodes, staticRootType, out staticHops, out staticReceiverType)) {
                     return false
                 }
+                if (staticRootField.IsInitOnly && !IsReferenceWriteLink(staticRootType)) {
+                    // A readonly struct can yield an object reference. Read up to that hop normally,
+                    // then locate the remaining fields on the object. Without a reference hop the
+                    // caller must use a defensive copy.
+                    for h := 0; h < staticHops.Count; h++ {
+                        referenceType := staticHops[h].FieldType
+                        if (IsReferenceWriteLink(referenceType)) {
+                            referenceRoot := hopNodes[hopNodes.Count - 1 - h]
+                            remainingHops := staticHops.GetRange(h + 1, staticHops.Count - h - 1)
+                            chain = new ColumnarMemberWriteChain(null, -1, referenceType, remainingHops, staticReceiverType, referenceRoot, false)
+                            return true
+                        }
+                    }
+                    return false
+                }
                 chain = new ColumnarMemberWriteChain(null, -1, staticRootType, staticHops, staticReceiverType, cursor, !IsReferenceWriteLink(staticRootType))
                 return true
             }
@@ -31748,11 +31762,13 @@ sealed class ColumnarIlEmitter {
         }
         if (_nodes.Kind(node) == ColumnarExpressionNodeKind.IndexAccessExpression && _nodes.ChildCount(node) == 2) {
             let arrayType: System.Type? = null
-            if (TryGetPreflightExpressionType(Child(node, 0), out arrayType) && arrayType != null && ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType)) {
+            if (TryGetIndexedStorageArrayType(Child(node, 0), out arrayType) && arrayType != null && ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType)) {
                 elementType := ColumnarEmitReflectionFacts.RequiredElementType(arrayType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
                 if (!elementType.IsGenericParameter && !IsReferenceWriteLink(elementType)) {
                     let indexType: System.Type? = null
-                    if (!TryGetPreflightExpressionType(Child(node, 1), out indexType) || indexType != typeof(int)) {
+                    // The known array type identifies the element storage even when preflight
+                    // cannot type the index. Emit the index once and check its type there.
+                    if (TryGetPreflightExpressionType(Child(node, 1), out indexType) && indexType != typeof(int)) {
                         return false
                     }
                     rootType = elementType
@@ -31767,6 +31783,21 @@ sealed class ColumnarIlEmitter {
         }
         rootType = valueType
         return true
+    }
+
+    private func TryGetIndexedStorageArrayType(node: int, out arrayType: Type): bool {
+        if (TryGetPreflightExpressionType(node, out arrayType)) {
+            return true
+        }
+
+        // The ordinary conditional emitter can merge two arrays of the same type even when
+        // the planner cannot lower the condition or one of its arms.
+        node = UnwrapParenthesizedNode(node)
+        if (_nodes.Kind(node) != ColumnarExpressionNodeKind.TernaryExpression || _nodes.ChildCount(node) != 3) {
+            return false
+        }
+        let alternativeType: System.Type? = null
+        return TryGetIndexedStorageArrayType(Child(node, 1), out arrayType) && arrayType != null && TryGetIndexedStorageArrayType(Child(node, 2), out alternativeType) && TypesEquivalent(arrayType, alternativeType)
     }
 
     private func UnwrapParenthesizedNode(node: int): int {

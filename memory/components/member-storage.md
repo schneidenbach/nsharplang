@@ -141,9 +141,10 @@ owners agree:
   the IndexAccess arm -- which leaves `ldelema` for a value-type sz-array element and the element
   value for anything else (a list, a dictionary, a string). It must never fall back to the copy for
   an sz-array element: that was the silent miscompile.
-- Never addressed, so the call runs on a copy as in C#: `readonly`/init-only fields, static or
-  INSTANCE, whatever owns them (an array element, a static, a local; the executor also rejects
-  `ldsflda` on an init-only static), call results, `List<T>` indexers, properties.
+- A call on a readonly value-type field uses a defensive copy. A reference read from a readonly
+  field still points to the original object, including when the reference is nested in a readonly
+  struct. Bare statics follow the same rule as qualified statics. Call results, `List<T>` indexers
+  and properties yield values, so calls on the structs they return also use a copy.
 - Known gap (pre-existing, baseline identical): a bare or `this.`-qualified readonly field of the
   CURRENT instance in an ordinary method (`s.Bump()` inside the declaring class) is still addressed;
   the fragment bindings do not know whether the body is a constructor, which is where that address
