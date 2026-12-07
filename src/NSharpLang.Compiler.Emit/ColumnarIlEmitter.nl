@@ -26784,13 +26784,45 @@ sealed class ColumnarIlEmitter {
     // throw a lambda's result away loses to one that uses it (`Task.Run(Action)` against
     // `Task.Run<TResult>(Func<TResult>)`), and between two candidates that close to the SAME
     // signature the less generic one wins (`Max<TSource>` against `Max<TSource, TResult>`).
+    //
+    // A FALLBACK FORM IS CONSIDERED ONLY WHEN NO ORDINARY FORM APPLIES, as in C#: a `params` array in
+    // its expanded form (`Parallel.Invoke(() => a(), () => b())`) and a call that leaves trailing
+    // optional parameters to their defaults (`source.ToListAsync()`) are tried after every candidate
+    // whose parameters the written arguments fill exactly has failed, so neither can turn a call
+    // that binds today into an ambiguity.
     private func TrySelectContextualCandidate(callIdx: int, argCount: int, candidateBindings: List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>, receiverType: Type, checkReceiver: bool, out closedCandidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate): bool {
         closedCandidate = null
+        considered := AnalyzerSelectedContextualBindings(callIdx, candidateBindings)
+        ordinaryForms := new List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>()
+        fallbackForms := new List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>()
+        for formIndex := 0; formIndex < considered.Count; formIndex++ {
+            form := considered[formIndex]
+            if (form.IsFallbackForm()) {
+                fallbackForms.Add(form)
+            } else {
+                ordinaryForms.Add(form)
+            }
+        }
+        ordinaryCount := 0
+        if (TrySelectContextualCandidateAmong(callIdx, argCount, ordinaryForms, receiverType, checkReceiver, out closedCandidate, out ordinaryCount)) {
+            return true
+        }
+        if (ordinaryCount > 0 || fallbackForms.Count == 0) {
+            closedCandidate = null
+            return false
+        }
+        fallbackCount := 0
+        return TrySelectContextualCandidateAmong(callIdx, argCount, fallbackForms, receiverType, checkReceiver, out closedCandidate, out fallbackCount)
+    }
+
+    private func TrySelectContextualCandidateAmong(callIdx: int, argCount: int, considered: List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>, receiverType: Type, checkReceiver: bool, out closedCandidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate, out selectedCount: int): bool {
+        closedCandidate = null
+        selectedCount = 0
         let selectedBinding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
-        selectedCount := 0
         selectedTypeParameters := 0
         selectedDiscards := 0
-        for binding in candidateBindings {
+        for consideredIndex := 0; consideredIndex < considered.Count; consideredIndex++ {
+            binding := considered[consideredIndex]
             if (!TryRunContextualInference(callIdx, binding, argCount)) {
                 continue
             }
@@ -26875,6 +26907,42 @@ sealed class ColumnarIlEmitter {
             return false
         }
         return true
+    }
+
+    // THE ANALYZER'S OVERLOAD, WHEN IT CHOSE ONE. The analyzer resolved this call with every lambda
+    // body in hand and recorded the member it bound (`ColumnarAnalyzerCallSelection`); the candidates
+    // here are that member's declaration and its siblings, so the walk below runs over the declaration
+    // the analyzer chose and only closes it. Deciding again among the siblings is what declined
+    // `Parallel.For(0, 10, i => ...)`: its `Action<int>` and `Action<long>` overloads both close, and
+    // neither parameter list converts to the other. A call the analyzer recorded nothing for (or whose
+    // member is not among these candidates) keeps the whole list.
+    private func AnalyzerSelectedContextualBindings(callIdx: int, candidateBindings: List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>): List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding> {
+        let analyzerBinding: AnalyzerInvocationBinding? = null
+        if (candidateBindings.Count < 2 || !TryGetAnalyzerInvocationBinding(callIdx, out analyzerBinding) || analyzerBinding == null || analyzerBinding.ReflectedMethod == null) {
+            return candidateBindings
+        }
+        selected := new List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>()
+        for binding in candidateBindings {
+            if (IsAnalyzerSelectedDeclaration(binding.Candidate.Method, analyzerBinding.ReflectedMethod)) {
+                selected.Add(binding)
+            }
+        }
+        return selected.Count > 0 ? selected : candidateBindings
+    }
+
+    private static func IsAnalyzerSelectedDeclaration(candidate: System.Reflection.MethodInfo?, selected: System.Reflection.MethodInfo?): bool {
+        try {
+            return ColumnarAnalyzerCallSelection.IsSameDeclaration(candidate, selected)
+        } catch ex: NotSupportedException {
+            return false
+        } catch ex: InvalidOperationException {
+            return false
+        }
+    }
+
+    private func TryGetAnalyzerInvocationBinding(callIdx: int, out binding: AnalyzerInvocationBinding?): bool {
+        binding = null
+        return ColumnarAnalyzerCallSelection.TryGetInvocationBinding(_context.SemanticModelForCurrentFile(), _nodes, _source, 0, _source, callIdx, out binding)
     }
 
     // WHICH OF TWO CLOSED CANDIDATES HAS PARAMETER TYPES THAT CONVERT TO THE OTHER'S, argument by
@@ -27208,6 +27276,10 @@ sealed class ColumnarIlEmitter {
             let binding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
             if (ColumnarContextualExtensionInference.TryBeginDirect(candidate, argCount, out binding)) {
                 bindings.Add(binding)
+            }
+            let expandedBinding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
+            if (ColumnarContextualExtensionInference.TryBeginDirectExpanded(candidate, argCount, out expandedBinding)) {
+                bindings.Add(expandedBinding)
             }
         }
         return bindings
@@ -27639,8 +27711,29 @@ sealed class ColumnarIlEmitter {
                 return false
             }
         }
+        if (!EmitOmittedOptionalArguments(candidate, argCount + 1)) {
+            return false
+        }
         _il.Emit(OpCodes.Call, candidate.Method)
         columnarResolvedType = candidate.ReturnType
+        return true
+    }
+
+    // The declared default of every parameter from `writtenSlots` on, which the selected candidate
+    // left to its defaults.
+    private func EmitOmittedOptionalArguments(candidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate, writtenSlots: int): bool {
+        if (candidate.ExpandedParamsStart >= 0 || writtenSlots >= candidate.ParameterTypes.Length) {
+            return true
+        }
+        let parameters: System.Reflection.ParameterInfo[]? = NSharpLang.Compiler.Columnar.ColumnarExtensionMethodResolver.ParametersOrNull(candidate.Method)
+        if (parameters == null || parameters.Length != candidate.ParameterTypes.Length) {
+            return false
+        }
+        for omitted := writtenSlots; omitted < parameters.Length; omitted++ {
+            if (!NSharpLang.Compiler.Columnar.ColumnarExtensionMethodResolver.TryEmitOptionalDefault(_il, parameters[omitted], candidate.ParameterTypes[omitted])) {
+                return false
+            }
+        }
         return true
     }
 
@@ -27731,10 +27824,38 @@ sealed class ColumnarIlEmitter {
     // receiver the call has is already on the stack.
     private func EmitContextualDirectCall(callIdx: int, candidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate, argCount: int, callOpcode: OpCode, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
-        for a := 0; a < argCount; a++ {
+        fixedCount := candidate.ExpandedParamsStart >= 0 ? candidate.ExpandedParamsStart : argCount
+        for a := 0; a < fixedCount; a++ {
             if (!EmitDeclaredCallArgument(Child(callIdx, 1 + a), candidate.ParameterTypes[a], true)) {
                 return false
             }
+        }
+        // The expanded form's trailing arguments are the elements of the declared `params` array.
+        if (candidate.ExpandedParamsStart >= 0) {
+            elementCount := argCount - fixedCount
+            elementType := fixedCount < candidate.ParameterTypes.Length ? candidate.ParameterTypes[fixedCount] : null
+            if (elementType == null) {
+                let declaredParameters: System.Reflection.ParameterInfo[]? = NSharpLang.Compiler.Columnar.ColumnarExtensionMethodResolver.ParametersOrNull(candidate.Method)
+                if (declaredParameters == null || declaredParameters.Length != fixedCount + 1) {
+                    return false
+                }
+                elementType = declaredParameters[fixedCount].ParameterType.GetElementType()
+            }
+            if (elementType == null || !ColumnarTypeOfPlanner.IsSupportedElementType(elementType)) {
+                return false
+            }
+            _il.Emit(OpCodes.Ldc_I4, elementCount)
+            _il.Emit(OpCodes.Newarr, elementType)
+            for e := 0; e < elementCount; e++ {
+                _il.Emit(OpCodes.Dup)
+                _il.Emit(OpCodes.Ldc_I4, e)
+                if (!EmitDeclaredCallArgument(Child(callIdx, 1 + fixedCount + e), elementType, true) || !EmitArrayElementStore(elementType)) {
+                    return false
+                }
+            }
+        }
+        if (!EmitOmittedOptionalArguments(candidate, argCount)) {
+            return false
         }
         _il.Emit(callOpcode, candidate.Method)
         columnarResolvedType = candidate.ReturnType

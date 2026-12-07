@@ -5585,12 +5585,125 @@ class ColumnarDirectCallPlanner {
         return false
     }
 
+    // The analyzer's binding for this call. Inside a state-machine body the node table may be an
+    // interpolation hole's, whose spans start at the hole; the move-next emitter knows that offset
+    // and the whole file the analyzer's positions count in.
+    static func TryGetAnalyzerInvocationBinding(nodes: ColumnarNodeTable, source: string, callNode: int, bindings: ColumnarFragmentBindings, out binding: AnalyzerInvocationBinding?): bool {
+        binding = null
+        if bindings == null || bindings.SemanticModel == null {
+            return false
+        }
+        sourceOffset := 0
+        fileSource := source
+        emitter := bindings.IteratorMoveNextEmitter
+        if emitter != null && emitter.ExpressionSource != null && Object.ReferenceEquals(emitter.ExpressionSource, source) {
+            sourceOffset = emitter.ExpressionSourceOffset
+            fileSource = emitter.Context.Source
+        }
+        return ColumnarAnalyzerCallSelection.TryGetInvocationBinding(bindings.SemanticModel, nodes, source, sourceOffset, fileSource, callNode, out binding)
+    }
+
+    // The runtime delegate type the analyzer converted written argument `argumentIndex` to, when it
+    // has one and this compilation can name it.
+    static func TryResolveAnalyzerConvertedLambdaType(bindings: ColumnarFragmentBindings, binding: AnalyzerInvocationBinding?, argumentIndex: int, out runtimeType: Type): bool {
+        runtimeType = typeof(int)
+        converted := ColumnarAnalyzerCallSelection.ArgumentParameterType(binding, argumentIndex)
+        if converted == null {
+            return false
+        }
+        resolved: Type = null
+        if !TryResolveAnalyzerRuntimeType(bindings, converted, out resolved) || resolved == null || !IsDelegateValueType(resolved) || resolved.ContainsGenericParameters {
+            return false
+        }
+        runtimeType = resolved
+        return true
+    }
+
+    // An analyzer type as the runtime type the body planner binds against. The analyzer reads
+    // referenced metadata through its `MetadataLoadContext`, so a `ReflectionTypeInfo` (and the
+    // definition of a constructed one) can be a metadata-only copy; it is mapped to the runtime's own
+    // type by assembly-qualified identity before anything is constructed over it, because a generic
+    // definition from one universe cannot be closed over arguments from another. Everything else —
+    // built-in, source and type-parameter types — resolves exactly as a contextual parameter does.
+    static func TryResolveAnalyzerRuntimeType(bindings: ColumnarFragmentBindings, typeInfo: TypeInfo, out runtimeType: Type): bool {
+        runtimeType = null
+        if typeInfo == null {
+            return false
+        }
+        reflected := typeInfo as ReflectionTypeInfo
+        if reflected != null {
+            metadataType := reflected.Type
+            if metadataType == null {
+                return false
+            }
+            mapped := ColumnarAnalyzerCallSelection.RuntimeTypeOf(metadataType)
+            if mapped == null {
+                return false
+            }
+            runtimeType = mapped
+            return true
+        }
+        // `T?` over a reference type is the same runtime type as `T`; over a value type it is
+        // `Nullable<T>`.
+        nullable := typeInfo as NullableTypeInfo
+        if nullable != null {
+            inner: Type = null
+            innerFound := TryResolveAnalyzerRuntimeType(bindings, nullable.InnerType, out inner)
+            if !innerFound || inner == null {
+                return false
+            }
+            if !inner.IsValueType || inner.IsGenericParameter {
+                runtimeType = inner
+                return true
+            }
+            nullableArguments := new Type[](1)
+            nullableArguments[0] = inner
+            runtimeType = ColumnarTypeOfPlanner.RequiredNullableDefinition().MakeGenericType(nullableArguments)
+            return true
+        }
+        generic := typeInfo as GenericTypeInfo
+        if generic != null && generic.GenericDefinition != null {
+            definition: Type = null
+            definitionFound := TryResolveAnalyzerRuntimeType(bindings, generic.GenericDefinition, out definition)
+            if !definitionFound || definition == null {
+                return false
+            }
+            if definition.IsGenericType && !definition.IsGenericTypeDefinition {
+                definition = definition.GetGenericTypeDefinition()
+            }
+            if !definition.IsGenericTypeDefinition {
+                return false
+            }
+            arguments := new Type[](generic.TypeArguments.Count)
+            index := 0
+            while index < arguments.Length {
+                argument: Type = null
+                argumentFound := TryResolveAnalyzerRuntimeType(bindings, generic.TypeArguments[index], out argument)
+                if !argumentFound || argument == null {
+                    return false
+                }
+                arguments[index] = argument
+                index += 1
+            }
+            try {
+                runtimeType = definition.MakeGenericType(arguments)
+                return runtimeType != null
+            } catch failure: ArgumentException {
+                runtimeType = null
+                return false
+            }
+        }
+        return TryResolveContextualParameterType(bindings, typeInfo, out runtimeType)
+    }
+
     static func TryGetArgumentTypes(nodes: ColumnarNodeTable, source: string, callNode: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
         if argumentFacts == null || argumentFacts.IsUnsuffixedIntegerLiteral.Length != argumentTypes.Length || argumentFacts.IsNegativeIntegerLiteral.Length != argumentTypes.Length || argumentFacts.IntegerLiteralValues.Length != argumentTypes.Length || argumentFacts.IsNullLiteral.Length != argumentTypes.Length {
             throw new InvalidOperationException("Direct-call argument syntax facts must match the argument type slots.")
         }
 
+        analyzerBinding: AnalyzerInvocationBinding? = null
+        analyzerBindingRead := false
         index := 0
         while index < argumentTypes.Length {
 
@@ -5600,6 +5713,26 @@ class ColumnarDirectCallPlanner {
             argumentNode := ColumnarNamedArgumentBinder.ArgumentValueNode(nodes, nodes.Child(callNode, index + 1))
             argumentFacts.ArgumentNodes[index] = argumentNode
             argumentCandidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, argumentNode)
+
+            // A LAMBDA THE ANALYZER HAS ALREADY CONVERTED IS AN ARGUMENT OF THAT DELEGATE TYPE. The
+            // analyzer chose this call's overload with the lambda's body in hand, and the delegate it
+            // converted the lambda to is the whole of that decision: with it the lambda is an ordinary
+            // typed argument, so the overload scorers below select the same member, method type
+            // inference closes `Func<TResult>` from `Func<int>` exactly as it would for a typed local,
+            // and `AppendArgumentSlot` builds the closure against the selected parameter. The
+            // contextual facts below remain for a call the analyzer recorded nothing for.
+            if argumentCandidate >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(argumentCandidate)) && bindings.IteratorMoveNextEmitter != null {
+                if !analyzerBindingRead {
+                    analyzerBindingRead = true
+                    TryGetAnalyzerInvocationBinding(nodes, source, callNode, bindings, out analyzerBinding)
+                }
+                convertedType := typeof(int)
+                if TryResolveAnalyzerConvertedLambdaType(bindings, analyzerBinding, index, out convertedType) {
+                    argumentTypes[index] = convertedType
+                    index += 1
+                    continue
+                }
+            }
             if argumentCandidate >= 0 && IsAsyncUnitLambda(nodes, argumentCandidate) {
                 // A block-bodied async lambda with no value return has the natural delegate shape
                 // Func<Task>. Carry that shape into ordinary overload resolution so an overload
@@ -5830,7 +5963,7 @@ class ColumnarDirectCallPlanner {
             }
         }
 
-        syntaxAdmitted := IsAdmittedValueSyntax(nodes, source, node, depth)
+        syntaxAdmitted := IsAdmittedValueSyntaxWith(nodes, source, node, depth, bindings != null && bindings.IteratorMoveNextEmitter != null)
         if allowPrimitiveBinary && !syntaxAdmitted {
             syntaxAdmitted = ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth)
         }
@@ -5935,7 +6068,18 @@ class ColumnarDirectCallPlanner {
     // from `a + b`, and it lives in the source span, so a gate with no `source` could not tell a
     // branch-merge from an arithmetic binary and refused all of them. The ternary (kind 13) needs no
     // text, but it belongs to the same owner and is admitted beside them.
+    //
+    // A LAMBDA ARGUMENT IS ADMITTED INSIDE A STATE-MACHINE BODY (`admitLambdaArguments`). There the
+    // call owner is the only owner — no residual emitter follows it — and it types a lambda from the
+    // analyzer's conversion and builds its closure on the machine, so a call that takes one is as
+    // plannable as a value as it is as a statement: `Enumerable.Range(0, 3).Select(v => v + 1).Sum()`
+    // and `await source.Where(x => x > 0).ToListAsync()` have such a call as a RECEIVER. In an
+    // ordinary body the residual emitter still owns those calls, so the gate stays closed there.
     static func IsAdmittedValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
+        return IsAdmittedValueSyntaxWith(nodes, source, node, depth, false)
+    }
+
+    static func IsAdmittedValueSyntaxWith(nodes: ColumnarNodeTable, source: string, node: int, depth: int, admitLambdaArguments: bool): bool {
         if depth > 200 || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
@@ -5957,15 +6101,15 @@ class ColumnarDirectCallPlanner {
         // describing argument evaluation. Async bodies route the expression through the shared
         // state-machine spill planner; a synchronous body is rejected earlier by NL353.
         if kind == ColumnarExpressionNodeKind.AwaitExpression {
-            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
+            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 0), depth + 1, admitLambdaArguments)
         }
 
         if kind == ColumnarExpressionNodeKind.ParenthesizedExpression {
-            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
+            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 0), depth + 1, admitLambdaArguments)
         }
 
         if kind == ColumnarExpressionNodeKind.MustExpression {
-            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
+            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 0), depth + 1, admitLambdaArguments)
         }
 
         if kind == ColumnarExpressionNodeKind.NewExpression || kind == ColumnarExpressionNodeKind.ObjectInitializerExpression || kind == ColumnarExpressionNodeKind.ArrayLiteralExpression {
@@ -5975,14 +6119,14 @@ class ColumnarDirectCallPlanner {
         // A cast's first child is a TYPE subtree in the type-kernel encoding, so only the operand
         // participates in expression-syntax admission.
         if kind == ColumnarExpressionNodeKind.CastExpression {
-            return nodes.ChildCount(node) == 2 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 1), depth + 1)
+            return nodes.ChildCount(node) == 2 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 1), depth + 1, admitLambdaArguments)
         }
 
         // A safe cast's right child is a type, not an operand. The type-test planner resolves and
         // validates that target when it appends the value; admitting its value child here lets an
         // `as` expression participate in a containing equality such as `candidate as Error != null`.
         if kind == ColumnarExpressionNodeKind.AsExpression {
-            return nodes.ChildCount(node) == 2 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
+            return nodes.ChildCount(node) == 2 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 0), depth + 1, admitLambdaArguments)
         }
 
         if kind == ColumnarExpressionNodeKind.IntLiteralExpression || kind == ColumnarExpressionNodeKind.FloatLiteralExpression || kind == ColumnarExpressionNodeKind.CharLiteralExpression || kind == ColumnarExpressionNodeKind.StringLiteralExpression || kind == ColumnarExpressionNodeKind.BoolLiteralExpression || kind == ColumnarExpressionNodeKind.NullLiteralExpression || kind == ColumnarExpressionNodeKind.IdentifierExpression || kind == ColumnarExpressionNodeKind.BaseMemberExpression || kind == ColumnarExpressionNodeKind.NameOfExpression || kind == ColumnarExpressionNodeKind.TypeOfExpression || kind == ColumnarExpressionNodeKind.ThisExpression || kind == ColumnarExpressionNodeKind.RangeExpression || kind == ColumnarExpressionNodeKind.IndexAccessExpression || kind == ColumnarExpressionNodeKind.UnaryExpression || kind == ColumnarExpressionNodeKind.MemberAccessExpression {
@@ -6036,7 +6180,10 @@ class ColumnarDirectCallPlanner {
 
             // A `name:` wrapper is placement rather than value syntax: what has to be admitted is the
             // argument underneath the name.
-            if !IsAdmittedValueSyntax(nodes, source, ColumnarNamedArgumentBinder.ArgumentValueNode(nodes, nodes.Child(node, index)), depth + 1) {
+            argumentValue := ColumnarNamedArgumentBinder.ArgumentValueNode(nodes, nodes.Child(node, index))
+            lambdaArgument := ColumnarPlannerSupport.UnwrapParentheses(nodes, argumentValue)
+            admittedLambda := admitLambdaArguments && lambdaArgument >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(lambdaArgument))
+            if !admittedLambda && !IsAdmittedValueSyntaxWith(nodes, source, argumentValue, depth + 1, admitLambdaArguments) {
                 return false
             }
 
