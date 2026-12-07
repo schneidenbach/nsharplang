@@ -635,7 +635,10 @@ test "nlc check checks every repository project once, keeps diagnostics stable, 
     // Generic-call inference and Wave 2's member lookup, closure, and nullable/record work are all
     // represented here. The expected count was remeasured by walking this merged tree; branch-local
     // issue counts overlap and are not added together.
-    assert expectedRoots.Count == 257, "repository project-root census changed"
+    // Issues #302, #305, #400 and #441 then added two native roots (`match-value-space`,
+    // `override-dispatch`, two N# files each) and four compiler sources (the value-space and
+    // entry-point owners and the entry-point and hidden-member estate rows).
+    assert expectedRoots.Count == 259, "repository project-root census changed"
     projects := root.GetProperty("projects")
     assert projects.GetArrayLength() == expectedRoots.Count, "workspace returned " + projects.GetArrayLength().ToString() + " member results for " + expectedRoots.Count.ToString() + " discovered project roots"
 
@@ -677,7 +680,7 @@ test "nlc check checks every repository project once, keeps diagnostics stable, 
     assert checkedFiles == discoveredFiles, "workspace checkedFiles does not equal the independently discovered source-file census"
     // This total was independently remeasured from the merged filesystem, with each source file
     // assigned to its deepest discovered project and that project's excludes applied.
-    assert checkedFiles == 2109, "repository checked-source-file census changed"
+    assert checkedFiles == 2117, "repository checked-source-file census changed"
     assert root.GetProperty("checkedFiles").GetInt32() == checkedFiles, "workspace checkedFiles does not equal the sum of its member rows"
     assert root.GetProperty("summary").GetProperty("errors").GetInt32() == memberErrors, "workspace error summary did not aggregate member diagnostics"
     assert root.GetProperty("summary").GetProperty("warnings").GetInt32() == memberWarnings, "workspace warning summary did not aggregate member diagnostics"
