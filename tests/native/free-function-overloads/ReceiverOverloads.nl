@@ -1,5 +1,6 @@
 namespace NSharpLang.FreeFunctionOverloads
 
+import System
 import System.Collections.Generic
 
 // RECEIVER-STYLE OVERLOADS: two or more top-level functions that share a name and all declare a
@@ -54,6 +55,47 @@ func Wrapped(this value: string, _s: string): string => $"str{value}"
 func GenericOrString<T>(this _o: T): string => "gen"
 func GenericOrString(this _o: string): string => "str"
 
+// Two GENERIC overloads that close to the same parameter types are separated by the types each one
+// wrote: `T[]`, `List<T>` and `IEnumerable<T>` all say more than a bare `T`. Declaration order never
+// decides. A receiver that closes them to different types is compared by conversion instead.
+func ArrayOrAny<T>(this _o: T[]): string => "arr"
+func ArrayOrAny<T>(this _o: T): string => "any"
+
+func AnyOrArray<T>(this _o: T): string => "any"
+func AnyOrArray<T>(this _o: T[]): string => "arr"
+
+func ListOrAny<T>(this _o: List<T>): string => "list"
+func ListOrAny<T>(this _o: T): string => "any"
+
+func Sequence<T>(this _o: T): string => "any"
+func Sequence<T>(this _o: IEnumerable<T>): string => "enum"
+func Sequence<T>(this _o: List<T>): string => "list"
+
+func Depth<T>(this _o: List<T>): string => "one"
+func Depth<T>(this _o: List<List<T>>): string => "two"
+
+func DepthFlipped<T>(this _o: List<List<T>>): string => "two"
+func DepthFlipped<T>(this _o: List<T>): string => "one"
+
+func WithItems<T>(this _o: T, _items: List<T>): string => "list-arg"
+func WithItems<T>(this _o: T, _items: IEnumerable<T>): string => "enum-arg"
+
+// A bare generic against `object`: the generic is an identity for every receiver, so it wins unless
+// it closes to `object` itself, where the non-generic one is preferred. A generic whose inferred type
+// argument breaks its constraint does not compete at all.
+func ObjectOrGeneric(this _o: object): string => "obj"
+func ObjectOrGeneric<T>(this _o: T): string => "gen"
+
+func Comparable<T>(this _o: T): string where T: IComparable => "cmp"
+func Comparable(this _o: object): string => "obj"
+
+class ReceiverResource: IDisposable {
+    func Dispose() { }
+}
+
+func Disposable<T>(this _o: T): string where T: IComparable => "cmp"
+func Disposable(this _o: IDisposable): string => "disp"
+
 // The same overload groups called from a class member, an iterator and a lambda body.
 class ReceiverCaller {
     func Run(): string => "s".Tagged("t") + "s".Tagged(1)
@@ -97,4 +139,44 @@ func LambdaSelected(): string {
     tagged := (value: string) => value.Tagged("q")
     counted := (value: string) => value.Counted(9)
     return tagged("z") + "," + counted("z")
+}
+
+func GenericPairSelected(): string {
+    numbers := new int[](2)
+    items := new List<int>()
+    sequence: IEnumerable<int> = items
+    return numbers.ArrayOrAny() + "," + 3.ArrayOrAny() + "," + numbers.AnyOrArray() + "," + 3.AnyOrArray() + "," + items.ListOrAny() + "," + 3.ListOrAny() + "," + items.Sequence() + "," + sequence.Sequence() + "," + 3.Sequence() + "," + 1.WithItems(items) + "," + 1.WithItems(sequence)
+}
+
+func DepthSelected(): string {
+    nested := new List<List<int>>()
+    flat := new List<int>()
+    return nested.Depth() + "," + flat.Depth() + "," + nested.DepthFlipped() + "," + flat.DepthFlipped()
+}
+
+// The checker and the code generator must mean the same overload: with return types that differ,
+// a mismatch would not type-check (`Length` on an `int`) rather than merely print the wrong text.
+func Measure<T>(this _o: T): int => 1
+func Measure<T>(this _o: T[]): string => "array"
+
+func SequenceLength<T>(this _o: IEnumerable<T>): int => 2
+func SequenceLength<T>(this _o: List<T>): string => "list"
+
+func ConstrainedLength<T>(this _o: T): int where T: IComparable => 3
+func ConstrainedLength(this _o: object): string => "plain-object"
+
+func ArrayOrAnyResult(): string {
+    numbers := new int[](2)
+    selected := numbers.ArrayOrAny()
+    return selected
+}
+
+func ReturnTypesAgree(): int {
+    numbers := new int[](2)
+    items := new List<int>()
+    return numbers.Measure().Length + items.SequenceLength().Length + new Object().ConstrainedLength().Length + 5.ConstrainedLength()
+}
+
+func ObjectAndConstraintSelected(): string {
+    return 5.ObjectOrGeneric() + "," + new Object().ObjectOrGeneric() + "," + 5.Comparable() + "," + new Object().Comparable() + "," + "s".Comparable() + "," + new ReceiverResource().Disposable() + "," + 4.Disposable()
 }

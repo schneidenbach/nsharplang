@@ -22,6 +22,17 @@ test "a written receiver type beats a generic receiver-style overload" {
     assert GenericSelected() == "genx,stry,gen7,str,gen"
 }
 
+test "two generic receiver-style overloads closing to one type are separated by what each wrote" {
+    assert GenericPairSelected() == "arr,any,arr,any,list,any,list,enum,any,list-arg,enum-arg"
+    assert ArrayOrAnyResult() == "arr"
+    assert DepthSelected() == "two,one,two,one"
+    assert ReturnTypesAgree() == 5 + 4 + 12 + 3
+}
+
+test "a bare generic, object and a constrained generic select as C# does" {
+    assert ObjectAndConstraintSelected() == "gen,obj,cmp,obj,cmp,disp,cmp"
+}
+
 test "receiver-style overloads bind from a member body, an iterator and a lambda" {
     assert new ReceiverCaller().Run() == "strint"
 
