@@ -10872,7 +10872,9 @@ sealed class ColumnarIlEmitter {
                             return true
                         }
                         let writeProp: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
-                        if (writeOwnerDef.IsReference && TryFindPropertyOnChain(writeOwnerDef, memberName, out writeProp) && writeProp.Setter != null) {
+                        // A VALUE owner's locator is its ADDRESS (ldloca/ldarga/ldflda/ldelema), which a
+                        // setter `call` stores through, exactly as the reflected-owner arm below does.
+                        if (TryFindPropertyOnChain(writeOwnerDef, memberName, out writeProp) && writeProp.Setter != null) {
                             if (!EmitMemberWriteLocator(writeChain)) {
                                 return false
                             }
@@ -10885,7 +10887,7 @@ sealed class ColumnarIlEmitter {
                             if (!TryEmitAssignableValue(Child(expr, 1), writeProp.PropertyType, out writePropValueType)) {
                                 return false
                             }
-                            _il.Emit(OpCodes.Callvirt, ColumnarSourceSelfInstantiation.BindSetter(writeProp))
+                            _il.Emit(writeOwnerDef.IsReference ? OpCodes.Callvirt : OpCodes.Call, ColumnarSourceSelfInstantiation.BindSetter(writeProp))
                             return true
                         }
                     }
@@ -10911,7 +10913,7 @@ sealed class ColumnarIlEmitter {
                             return true
                         }
                         let closedOpenProperty: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
-                        if (closedWriteDef.IsReference && closedWriteDef.Properties.TryGetValue(memberName, out closedOpenProperty) && closedOpenProperty != null && closedOpenProperty.Setter != null && !closedOpenProperty.IsInitOnly) {
+                        if (closedWriteDef.Properties.TryGetValue(memberName, out closedOpenProperty) && closedOpenProperty != null && closedOpenProperty.Setter != null && !closedOpenProperty.IsInitOnly) {
                             if (!EmitMemberWriteLocator(writeChain)) {
                                 return false
                             }
@@ -10919,7 +10921,7 @@ sealed class ColumnarIlEmitter {
                             if (!TryEmitAssignableValue(Child(expr, 1), ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(closedOpenProperty.PropertyType, closedWriteArgs), out closedPropertyValueType)) {
                                 return false
                             }
-                            _il.Emit(OpCodes.Callvirt, TypeBuilder.GetMethod(writeChain.ReceiverType, closedOpenProperty.Setter))
+                            _il.Emit(closedWriteDef.IsReference ? OpCodes.Callvirt : OpCodes.Call, TypeBuilder.GetMethod(writeChain.ReceiverType, closedOpenProperty.Setter))
                             return true
                         }
                         return false
@@ -31694,6 +31696,12 @@ sealed class ColumnarIlEmitter {
             hopNodes.Add(cursor)
             cursor = UnwrapParenthesizedNode(Child(cursor, 0))
         }
+        // `this.f…` OR A BARE INSTANCE FIELD `f…`: the root is `this` itself (argument 0) and the field
+        // is the chain's first hop, so a VALUE-typed field is written in place through its address
+        // (`ldarg.0; ldflda pos; …; stfld X`), exactly as a field hop below a local is.
+        if (TryResolveThisRootedWriteChain(cursor, hopNodes, out chain)) {
+            return true
+        }
         // A BARE NAME THAT IS A MEMBER OF THE CURRENT INSTANCE — `state.Depth = v` where `state` is a
         // field or property of `this` — is not a variable root, but it is an EXPRESSION root like any
         // other: `this.state` of reference type yields the object that IS the storage, so it is
@@ -31727,6 +31735,10 @@ sealed class ColumnarIlEmitter {
             return true
         }
         rootName := ColumnarNodeTextFacts.Text(_nodes, _source, cursor)
+        if (ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, cursor)) {
+            // `this.name` is never the variable `name`.
+            return TryResolveWholeReceiverWriteRoot(node, out chain)
+        }
         if (_liftedLocals.ContainsKey(rootName) || (_boxedCaptures != null && _boxedCaptures.ContainsKey(rootName))) {
             return false
         }
@@ -31744,17 +31756,40 @@ sealed class ColumnarIlEmitter {
                 rootParamOrdinal = ordinal
                 rootType = _paramTypes[rootName]
             } else {
-                return false
+                // NOT A VARIABLE ROOT: a static field (`cur.N = v` in a static method, `Reg.cur.N = v`)
+                // or another name whose VALUE is the receiver.
+                return TryResolveWholeReceiverWriteRoot(node, out chain)
             }
         }
-        // a sibling/type/unknown name is not a variable root.
 
         let hops: List<System.Reflection.Emit.FieldBuilder>? = null
         let receiverType: System.Type? = null
         if (!TryResolveMemberWriteHops(hopNodes, rootType.IsByRef ? ColumnarEmitReflectionFacts.RequiredElementType(rootType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape") : rootType, out hops, out receiverType)) {
-            return false
+            // A hop that is not a source instance field — a PROPERTY (`o.Inner.Value = v`) or a member
+            // of a closed generic (`outer.Value.Value = v`) — cannot be addressed, but a receiver of
+            // reference type does not need to be.
+            return TryResolveWholeReceiverWriteRoot(node, out chain)
         }
         chain = new ColumnarMemberWriteChain(rootLocal, rootParamOrdinal, rootType, hops, receiverType, -1, false)
+        return true
+    }
+
+    // The whole receiver as the chain's root, with no hops: a receiver expression of REFERENCE type
+    // yields the object that IS the storage, so it is evaluated once and written through. A value-typed
+    // receiver reached this way has no address to write through, and declines.
+    private func TryResolveWholeReceiverWriteRoot(node: int, out chain: ColumnarMemberWriteChain): bool {
+        chain = new ColumnarMemberWriteChain(null, -1, null, null, null, -1, false)
+        let wholeReceiverType: System.Type? = null
+        let wholeReceiverIsElement: bool = false
+        wholeReceiver := UnwrapParenthesizedNode(node)
+        if (_nodes.Kind(wholeReceiver) == ColumnarExpressionNodeKind.IdentifierExpression && !ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, wholeReceiver) && (_locals.ContainsKey(ColumnarNodeTextFacts.Text(_nodes, _source, wholeReceiver)) || _paramOrdinals.ContainsKey(ColumnarNodeTextFacts.Text(_nodes, _source, wholeReceiver)))) {
+            // a bare variable is a variable root, never an expression root.
+            return false
+        }
+        if (!TryResolveExpressionWriteRoot(wholeReceiver, out wholeReceiverType, out wholeReceiverIsElement) || wholeReceiverIsElement) {
+            return false
+        }
+        chain = new ColumnarMemberWriteChain(null, -1, wholeReceiverType, new List<FieldBuilder>(), wholeReceiverType, wholeReceiver, false)
         return true
     }
 
@@ -31809,6 +31844,50 @@ sealed class ColumnarIlEmitter {
             return false
         }
         rootType = valueType
+        return true
+    }
+
+    // A member-write chain rooted at `this`: the explicit `this.f…`, or a bare `f…` naming an instance
+    // FIELD of the current type that no variable shadows. The field is the first hop, handled as the
+    // bare-field assignment `f = v` handles it (`ldarg.0` is the instance: a class's object reference,
+    // a struct's own address).
+    private func TryResolveThisRootedWriteChain(cursor: int, hopNodes: List<int>, out chain: ColumnarMemberWriteChain): bool {
+        chain = new ColumnarMemberWriteChain(null, 0, null, null, null, -1, false)
+        if (_currentStruct == null || _currentStruct.IsClosureDisplay) {
+            return false
+        }
+        thisBuilder := _currentStruct.Builder
+        if (thisBuilder == null) {
+            return false
+        }
+        if (_nodes.Kind(cursor) != ColumnarExpressionNodeKind.IdentifierExpression) {
+            return false
+        }
+        // `this.pos` is one identifier node whose value is `pos` and whose span starts at `this`; it
+        // names the member whatever variable shares its spelling. A bare `pos` names it only when no
+        // variable does.
+        firstFieldName := ColumnarNodeTextFacts.Text(_nodes, _source, cursor)
+        if (!ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, cursor) && !IsImplicitInstanceMemberRoot(firstFieldName)) {
+            return false
+        }
+        let firstField: System.Reflection.Emit.FieldBuilder? = null
+        if (!ColumnarSourceMemberChainResolver.TryFindFieldOnChain(_currentStruct, firstFieldName, out firstField) || firstField == null || firstField.IsStatic || firstField.IsLiteral) {
+            return false
+        }
+        let restHops: List<System.Reflection.Emit.FieldBuilder>? = null
+        let thisReceiverType: System.Type? = null
+        if (!TryResolveMemberWriteHops(hopNodes, firstField.FieldType, out restHops, out thisReceiverType)) {
+            return false
+        }
+        hops := new List<FieldBuilder>(restHops.Count + 1)
+        hops.Add(firstField)
+        hops.AddRange(restHops)
+        // A class's `this` is the object reference; a struct's is already the address of the instance.
+        let thisRootType: System.Type = thisBuilder
+        if (!IsReferenceWriteLink(thisBuilder)) {
+            thisRootType = thisBuilder.MakeByRefType()
+        }
+        chain = new ColumnarMemberWriteChain(null, 0, thisRootType, hops, thisReceiverType, -1, false)
         return true
     }
 

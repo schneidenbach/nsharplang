@@ -257,3 +257,120 @@ func FillBox<T>(v: T): GenericBox<T> {
     b.count = 1
     return b
 }
+
+// A WRITE INTO A VALUE-TYPED FIELD OF `this`, named bare or as `this.pos`. The root is `this` (argument
+// 0) and the field is the first hop, so the write lands in the instance's own field through its
+// address, as `local.pos.X = v` lands in a local's. Both spellings declined at
+// `emit.statement.block-child` (node kind 23). `this.pos` also no longer resolves to a LOCAL named
+// `pos`: it wrote the local and left the field unchanged.
+struct Spot {
+    X: int
+    Y: int
+}
+
+class Pen {
+    pos: Spot
+    state: WalkState = new WalkState()
+
+    func MoveBare(x: int) {
+        pos.X = x
+    }
+
+    func MoveExplicit(y: int) {
+        this.pos.Y = y
+    }
+
+    func ShadowedExplicit(): int {
+        state := new WalkState()
+        state.Depth = 2
+        this.state.Depth = 3
+        return state.Depth * 100 + this.state.Depth
+    }
+}
+
+struct Frame {
+    origin: Spot
+    constructor(x: int) {
+        origin.X = x
+        this.origin.Y = x + 1
+    }
+
+    func Shift(): int {
+        origin.X = origin.X + 10
+        return origin.X
+    }
+}
+
+class GenericPen<T> {
+    pos: Spot
+    tag: T
+
+    constructor(tag: T) {
+        this.tag = tag
+    }
+
+    func Move(x: int): int {
+        pos.X = x
+        this.pos.Y = x * 2
+        return pos.X + pos.Y
+    }
+}
+
+// A WRITE THROUGH A STATIC FIELD, bare in a static method or qualified by the type. The receiver's value
+// is the object that is the storage. Both declined.
+class Registry {
+    static current: WalkState = new WalkState()
+
+    static func SetBare(d: int) {
+        current.Depth = d
+    }
+
+    static func SetQualified(d: int) {
+        Registry.current.Depth = d + 1
+    }
+}
+
+// A WRITE WHOSE RECEIVER IS REACHED THROUGH A PROPERTY (`o.Inner.Value`) or a member of a closed
+// generic (`outer.Value.Value`): the receiver is a reference, so it is evaluated once and written
+// through. Both declined. A property SETTER on a generic STRUCT is called on the struct's address.
+class NestedBoxes<T> {
+    Inner: GenericBox<T> = new GenericBox<T>()
+}
+
+func FillNested<T>(v: T): NestedBoxes<T> {
+    o := new NestedBoxes<T>()
+    o.Inner.Value = v
+    return o
+}
+
+func WrapTwice<T>(v: T): GenericBox<GenericBox<T>> {
+    outer := new GenericBox<GenericBox<T>>()
+    outer.Value = new GenericBox<T>()
+    outer.Value.Value = v
+    return outer
+}
+
+struct ValueBox<T> {
+    v: T
+    Value: T {
+        get { return v }
+        set { v = value }
+    }
+}
+
+func FillValueBox<T>(x: T): ValueBox<T> {
+    b := new ValueBox<T>()
+    b.Value = x
+    return b
+}
+
+// An EXTERNAL type's property set through a bare class field (#276), the case the field root fixed.
+class Address {
+    builder: System.UriBuilder = new System.UriBuilder("http://example.invalid/")
+
+    func Configure(): string {
+        builder.Port = 8080
+        builder.Host = "h"
+        return builder.Port.ToString() + builder.Host
+    }
+}

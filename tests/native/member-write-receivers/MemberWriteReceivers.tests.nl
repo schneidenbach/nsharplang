@@ -202,3 +202,51 @@ test "a property and a field of a closed source generic are written outside and 
     assert s.count == 1
     assert FillBox(7).Value == 7
 }
+
+// ---- ROOTS AT `this` FOR VALUE-TYPED FIELDS, STATIC ROOTS AND PROPERTY HOPS (#468) ----------------
+test "a value-typed field of this is written in place, bare and through this" {
+    p := new Pen()
+    p.MoveBare(4)
+    p.MoveExplicit(9)
+    assert p.pos.X == 4
+    assert p.pos.Y == 9
+}
+
+test "this.name writes the field even when a local has the same name" {
+    assert new Pen().ShadowedExplicit() == 203
+}
+
+test "a struct writes its own value-typed field's members in a constructor and a method" {
+    f := new Frame(5)
+    assert f.origin.X == 5
+    assert f.origin.Y == 6
+    assert f.Shift() == 15
+}
+
+test "a generic class writes its own value-typed field's members" {
+    g := new GenericPen<string>("t")
+    assert g.Move(3) == 9
+    assert g.pos.Y == 6
+}
+
+test "a member write through a static field reaches the shared object" {
+    Registry.SetBare(7)
+    assert Registry.current.Depth == 7
+    Registry.SetQualified(7)
+    assert Registry.current.Depth == 8
+}
+
+test "a member write through a property hop or a nested closed generic reaches the object" {
+    assert FillNested("x").Inner.Value == "x"
+    assert FillNested(3).Inner.Value == 3
+    assert WrapTwice(9).Value.Value == 9
+}
+
+test "a property setter on a generic struct writes the local it is called on" {
+    assert FillValueBox(5).Value == 5
+    assert FillValueBox("s").Value == "s"
+}
+
+test "an external type's property is set through a bare class field" {
+    assert new Address().Configure() == "8080h"
+}
