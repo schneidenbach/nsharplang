@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
+import System.Runtime.CompilerServices
 
 
 // Live raw facts for recursive N# fragment planning. The legacy emitter may pass these existing
@@ -86,6 +87,25 @@ class ColumnarFragmentBindings {
     // host routes these; direct-call planning consults them to own a bare sibling invocation.
     // declaredCallableNames still carries the same name set for the callable-root guards.
     SiblingCallables: Dictionary<string, ColumnarSiblingCallFacts>
+    // THE ANSWERS OF `ColumnarDirectCallPlanner.TryGetPlannableValueType` FOR THIS BINDING SET. A
+    // receiver or an argument is typed in a scratch plan and then appended again for real, and that
+    // append types ITS receiver the same way, so without a memo a chain `a.F().G().H()` re-typed every
+    // inner link once per enclosing link: compile time doubled per link. The key carries every input
+    // the scratch reads besides the node (see `ValueTypeDiscoveryKey`), so a hit is the answer the
+    // scratch would have produced again.
+    ValueTypeDiscoveryMemo: Dictionary<string, ColumnarValueTypeDiscovery>
+    // The normal-form instance selection of each call site planned under this binding set, keyed by
+    // call node and depth (see `ColumnarDirectCallPlanner.ResolveNormalRuntimeInstance`).
+    RuntimeInstanceSelectionMemo: Dictionary<string, ColumnarRuntimeInstanceSelectionMemoEntry>
+    // `ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax` answers, keyed by node and depth budget.
+    PrimitiveBinaryAdmissionMemo: Dictionary<long, bool>
+    // WHAT THE THREE MEMOS ABOVE WERE RECORDED AGAINST. Their keys name nodes, and a node index means
+    // something only in one node table, so the memos are dropped whenever a binding set is asked
+    // about another table or source text, or after any of its binding facts changed (see
+    // `PlanningMemoFingerprint`). Every reader goes through `ScopePlanningMemos` first.
+    memoNodes: ColumnarNodeTable?
+    memoSource: string?
+    memoFingerprint: string
 
     constructor(parameterOrdinals: Dictionary<string, int>, parameterTypes: Dictionary<string, Type>, locals: Dictionary<string, LocalBuilder>, enums: Dictionary<string, ColumnarEnumDef>, liftedNames: IEnumerable<string>, boxedNames: IEnumerable<string>, enclosingNames: IEnumerable<string>, declaredCallableNames: IEnumerable<string>, visibleLocalCallableNames: IEnumerable<string>) {
         if parameterOrdinals == null || parameterTypes == null || locals == null || enums == null || liftedNames == null || boxedNames == null || enclosingNames == null || declaredCallableNames == null || visibleLocalCallableNames == null {
@@ -121,6 +141,12 @@ class ColumnarFragmentBindings {
         this.declaredCallableNames = declaredCallableNames
         this.visibleLocalCallableNames = visibleLocalCallableNames
         SiblingCallables = new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal)
+        ValueTypeDiscoveryMemo = new Dictionary<string, ColumnarValueTypeDiscovery>(StringComparer.Ordinal)
+        RuntimeInstanceSelectionMemo = new Dictionary<string, ColumnarRuntimeInstanceSelectionMemoEntry>(StringComparer.Ordinal)
+        PrimitiveBinaryAdmissionMemo = new Dictionary<long, bool>()
+        memoNodes = null
+        memoSource = null
+        memoFingerprint = ""
     }
 
     // Metadata declaration passes need exact source/runtime type identity without value-flow
@@ -439,6 +465,39 @@ class ColumnarFragmentBindings {
     // Publish one plan-declared local. The pool index and the value type are the plan's own facts; the
     // name is the source binding. Refusing an overlap here rather than overwriting is deliberate — a
     // second binding of a visible name is a DRIVER defect, not a shadowing rule to model.
+    // Drops every planning memo unless it was recorded against this node table, this source text and
+    // the binding facts as they stand now.
+    func ScopePlanningMemos(nodes: ColumnarNodeTable, source: string) {
+        fingerprint := PlanningMemoFingerprint()
+        if Object.ReferenceEquals(memoNodes, nodes) && Object.ReferenceEquals(memoSource, source) && memoFingerprint == fingerprint {
+            return
+        }
+        ValueTypeDiscoveryMemo.Clear()
+        RuntimeInstanceSelectionMemo.Clear()
+        PrimitiveBinaryAdmissionMemo.Clear()
+        memoNodes = nodes
+        memoSource = source
+        memoFingerprint = fingerprint
+    }
+
+    // The binding facts a planning answer can read, condensed so that any addition, removal or swap
+    // shows. The maps only grow or shrink while a body is planned (a declared local, a captured
+    // name), so their sizes, the identities of the definition and type views, and the scope flags
+    // tell one state from another.
+    func PlanningMemoFingerprint(): string {
+        counts := ParameterOrdinals.Count.ToString() + "," + ParameterTypes.Count.ToString() + "," + Locals.Count.ToString() + "," + PlanLocals.Count.ToString() + "," + LiftedLocals.Count.ToString() + "," + BoxedCaptures.Count.ToString() + "," + CapturedInstanceFields.Count.ToString() + "," + ReceiverMembers.Count.ToString() + "," + typeParameters.Count.ToString() + "," + TupleNames.Count.ToString() + "," + LabeledTypes.Count.ToString() + "," + SiblingCallables.Count.ToString() + "," + ExactSourceTypes.Count.ToString()
+        identities := IdentityText((object)SourceTypeDefinitions) + "," + IdentityText((object)SourceUnionDefinitions) + "," + IdentityText((object)ExactSourceTypes) + "," + IdentityText((object)CurrentInstance) + "," + IdentityText((object)EnclosingTypeDefinition) + "," + IdentityText((object)CapturedReceiverField)
+        flags := (ThisIsCapturedReceiver ? "t" : "f") + (BlockingAwaitEnabled ? "t" : "f") + (OverflowCheckingEnabled ? "t" : "f")
+        return counts + "|" + identities + "|" + flags
+    }
+
+    static func IdentityText(value: object?): string {
+        if value == null {
+            return "-"
+        }
+        return RuntimeHelpers.GetHashCode(value).ToString()
+    }
+
     func DeclarePlanLocal(name: string, index: int, valueType: Type) {
         if name == null || name.Length == 0 || index < 0 || valueType == null {
             throw new InvalidOperationException("A plan-declared local requires a non-empty name, a pool index and a value type.")
@@ -585,5 +644,59 @@ class ColumnarFragmentBindings {
         }
 
         return false
+    }
+}
+
+// One recorded answer of `ColumnarDirectCallPlanner.TryGetPlannableValueType`.
+sealed class ColumnarValueTypeDiscovery {
+    Planned: bool
+    ResultType: Type
+    Ownership: ColumnarDirectCallOwnership
+
+    constructor(planned: bool, resultType: Type, ownership: ColumnarDirectCallOwnership) {
+        Planned = planned
+        ResultType = resultType
+        Ownership = ownership
+    }
+}
+
+// One recorded normal-form instance selection (the plain resolver's answer and the answer after
+// generic candidates are ranked in), with the exact receiver and argument types it was
+// selected for: a lookup under any other types is a miss.
+sealed class ColumnarRuntimeInstanceSelectionMemoEntry {
+    ReceiverType: Type
+    MemberName: string
+    ArgumentTypes: Type[]
+    RuntimeCandidates: MethodInfo[]
+    OrdinarySelection: ColumnarOrdinaryRuntimeDirectCallSelection
+    Selection: ColumnarOrdinaryRuntimeDirectCallSelection
+
+    constructor(receiverType: Type, memberName: string, argumentTypes: Type[], runtimeCandidates: MethodInfo[], ordinarySelection: ColumnarOrdinaryRuntimeDirectCallSelection, selection: ColumnarOrdinaryRuntimeDirectCallSelection) {
+        ReceiverType = receiverType
+        MemberName = memberName
+        argumentCopy := new Type[](argumentTypes.Length)
+        i := 0
+        while i < argumentTypes.Length {
+            argumentCopy[i] = argumentTypes[i]
+            i = i + 1
+        }
+        ArgumentTypes = argumentCopy
+        RuntimeCandidates = runtimeCandidates
+        OrdinarySelection = ordinarySelection
+        Selection = selection
+    }
+
+    func Matches(receiverType: Type, memberName: string, argumentTypes: Type[]): bool {
+        if !Object.ReferenceEquals(ReceiverType, receiverType) || MemberName != memberName || ArgumentTypes.Length != argumentTypes.Length {
+            return false
+        }
+        i := 0
+        while i < argumentTypes.Length {
+            if !Object.ReferenceEquals(ArgumentTypes[i], argumentTypes[i]) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
     }
 }

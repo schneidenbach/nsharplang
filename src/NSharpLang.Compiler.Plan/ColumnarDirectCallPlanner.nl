@@ -137,7 +137,7 @@ class ColumnarDirectCallPlanner {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.CallExpression || nodes.ChildCount(node) < 1 || depth > 200 {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.CallExpression || nodes.ChildCount(node) < 1 || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 
@@ -3405,6 +3405,41 @@ class ColumnarDirectCallPlanner {
 
     // THE RECEIVER-IS-A-VALUE HALF of a member call, reached both by an ordinary `value.Member(...)`
     // and by a dotted chain whose head the scope could not name as a type (see the static arm above).
+    // THE NORMAL-FORM INSTANCE SELECTION OF ONE CALL SITE, ASKED ONCE PER RECEIVER TYPE. A call is
+    // planned again each time an enclosing link of its chain types or appends it, and the overload
+    // resolution below is the bulk of that work. Its inputs are the receiver type, the member name and
+    // the argument types and facts — the last three a function of the call node under one binding set
+    // and depth budget — so the selection recorded for the same node, depth, receiver and argument
+    // types is the selection the resolvers would return again.
+    static func ResolveNormalRuntimeInstance(nodes: ColumnarNodeTable, source: string, callNode: int, receiverType: Type, memberName: string, bindings: ColumnarFragmentBindings, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out runtimeCandidates: MethodInfo[], out ordinaryInstance: ColumnarOrdinaryRuntimeDirectCallSelection): ColumnarOrdinaryRuntimeDirectCallSelection {
+        bindings.ScopePlanningMemos(nodes, source)
+        key := callNode.ToString() + ":" + depth.ToString()
+        memo := bindings.RuntimeInstanceSelectionMemo
+        let cached: ColumnarRuntimeInstanceSelectionMemoEntry? = null
+        if memo.TryGetValue(key, out cached) && cached != null && cached.Matches(receiverType, memberName, argumentTypes) {
+            runtimeCandidates = cached.RuntimeCandidates
+            ordinaryInstance = cached.OrdinarySelection
+            return cached.Selection
+        }
+
+        ordinaryInstance = ColumnarOrdinaryRuntimeDirectCallResolver.ResolveWithCandidateMethods(receiverType, memberName, argumentTypes, argumentFacts, false, out runtimeCandidates)
+
+        // A GENERIC instance method definition, closed by inference from the arguments, before the
+        // fallbacks below: it is an ordinary member of the receiver's own type and must win against an
+        // extension of the same name exactly as a non-generic instance member does. Generic and
+        // non-generic methods are ranked together after each applicable declaration has been closed.
+        normalInstance := ordinaryInstance
+        if runtimeCandidates.Length > 0 {
+            combinedInstance := ColumnarRuntimeGenericMethodResolver.ResolveCombinedWithMethodCandidates(receiverType, memberName, argumentTypes, argumentFacts, false, runtimeCandidates)
+            if combinedInstance.IsSelected || combinedInstance.IsAmbiguous {
+                normalInstance = combinedInstance
+            }
+        }
+
+        memo[key] = new ColumnarRuntimeInstanceSelectionMemoEntry(receiverType, memberName, argumentTypes, runtimeCandidates, ordinaryInstance, normalInstance)
+        return normalInstance
+    }
+
     static func TryAppendValueReceiverMemberCall(nodes: ColumnarNodeTable, source: string, callNode: int, receiverNode: int, memberName: string, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, checkpoint: ColumnarCodePlanCheckpoint, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
@@ -3559,19 +3594,8 @@ class ColumnarDirectCallPlanner {
         }
 
         runtimeCandidates := new MethodInfo[](0)
-        ordinaryInstance := ColumnarOrdinaryRuntimeDirectCallResolver.ResolveWithCandidateMethods(receiverType, memberName, argumentTypes, argumentFacts, false, out runtimeCandidates)
-
-        // A GENERIC instance method definition, closed by inference from the arguments, before the
-        // fallbacks below: it is an ordinary member of the receiver's own type and must win against an
-        // extension of the same name exactly as a non-generic instance member does. Generic and
-        // non-generic methods are ranked together after each applicable declaration has been closed.
-        normalInstance := ordinaryInstance
-        if runtimeCandidates.Length > 0 {
-            combinedInstance := ColumnarRuntimeGenericMethodResolver.ResolveCombinedWithMethodCandidates(receiverType, memberName, argumentTypes, argumentFacts, false, runtimeCandidates)
-            if combinedInstance.IsSelected || combinedInstance.IsAmbiguous {
-                normalInstance = combinedInstance
-            }
-        }
+        ordinaryInstance := ColumnarOrdinaryRuntimeDirectCallResolver.Empty(ColumnarOrdinaryRuntimeDirectCallStatus.NotFound, receiverType, false)
+        normalInstance := ResolveNormalRuntimeInstance(nodes, source, callNode, receiverType, memberName, bindings, depth, argumentTypes, argumentFacts, out runtimeCandidates, out ordinaryInstance)
 
         if normalInstance.IsAmbiguous {
             ownership = ColumnarDirectCallOwnership.OwnedRejected
@@ -4872,12 +4896,61 @@ class ColumnarDirectCallPlanner {
     // position the value can never occupy and refused `f(arr[0])` at the TYPE step while the APPEND step
     // admitted it. The two sides now ask the same question. `015-B8` measured the old refusal from the
     // outside as "the owner declines an index access in argument position"; there was never such a rule.
+    //
+    // THE ANSWER IS MEMOIZED PER BINDING SET. A receiver is typed here and then appended for real by
+    // its call, and both the scratch append below and the real one type the receiver's OWN receiver
+    // through this function again — so a call chain or a nested call `f(f(f(x)))` re-ran the scratch
+    // of every inner link once per enclosing link, doubling compile time per link (#438). The scratch
+    // is a pure function of the node and the inputs `ValueTypeDiscoveryKey` lists, so a repeated
+    // question takes the recorded answer. An async state-machine scope is not memoized: its scratch
+    // reserves spill slots on the live machine emitter as it goes.
     static func TryGetPlannableValueType(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
+        if bindings == null || bindings.IteratorMoveNextEmitter != null {
+            return TryGetPlannableValueTypeUncached(nodes, source, node, bindings, handles, depth, allowPrimitiveBinary, methodBodySchema, out resultType, out nestedOwnership)
+        }
+
+        bindings.ScopePlanningMemos(nodes, source)
+        key := ValueTypeDiscoveryKey(bindings, node, depth, allowPrimitiveBinary, methodBodySchema)
+        memo := bindings.ValueTypeDiscoveryMemo
+        let cached: ColumnarValueTypeDiscovery? = null
+        if memo.TryGetValue(key, out cached) && cached != null {
+            resultType = cached.ResultType
+            nestedOwnership = cached.Ownership
+            return cached.Planned
+        }
+
+        planned := TryGetPlannableValueTypeUncached(nodes, source, node, bindings, handles, depth, allowPrimitiveBinary, methodBodySchema, out resultType, out nestedOwnership)
+        memo[key] = new ColumnarValueTypeDiscovery(planned, resultType, nestedOwnership)
+        return planned
+    }
+
+    // Every input the type-discovery scratch reads that can differ between two questions about the
+    // same node under one binding set: the depth budget the node is typed at, the two dispatch flags,
+    // the checked context, and how many plan locals the method-body driver has published so far (the
+    // scratch mirrors them).
+    static func ValueTypeDiscoveryKey(bindings: ColumnarFragmentBindings, node: int, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool): string {
+        flags := 0
+        if allowPrimitiveBinary {
+            flags = flags + 1
+        }
+        if methodBodySchema {
+            flags = flags + 2
+        }
+        if bindings.OverflowCheckingEnabled {
+            flags = flags + 4
+        }
+        if bindings.BlockingAwaitEnabled {
+            flags = flags + 8
+        }
+        return node.ToString() + ":" + depth.ToString() + ":" + flags.ToString() + ":" + bindings.PlanLocals.Count.ToString()
+    }
+
+    static func TryGetPlannableValueTypeUncached(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
         syntaxAdmitted := IsAdmittedValueSyntax(nodes, source, node, depth)
         if allowPrimitiveBinary && !syntaxAdmitted {
-            syntaxAdmitted = ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth)
+            syntaxAdmitted = ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth, bindings)
         }
         if allowPrimitiveBinary && !syntaxAdmitted && ColumnarConstructionPlanner.MayPlanRoot(nodes, node) {
             syntaxAdmitted = ColumnarConstructionPlanner.IsAdmittedConstructionValueSyntax(nodes, source, node, bindings, handles, depth)
@@ -4933,7 +5006,7 @@ class ColumnarDirectCallPlanner {
     // branch-merge from an arithmetic binary and refused all of them. The ternary (kind 13) needs no
     // text, but it belongs to the same owner and is admitted beside them.
     static func IsAdmittedValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if depth > 200 || node < 0 || node >= nodes.Kinds.Length {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
 

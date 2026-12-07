@@ -434,7 +434,7 @@ class ColumnarRangeIndexPlanner {
     static func TryAppendPlannableValueCore(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, allowPrimitiveBinary: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
-        if depth > 200 {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 

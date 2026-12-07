@@ -101,6 +101,15 @@ sealed class ColumnarIlEmitter {
     private readonly _preflightRawTypeCache: Dictionary<int, Type>
     private readonly _preflightRawTypeInProgress: HashSet<int>
     private _preflightRawTypeDepth: int
+    // THE TWO OPERANDS OF THE BINARY WHOSE RAW TYPE IS BEING ANSWERED. The lifted-operator probe and
+    // the ordinary binary probe each ask both operand types, and nothing between the two asks changes
+    // the facts an operand is typed from, so the second ask takes the first answer. Entries live only
+    // while their parent's question is open: outside it an operand may be asked under other scoped
+    // facts, which is why the general memo above stays limited to string concatenation. Without this
+    // a left-associated `a + a + ... + a` that the planner declines re-typed its left spine twice per
+    // level, doubling preflight time per operand (#439).
+    private readonly _preflightOperandScope: HashSet<int>
+    private readonly _preflightOperandTypes: Dictionary<int, (Success: bool, Type: Type?)>
     private readonly _siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>
     private _siblingCallFacts: Dictionary<string, ColumnarSiblingCallFacts>?
     // The null-conditional chains in flight: the node whose wrapper is open, and the stack of labels the
@@ -567,6 +576,8 @@ sealed class ColumnarIlEmitter {
         _preflightRawTypeCache = new Dictionary<int, Type>()
         _preflightRawTypeInProgress = new HashSet<int>()
         _preflightRawTypeDepth = 0
+        _preflightOperandScope = new HashSet<int>()
+        _preflightOperandTypes = new Dictionary<int, (Success: bool, Type: Type?)>()
         _locals = new Dictionary<string, LocalBuilder>(StringComparer.Ordinal)
         _loopLabels = new Stack<(Break: Label, Continue: Label, ProtectedDepth: int, FinallyDepth: int)>()
         _bodyRoot = -1
@@ -20595,6 +20606,17 @@ sealed class ColumnarIlEmitter {
     // this, a named tuple returned by a static or instance method lost its names at the emit boundary
     // and every element access on the result declined, even though the analyser had resolved it --
     // the two spellings of "a function that returns a named tuple" must behave the same.
+    // Whether any of this compilation's own types (an interface or a base included, each of which is
+    // registered in its own right) declares an instance method of this name at any arity.
+    private func AnySourceTypeDeclaresInstanceMethod(member: string): bool {
+        for definition in _structRegistry.Values {
+            if (definition.Methods.ContainsKey(member) || definition.MethodOverloads.ContainsKey(member)) {
+                return true
+            }
+        }
+        return false
+    }
+
     private func DeclaredMethodCallLabeledCanonical(callNode: int, callee: int): string? {
         member := ColumnarNodeTextFacts.Text(_nodes, _source, callee)
         if (member == "") {
@@ -20615,7 +20637,13 @@ sealed class ColumnarIlEmitter {
             }
         }
 
-        // An INSTANCE call on a value whose type is one of this compilation's own types.
+        // An INSTANCE call on a value whose type is one of this compilation's own types. Only a source
+        // type that declares the member can answer, so the receiver is typed only when one does: a
+        // labeled-context walk asks this of every link of a chain, and typing each link's receiver made
+        // a chain of runtime calls (`s.Trim().Trim()...`) cubic in its length (#438).
+        if (!AnySourceTypeDeclaresInstanceMethod(member)) {
+            return null
+        }
         receiverType: System.Type? = null
         if (!TryGetPreflightExpressionType(receiver, out receiverType) || receiverType == null || !(receiverType is TypeBuilder)) {
             return null
@@ -24345,6 +24373,8 @@ sealed class ColumnarIlEmitter {
         if (isRootWalk) {
             _preflightRawTypeCache.Clear()
             _preflightRawTypeInProgress.Clear()
+            _preflightOperandScope.Clear()
+            _preflightOperandTypes.Clear()
         }
 
         let cachedType: System.Type? = null
@@ -24352,14 +24382,40 @@ sealed class ColumnarIlEmitter {
             columnarResolvedType = cachedType
             return true
         }
+        let operandAnswer: (Success: bool, Type: Type?) = (Success: false, Type: null)
+        if (_preflightOperandTypes.TryGetValue(node, out operandAnswer)) {
+            columnarResolvedType = operandAnswer.Type
+            return operandAnswer.Success
+        }
         if (memoizeStringConcat && !_preflightRawTypeInProgress.Add(node)) {
             return false
         }
 
+        leftOperand := -1
+        rightOperand := -1
+        if (_nodes.Kind(node) == ColumnarExpressionNodeKind.BinaryExpression && _nodes.ChildCount(node) == 2) {
+            leftOperand = UnwrapParenthesizedNode(Child(node, 0))
+            rightOperand = UnwrapParenthesizedNode(Child(node, 1))
+            _preflightOperandScope.Add(leftOperand)
+            _preflightOperandScope.Add(rightOperand)
+        }
         _preflightRawTypeDepth++
         let resolvedType: System.Type? = null
-        success := TryGetPreflightExpressionTypeRawUncached(node, out resolvedType)
-        _preflightRawTypeDepth--
+        let success: bool = false
+        try {
+            success = TryGetPreflightExpressionTypeRawUncached(node, out resolvedType)
+        } finally {
+            _preflightRawTypeDepth--
+            if (leftOperand >= 0) {
+                _preflightOperandScope.Remove(leftOperand)
+                _preflightOperandScope.Remove(rightOperand)
+                _preflightOperandTypes.Remove(leftOperand)
+                _preflightOperandTypes.Remove(rightOperand)
+            }
+        }
+        if (_preflightOperandScope.Contains(node)) {
+            _preflightOperandTypes[node] = (Success: success, Type: resolvedType)
+        }
         if (memoizeStringConcat && success && resolvedType == typeof(string)) {
             _preflightRawTypeCache[node] = resolvedType
         }

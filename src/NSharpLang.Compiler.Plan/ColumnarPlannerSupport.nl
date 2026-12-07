@@ -21,6 +21,21 @@ import System
 // cleanup the interface unlocks). It is the part that needs no interface at all.
 static class ColumnarPlannerSupport {
 
+    // ── EXPRESSION DEPTH ──────────────────────────────────────────────────────
+    //
+    // THE DEEPEST VALUE EXPRESSION THE RECURSIVE PLANNERS DESCEND INTO, in planner depth units: one
+    // per operand level of a binary chain, up to three per link of a call chain (the receiver append,
+    // its value dispatch and its type-discovery scratch each step once). The language refuses an
+    // expression nested past `ColumnarParserRecovery.MaxExpressionNestingDepth()` (512 levels, NL111) before
+    // it reaches a planner, so this bound sits above every accepted binary chain; it is a guard
+    // against a runaway walk, not a shape rule. It was 200, below the language's own limit, and a
+    // chain between the two fell out of the planner to the residual emitter, whose per-operand
+    // re-typing turned the 200th operand into a compile-time cliff (#439). Emission runs on the
+    // driver's 64 MB stack, which holds this depth with room to spare.
+    static func MaxPlanningDepth(): int {
+        return 1024
+    }
+
     // ── PARENTHESES ───────────────────────────────────────────────────────────
     //
     // `(((x)))` is `x`. The depth cap is 200 and a parenthesized node with anything other than one

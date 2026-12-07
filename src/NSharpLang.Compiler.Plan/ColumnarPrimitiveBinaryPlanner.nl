@@ -100,7 +100,7 @@ class ColumnarPrimitiveBinaryPlanner {
         }
 
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
-        if candidate < 0 || !IsAdmittedSyntax(nodes, source, candidate, 0) {
+        if candidate < 0 || !IsAdmittedSyntax(nodes, source, candidate, 0, bindings) {
             return false
         }
 
@@ -122,16 +122,43 @@ class ColumnarPrimitiveBinaryPlanner {
     }
 
     static func IsAdmittedSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if nodes == null || source == null || depth > 200 {
+        return IsAdmittedSyntax(nodes, source, node, depth, null)
+    }
+
+    // THE GATE IS ASKED AGAIN AT EVERY LEVEL OF THE APPEND, so it is memoized per binding set when one
+    // is in reach. `TryAppend` checks the whole subtree it is handed before it writes a row, and the
+    // operand append one level down asks the same question of the same node at the same depth that
+    // this walk already answered, which made a left-associated `a + a + ... + a` quadratic in its
+    // length before a single row was planned (#439). The answer is a pure function of the node and
+    // the depth budget.
+    static func IsAdmittedSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int, bindings: ColumnarFragmentBindings?): bool {
+        if nodes == null || source == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 
+        key := (long)node * 256L + (long)depth
+        let memoized: bool = false
+        if bindings != null {
+            bindings.ScopePlanningMemos(nodes, source)
+        }
+        if bindings != null && bindings.PrimitiveBinaryAdmissionMemo.TryGetValue(key, out memoized) {
+            return memoized
+        }
+
+        admitted := IsAdmittedSyntaxUncached(nodes, source, node, depth, bindings)
+        if bindings != null {
+            bindings.PrimitiveBinaryAdmissionMemo[key] = admitted
+        }
+        return admitted
+    }
+
+    static func IsAdmittedSyntaxUncached(nodes: ColumnarNodeTable, source: string, node: int, depth: int, bindings: ColumnarFragmentBindings?): bool {
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
         if candidate < 0 || nodes.Kind(candidate) != ColumnarExpressionNodeKind.BinaryExpression || nodes.ChildCount(candidate) != 2 || !IsClaimedOperatorText(nodes, source, candidate) {
             return false
         }
 
-        return IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 0), depth + 1) && IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 1), depth + 1)
+        return IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 0), depth + 1, bindings) && IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 1), depth + 1, bindings)
     }
 
     // Append to an already-open binary fragment. A decline is atomic and does not claim mixed
@@ -141,7 +168,7 @@ class ColumnarPrimitiveBinaryPlanner {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
-        if candidate < 0 || !IsAdmittedSyntax(nodes, source, candidate, depth) {
+        if candidate < 0 || !IsAdmittedSyntax(nodes, source, candidate, depth, bindings) {
             return false
         }
 
@@ -412,7 +439,7 @@ class ColumnarPrimitiveBinaryPlanner {
     // because it must know the answer BEFORE it rolls a written pair away.
     static func TryGetAdoptedIntegerLiteral(nodes: ColumnarNodeTable, source: string, node: int, targetType: Type, depth: int, out value: long): bool {
         value = 0L
-        if depth > 200 || node < 0 || node >= nodes.Kinds.Length {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
         if targetType != typeof(uint) && targetType != typeof(long) && targetType != typeof(ulong) {
@@ -723,8 +750,8 @@ class ColumnarPrimitiveBinaryPlanner {
         return true
     }
 
-    static func IsAdmittedOperandSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if depth > 200 {
+    static func IsAdmittedOperandSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int, bindings: ColumnarFragmentBindings?): bool {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
@@ -732,10 +759,10 @@ class ColumnarPrimitiveBinaryPlanner {
             return false
         }
         if nodes.Kind(candidate) == ColumnarExpressionNodeKind.BinaryExpression {
-            return IsAdmittedSyntax(nodes, source, candidate, depth)
+            return IsAdmittedSyntax(nodes, source, candidate, depth, bindings)
         }
         if nodes.Kind(candidate) == ColumnarExpressionNodeKind.AwaitExpression {
-            return nodes.ChildCount(candidate) == 1 && IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 0), depth + 1)
+            return nodes.ChildCount(candidate) == 1 && IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 0), depth + 1, bindings)
         }
         if ColumnarConstructionPlanner.MayPlanRoot(nodes, candidate) {
             return ColumnarConstructionPlanner.IsAdmittedValueSyntax(nodes, source, candidate, depth)
