@@ -693,6 +693,11 @@ class AnalyzerOperatorExpressions {
             return BuiltInTypes.Unknown
         }
 
+        enumResult := EnumArithmeticResultOrNull(expression.Operator, left, right, expression.Left, expression.Right)
+        if enumResult != null {
+            return enumResult
+        }
+
         if !IsNumericType(left) || !IsNumericType(right) {
             overloadResult: TypeInfo = BuiltInTypes.Unknown
             if TryResolveBinaryOperatorOverload(expression.Operator, left, right, out overloadResult) {
@@ -810,6 +815,10 @@ class AnalyzerOperatorExpressions {
         overloadResult: TypeInfo = BuiltInTypes.Unknown
         if TryResolveBinaryOperatorOverload(expression.Operator, left, right, out overloadResult) {
             return ComparisonOverloadResult(expression, left, right, overloadResult, "comparison operators must return 'bool'")
+        }
+
+        if IsSameBitwiseEnumType(left, right) {
+            return BuiltInTypes.Bool
         }
 
         if !IsPrimitiveRelationalType(left) || !IsPrimitiveRelationalType(right) {
@@ -2246,6 +2255,11 @@ class AnalyzerOperatorExpressions {
         overloadResult: TypeInfo = BuiltInTypes.Unknown
 
         if IsArithmetic(op) {
+            enumResult := EnumArithmeticResultOrNull(op, left, right, null, null)
+            if enumResult != null {
+                return enumResult
+            }
+
             if IsNumericType(left) && IsNumericType(right) {
                 return WiderType(left, right)
             }
@@ -2308,6 +2322,10 @@ class AnalyzerOperatorExpressions {
             }
 
             return null
+        }
+
+        if IsSameBitwiseEnumType(left, right) {
+            return BuiltInTypes.Bool
         }
 
         if IsPrimitiveRelationalType(left) && IsPrimitiveRelationalType(right) && WiderType(left, right) != null {
@@ -2445,6 +2463,67 @@ class AnalyzerOperatorExpressions {
 
         reflection := resolved as ReflectionTypeInfo
         return reflection != null && reflection.Type.IsEnum
+    }
+
+    // THE INTEGRAL TYPE A NUMERIC ENUM IS CARRIED AS, or null for anything that is not one. A source
+    // enum is `int`-backed; a referenced one answers its own declared underlying type, which is what
+    // C#'s enum operators are defined over (`byte`-backed flags add and subtract as `byte`).
+    func EnumUnderlyingTypeOrNull(candidate: TypeInfo): TypeInfo? {
+        if !IsBitwiseEnumType(candidate) {
+            return null
+        }
+
+        resolved := declarationsValue.ResolveDeclaredAlias(candidate)
+        reflection := resolved as ReflectionTypeInfo
+        if reflection == null {
+            return BuiltInTypes.Int
+        }
+
+        underlying := reflection.Type.GetEnumUnderlyingType()
+        return AnalyzerReflectionTypeConversion.ConvertBuiltInReflectionType(underlying.FullName)
+    }
+
+    // C#'S ENUM ARITHMETIC (ECMA-334 §12.10.5 and §12.10.6), which is exactly three operators:
+    //   E + U  and  U + E  answer E      (`Color.Green + 1` is a `Color`)
+    //   E - U              answers E
+    //   E - E              answers U     (the distance between two members, in the underlying type)
+    // where U is the enum's underlying type and the integral operand is anything that converts to U
+    // implicitly -- including an in-range constant, so `byteFlags + 1` is legal and `intEnum + 1L`
+    // is not. `E + E` and `U - E` are not operators C# defines, and they fall through to the ordinary
+    // numeric rule, which reports them.
+    func EnumArithmeticResultOrNull(op: BinaryOperator, left: TypeInfo, right: TypeInfo, leftExpression: Expression?, rightExpression: Expression?): TypeInfo? {
+        if op != BinaryOperator.Add && op != BinaryOperator.Subtract {
+            return null
+        }
+
+        leftUnderlying := EnumUnderlyingTypeOrNull(left)
+        rightUnderlying := EnumUnderlyingTypeOrNull(right)
+        if leftUnderlying == null && rightUnderlying == null {
+            return null
+        }
+
+        if op == BinaryOperator.Subtract && leftUnderlying != null && IsSameBitwiseEnumType(left, right) {
+            return leftUnderlying
+        }
+
+        if leftUnderlying != null && rightUnderlying == null && ConvertsToEnumUnderlying(right, rightExpression, leftUnderlying) {
+            return left
+        }
+
+        if op == BinaryOperator.Add && rightUnderlying != null && leftUnderlying == null && ConvertsToEnumUnderlying(left, leftExpression, rightUnderlying) {
+            return right
+        }
+
+        return null
+    }
+
+    func ConvertsToEnumUnderlying(operand: TypeInfo, operandExpression: Expression?, underlying: TypeInfo): bool {
+        resolved := declarationsValue.ResolveDeclaredAlias(operand)
+        if !IsIntegralType(resolved) {
+            return false
+        }
+
+        return assignabilityValue.IsAssignableWithConstant(underlying, resolved, ConstantOperandFacts.FromExpression(operandExpression))
     }
 
     func IsSameBitwiseEnumType(left: TypeInfo, right: TypeInfo): bool {

@@ -3354,6 +3354,25 @@ The backend mirror is `ColumnarPrimitiveBinaryPlanner`: `TryAppendAdoptedInteger
 scan refused it), `TryReplanWithAdoptedLeftLiteral` replans the pair when the constant is written
 FIRST, and `TryAppendShift` covers `uint` as well as int/long/ulong.
 
+### Enum operators (#346, 2026-12-07)
+
+The C# §12.10 / §12.12 enum operator set is typed in `AnalyzerOperatorExpressions`:
+`EnumArithmeticResultOrNull` answers `E + U`, `U + E`, `E - U` → `E` and `E - E` → `U`, where `U`
+is the enum's underlying type (`EnumUnderlyingTypeOrNull`: a source enum is `int`, an external one
+reads `GetEnumUnderlyingType`). The integral operand must convert implicitly to `U`, or be a constant
+that fits (`IsAssignableWithConstant`), so `AceFlags + 1` works over a byte-backed enum while
+`E + E`, `1 - E`, `E + 1L` and `E < OtherEnum` stay NL202. Ordering over ONE enum is `bool`; `~E`
+and `& | ^` keep `E`. Lifted forms go through the same rule.
+
+Backend owners, which must agree with the analyzer: `ColumnarNumericFacts.BitwiseEnumUnderlyingType`
+is the single "which enums run on the stack" rule; `ColumnarPrimitiveBinaryPlanner.TryAppendEnumArithmetic`
+and the ordering arm plan the front-door shapes (iterator/async bodies); `ColumnarCodePlanExecutor`
+validates them (`EnumArithmeticResultType`, `IsExactOrderedEnumPair`, long/ulong enums as I8
+destinations); `ColumnarIlEmitter.TrySelectEnumElementBinary` / `EmitEnumElementBinary` handle the
+residual and lifted paths, narrowing `+`/`-` results back to a byte/short underlying type (with
+`conv.ovf` under `checked`). Ordering uses the UNDERLYING signedness (`clt.un` for a uint-backed enum).
+`++`/`--` and `e += n` on an enum are NOT covered here; they ride the read-modify-write work.
+
 ### Assignment Compatibility
 `IsAssignable(target, source)` checks if source can be assigned to target:
 - Exact type match

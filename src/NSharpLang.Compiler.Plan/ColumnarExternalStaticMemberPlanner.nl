@@ -337,10 +337,11 @@ class ColumnarExternalStaticMemberPlanner {
     // rule this general -- its value type and its field-vs-property kind are not derivable from the
     // owner alone.
     //
-    // The underlying-type fence is not decoration. `TryAppendLiteralField` encodes an enum literal as
-    // `ldc.i4` through `Convert.ToInt32`, which THROWS on a value outside int32 -- a compiler crash,
-    // not a decline. Enums backed by a type that always fits int32 are admitted; `uint`, `long` and
-    // `ulong` backings decline here and reach the ordinary owner, which is a decline the trace shows.
+    // THE LITERAL IS WRITTEN IN ITS UNDERLYING TYPE'S OWN INSTRUCTION. `TryAppendExternalConstantField`
+    // reads the Constant table and emits `ldc.i4` for the 32-bit-and-narrower backings (a `uint`'s high
+    // bit pattern reinterpreted, exactly as C# loads it) and `ldc.i8` for `long` and `ulong`, so every
+    // integral backing the CLR allows is a member plan -- `IOControlCode.AbsorbRouterAlert` is as
+    // readable as `DayOfWeek.Monday`.
     static func TryAppendExternalEnumMember(nodes: ColumnarNodeTable, plan: ColumnarCodePlan, ownerName: string, rootName: string, memberName: string, out resultType: Type): bool {
         resultType = typeof(int)
         scope := ColumnarBindingScopeFacts.Of(nodes)
@@ -353,7 +354,7 @@ class ColumnarExternalStaticMemberPlanner {
             return false
         }
 
-        if !ownerType.IsEnum || !IsInt32RepresentableEnum(ownerType) {
+        if !ownerType.IsEnum {
             return false
         }
 
@@ -372,7 +373,7 @@ class ColumnarExternalStaticMemberPlanner {
         }
 
         checkpoint := plan.CreateCheckpoint()
-        if !TryAppendLiteralField(plan, field, fieldType, memberName) {
+        if !TryAppendExternalConstantField(plan, field, fieldType) {
             plan.Rollback(checkpoint)
             return false
         }
@@ -479,10 +480,6 @@ class ColumnarExternalStaticMemberPlanner {
 
         constantType := fieldType
         if constantType.IsEnum {
-            if !IsInt32RepresentableEnum(constantType) {
-                return false
-            }
-
             constantType = constantType.GetEnumUnderlyingType()
         }
 
@@ -529,13 +526,6 @@ class ColumnarExternalStaticMemberPlanner {
         }
 
         return false
-    }
-
-    // Every value of these backings fits int32 without loss, so `Convert.ToInt32` over the constant
-    // cannot throw. `uint` is excluded with the wider ones: its high-bit values do not fit.
-    static func IsInt32RepresentableEnum(enumType: Type): bool {
-        underlying := enumType.GetEnumUnderlyingType()
-        return underlying == typeof(int) || underlying == typeof(short) || underlying == typeof(ushort) || underlying == typeof(byte) || underlying == typeof(sbyte)
     }
 
     // THE LITERAL IS READ FROM METADATA, NOT FROM A LIVE FIELD. The caller has already established

@@ -27,36 +27,47 @@ class ColumnarNumericFacts {
     // This is stated ONCE because both the planner that selects the opcode and the executor that
     // validates the resulting stack shape must agree on it.
     static func IsBitwiseEnum(t: Type): bool {
+        return BitwiseEnumUnderlyingType(t) != null
+    }
+
+    // The underlying integral type of an enum `IsBitwiseEnum` admits, or null for anything else. The
+    // enum operators C# defines beyond the bitwise three -- ordering, `E + U`, `E - U` and `E - E` --
+    // are all defined over this type: ordering is signed or unsigned as IT is, and the arithmetic
+    // wraps (or, checked, overflows) at ITS width, not at the width of the Int32 stack slot.
+    static func BitwiseEnumUnderlyingType(t: Type): Type? {
         if t == null {
-            return false
+            return null
         }
 
         isEnum := false
         try {
             isEnum = t.IsEnum
         } catch ex: NotSupportedException {
-            return false
+            return null
         } catch ex: NotImplementedException {
-            return false
+            return null
         }
 
         if !isEnum {
-            return false
+            return null
         }
 
         underlying: Type? = null
         try {
             underlying = t.GetEnumUnderlyingType()
         } catch ex: NotSupportedException {
-            return false
+            return null
         } catch ex: NotImplementedException {
-            return false
+            return null
         }
 
         if underlying == null {
-            return false
+            return null
         }
 
-        return IsIntPromotable(underlying) || underlying == typeof(long) || underlying == typeof(ulong) || underlying == typeof(uint)
+        if IsIntPromotable(underlying) || underlying == typeof(long) || underlying == typeof(ulong) || underlying == typeof(uint) {
+            return underlying
+        }
+        return null
     }
 }

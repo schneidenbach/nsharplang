@@ -14811,6 +14811,9 @@ sealed class ColumnarIlEmitter {
             if (TryEmitLiftedNullableBinary(idx, op, out columnarResolvedType)) {
                 return true
             }
+            if (TryEmitEnumOperatorBinary(idx, op, out columnarResolvedType)) {
+                return true
+            }
             if (TryEmitMixedNumericBinary(idx, op, out columnarResolvedType)) {
                 return true
             }
@@ -14904,10 +14907,16 @@ sealed class ColumnarIlEmitter {
             } else if columnarSwitchValue4 == "<" || columnarSwitchValue4 == ">" || columnarSwitchValue4 == "<=" || columnarSwitchValue4 == ">=" {
                 // Ordering on int, long, char (signed), ulong/uint (UNSIGNED compares), or double/float
                 // (ORDERED Clt/Cgt for `<`/`>`; UNORDERED complement for `<=`/`>=` so a NaN yields false).
-                if (!ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(double) && opType != typeof(float)) {
+                // One enum orders as its underlying type.
+                orderType := opType
+                orderEnumUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(opType)
+                if (orderEnumUnderlying != null) {
+                    orderType = orderEnumUnderlying
+                }
+                if (!ColumnarNumericFacts.IsIntPromotable(orderType) && orderType != typeof(long) && orderType != typeof(ulong) && orderType != typeof(uint) && orderType != typeof(double) && orderType != typeof(float)) {
                     return false
                 }
-                EmitComparison(op, opType == typeof(ulong) || opType == typeof(uint), opType == typeof(double) || opType == typeof(float))
+                EmitComparison(op, orderType == typeof(ulong) || orderType == typeof(uint), orderType == typeof(double) || orderType == typeof(float))
                 columnarResolvedType = typeof(bool)
                 return true
             } else if columnarSwitchValue4 == "==" || columnarSwitchValue4 == "!=" {
@@ -14976,8 +14985,8 @@ sealed class ColumnarIlEmitter {
                 // Bitwise and/or/xor on one matched operand type. An operand outside the planner's
                 // surface reaches here -- `diff | ((int)a[i] ^ (int)b[i])` has a cast on each side --
                 // and the instruction is the one the planner would have chosen: the small integers
-                // promote to int, and the 32/64-bit and bool types keep their own.
-                if (!ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(bool)) {
+                // promote to int, and the 32/64-bit and bool types keep their own. One enum keeps itself.
+                if (!ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(bool) && !ColumnarNumericFacts.IsBitwiseEnum(opType)) {
                     return false
                 }
                 _il.Emit(op == "&" ? OpCodes.And : op == "|" ? OpCodes.Or : OpCodes.Xor)
@@ -21594,17 +21603,17 @@ sealed class ColumnarIlEmitter {
         }
 
         EmitLiftedOperandValue(targetLocal, targetType, true)
-        if (!TypesEquivalent(targetElement, targetParameter) && !TryEmitImplicitWidening(targetElement, targetParameter)) {
+        if (!TypesEquivalent(targetElement, targetParameter) && !TryEmitImplicitWidening(targetElement, targetParameter) && !TryEmitEnumOperandWidening(targetElement, targetParameter)) {
             return false
         }
         EmitLiftedOperandValue(valueLocal, valueType, valueLifted)
-        if (!TypesEquivalent(valueElement, valueParameter) && !TryEmitImplicitWidening(valueElement, valueParameter)) {
+        if (!TypesEquivalent(valueElement, valueParameter) && !TryEmitImplicitWidening(valueElement, valueParameter) && !TryEmitEnumOperandWidening(valueElement, valueParameter)) {
             return false
         }
         if (operatorMethod != null) {
             _il.Emit(OpCodes.Call, operatorMethod)
         } else {
-            if (!EmitPrimitiveElementBinary(op, targetParameter, false)) {
+            if (!EmitSelectedElementBinary(op, targetElement, valueElement, targetParameter, false)) {
                 return false
             }
         }
@@ -22036,18 +22045,18 @@ sealed class ColumnarIlEmitter {
         }
 
         EmitLiftedOperandValue(leftLocal, leftType, leftLifted)
-        if (!TypesEquivalent(leftElement, leftParameter) && !TryEmitImplicitWidening(leftElement, leftParameter)) {
+        if (!TypesEquivalent(leftElement, leftParameter) && !TryEmitImplicitWidening(leftElement, leftParameter) && !TryEmitEnumOperandWidening(leftElement, leftParameter)) {
             return false
         }
         EmitLiftedOperandValue(rightLocal, rightType, rightLifted)
-        if (!TypesEquivalent(rightElement, rightParameter) && !TryEmitImplicitWidening(rightElement, rightParameter)) {
+        if (!TypesEquivalent(rightElement, rightParameter) && !TryEmitImplicitWidening(rightElement, rightParameter) && !TryEmitEnumOperandWidening(rightElement, rightParameter)) {
             return false
         }
 
         if (operatorMethod != null) {
             _il.Emit(OpCodes.Call, operatorMethod)
         } else {
-            if (!EmitPrimitiveElementBinary(op, leftParameter, relational)) {
+            if (!EmitSelectedElementBinary(op, leftElement, rightElement, leftParameter, relational)) {
                 return false
             }
         }
@@ -22313,14 +22322,13 @@ sealed class ColumnarIlEmitter {
             return true
         }
 
-        // A BITWISE OPERATOR OVER THE SAME ENUM ANSWERS THAT ENUM. The CLR carries an enum as its
-        // underlying integral value, so the instruction is the integral one and only the RESULT
-        // differs from the integral case.
-        if ((op == "&" || op == "|" || op == "^") && TypesEquivalent(leftElement, rightElement) && RuntimeTypeShapeFacts.IsEnumType(leftElement)) {
-            leftParameter = leftElement
-            rightParameter = rightElement
-            elementResult = leftElement
+        // C#'S ENUM OPERATORS -- bitwise and ordering over one enum, `E + U`, `U + E`, `E - U` and
+        // `E - E` -- are their own selection, ahead of the numeric promotion an enum is not part of.
+        if (TrySelectEnumElementBinary(op, leftElement, rightElement, out leftParameter, out rightParameter, out elementResult)) {
             return true
+        }
+        if (ColumnarNumericFacts.IsBitwiseEnum(leftElement) || ColumnarNumericFacts.IsBitwiseEnum(rightElement)) {
+            return false
         }
 
         opType: System.Type? = null
@@ -22366,6 +22374,207 @@ sealed class ColumnarIlEmitter {
             return operandType
         }
         return null
+    }
+
+    // C#'S ENUM OPERATORS, SELECTED OVER CLR TYPES (ECMA-334 §12.10.5, §12.10.6, §12.12.6, §12.13.3):
+    //   E & E, E | E, E ^ E      answer E
+    //   E < E (and > <= >=)      answer bool
+    //   E + U, U + E, E - U      answer E
+    //   E - E                    answers U
+    // where U is the enum's underlying type. The CLR carries an enum on the stack AS its underlying
+    // value, so an enum parameter is the enum itself (no conversion), and the integral operand's
+    // parameter is the stack form of U -- `int` for the int-promotable types, U itself otherwise. The
+    // integral operand is any integral type that converts to U implicitly, or an `int` the analyzer
+    // has already proved is a constant U holds (`byteFlags + 1`).
+    private static func TrySelectEnumElementBinary(op: string, leftElement: Type, rightElement: Type, out leftParameter: Type, out rightParameter: Type, out elementResult: Type): bool {
+        leftParameter = null
+        rightParameter = null
+        elementResult = null
+        leftUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(leftElement)
+        rightUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(rightElement)
+        if (leftUnderlying == null && rightUnderlying == null) {
+            return false
+        }
+
+        if (leftUnderlying != null && rightUnderlying != null) {
+            if (!TypesEquivalent(leftElement, rightElement)) {
+                return false
+            }
+            leftParameter = leftElement
+            rightParameter = rightElement
+            if (op == "&" || op == "|" || op == "^") {
+                elementResult = leftElement
+                return true
+            }
+            if (IsLiftedRelationalOperator(op)) {
+                elementResult = typeof(bool)
+                return true
+            }
+            if (op == "-") {
+                elementResult = leftUnderlying
+                return true
+            }
+            return false
+        }
+
+        if (op != "+" && op != "-") {
+            return false
+        }
+        if (leftUnderlying != null) {
+            if (!IsEnumArithmeticOperand(rightElement, leftUnderlying)) {
+                return false
+            }
+            leftParameter = leftElement
+            rightParameter = EnumStackType(leftUnderlying)
+            elementResult = leftElement
+            return true
+        }
+        if (op != "+" || !IsEnumArithmeticOperand(leftElement, rightUnderlying)) {
+            return false
+        }
+        leftParameter = EnumStackType(rightUnderlying)
+        rightParameter = rightElement
+        elementResult = rightElement
+        return true
+    }
+
+    // The evaluation-stack form of an enum's underlying type: the int-promotable types share Int32.
+    private static func EnumStackType(underlying: Type): Type {
+        if (ColumnarNumericFacts.IsIntPromotable(underlying)) {
+            return typeof(int)
+        }
+        return underlying
+    }
+
+    // C#'s implicit integral conversions into an enum's underlying type, plus the `int` constant the
+    // analyzer's constant rule admitted. A signed source never converts to an unsigned target except
+    // through that constant rule, and nothing converts implicitly to a narrower type.
+    private static func IsEnumArithmeticOperand(operand: Type, underlying: Type): bool {
+        if (TypesEquivalent(operand, underlying) || operand == typeof(int)) {
+            return true
+        }
+        unsignedOperand := operand == typeof(byte) || operand == typeof(ushort) || operand == typeof(char) || operand == typeof(uint)
+        signedOperand := operand == typeof(sbyte) || operand == typeof(short)
+        if (!unsignedOperand && !signedOperand) {
+            return false
+        }
+        if (underlying == typeof(long)) {
+            return true
+        }
+        if (underlying == typeof(int)) {
+            return operand != typeof(uint)
+        }
+        if (underlying == typeof(ulong)) {
+            return unsignedOperand
+        }
+        if (underlying == typeof(uint)) {
+            return unsignedOperand
+        }
+        if (underlying == typeof(short)) {
+            return operand == typeof(sbyte) || operand == typeof(byte)
+        }
+        if (underlying == typeof(ushort)) {
+            return operand == typeof(byte) || operand == typeof(char)
+        }
+        return false
+    }
+
+    // The integral operand of an enum operator, brought to the stack form `TrySelectEnumElementBinary`
+    // chose for it. Only the 64-bit forms need an instruction: every narrower value already occupies
+    // an Int32 slot, extended by its own signedness.
+    private func TryEmitEnumOperandWidening(source: Type, target: Type): bool {
+        if (TypesEquivalent(source, target)) {
+            return true
+        }
+        if (!ColumnarNumericFacts.IsIntPromotable(source) && source != typeof(uint)) {
+            return false
+        }
+        if (target == typeof(int) || target == typeof(uint)) {
+            return true
+        }
+        if (target != typeof(long) && target != typeof(ulong)) {
+            return false
+        }
+        if (source == typeof(byte) || source == typeof(ushort) || source == typeof(char) || source == typeof(uint)) {
+            _il.Emit(OpCodes.Conv_U8)
+        } else {
+            _il.Emit(OpCodes.Conv_I8)
+        }
+        return true
+    }
+
+    // The instruction for a selected element pair: an enum pair's own lowering, or the primitive one.
+    private func EmitSelectedElementBinary(op: string, leftElement: Type, rightElement: Type, leftParameter: Type, relational: bool): bool {
+        enumUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(leftElement)
+        if (enumUnderlying == null) {
+            enumUnderlying = ColumnarNumericFacts.BitwiseEnumUnderlyingType(rightElement)
+        }
+        if (enumUnderlying != null) {
+            return EmitEnumElementBinary(op, enumUnderlying, relational)
+        }
+        return EmitPrimitiveElementBinary(op, leftParameter, relational)
+    }
+
+    // AN ENUM OPERATOR IS ITS UNDERLYING TYPE'S OPERATOR, AT ITS UNDERLYING TYPE'S WIDTH. The
+    // instruction is the one the stack form selects -- unsigned compares and `.un` overflow checks for
+    // a `uint`/`ulong` enum -- and an addition or subtraction over a NARROW underlying type is then
+    // brought back to that type, because C# defines `E + U` as `(E)((U)e + u)`: a `byte` enum holding
+    // 255 plus 1 is 0 (or, in a checked body, an overflow), never 256.
+    private func EmitEnumElementBinary(op: string, underlying: Type, relational: bool): bool {
+        if (!EmitPrimitiveElementBinary(op, EnumStackType(underlying), relational)) {
+            return false
+        }
+        if (relational || (op != "+" && op != "-") || !ColumnarNumericFacts.IsIntPromotable(underlying)) {
+            return true
+        }
+        checkedNarrowing := _overflowCheckingEnabled
+        if (underlying == typeof(byte)) {
+            _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_U1 : OpCodes.Conv_U1)
+        } else if (underlying == typeof(sbyte)) {
+            _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_I1 : OpCodes.Conv_I1)
+        } else if (underlying == typeof(short)) {
+            _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_I2 : OpCodes.Conv_I2)
+        } else if (underlying == typeof(ushort) || underlying == typeof(char)) {
+            _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_U2 : OpCodes.Conv_U2)
+        }
+        return true
+    }
+
+    // THE UNLIFTED ENUM OPERATOR. Both operand types are read before either is emitted, because the
+    // integral side of `U + E` must be widened where it lands -- underneath the enum, which is
+    // unreachable once pushed.
+    private func TryEmitEnumOperatorBinary(idx: int, op: string, out resolvedClrType: Type): bool {
+        resolvedClrType = null
+        if (_nodes.ChildCount(idx) != 2) {
+            return false
+        }
+        leftNode := Child(idx, 0)
+        rightNode := Child(idx, 1)
+        leftType: System.Type? = null
+        rightType: System.Type? = null
+        if (!TryGetPreflightExpressionType(leftNode, out leftType) || leftType == null || !TryGetPreflightExpressionType(rightNode, out rightType) || rightType == null) {
+            return false
+        }
+        leftParameter: System.Type? = null
+        rightParameter: System.Type? = null
+        elementResult: System.Type? = null
+        if (!TrySelectEnumElementBinary(op, leftType, rightType, out leftParameter, out rightParameter, out elementResult)) {
+            return false
+        }
+
+        emittedLeft: System.Type? = null
+        if (!EmitExpression(leftNode, out emittedLeft) || emittedLeft == null || !TryEmitEnumOperandWidening(emittedLeft, leftParameter)) {
+            return false
+        }
+        emittedRight: System.Type? = null
+        if (!EmitExpression(rightNode, out emittedRight) || emittedRight == null || !TryEmitEnumOperandWidening(emittedRight, rightParameter)) {
+            return false
+        }
+        if (!EmitSelectedElementBinary(op, leftType, rightType, leftParameter, IsLiftedRelationalOperator(op))) {
+            return false
+        }
+        resolvedClrType = elementResult
+        return true
     }
 
     // The predefined instruction for one already-promoted element pair, with the enclosing
@@ -25018,7 +25227,8 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = unaryOperandType
                 return true
             } else if columnarSwitchValue12 == "~" {
-                if (unaryOperandType != typeof(int) && unaryOperandType != typeof(long) && unaryOperandType != typeof(ulong)) {
+                // An enum's `~` is that enum, which is what the emission arm produces for it.
+                if (unaryOperandType != typeof(int) && unaryOperandType != typeof(long) && unaryOperandType != typeof(ulong) && !RuntimeTypeShapeFacts.IsEnumType(unaryOperandType)) {
                     return false
                 }
                 columnarResolvedType = unaryOperandType
@@ -25437,6 +25647,15 @@ sealed class ColumnarIlEmitter {
         let mixedOperationType: System.Type? = null
         if (IsMixedNumericBinaryOperator(op) && !TypesEquivalent(leftType, rightType) && TrySelectMixedNumericCommonType(leftType, rightType, out mixedOperationType)) {
             columnarResolvedType = IsMixedNumericComparisonOperator(op) ? typeof(bool) : mixedOperationType
+            return true
+        }
+
+        // AN ENUM OPERATOR is typed by the selection `TryEmitEnumOperatorBinary` emits with.
+        let enumLeftParameter: System.Type? = null
+        let enumRightParameter: System.Type? = null
+        let enumResult: System.Type? = null
+        if (TrySelectEnumElementBinary(op, leftType, rightType, out enumLeftParameter, out enumRightParameter, out enumResult)) {
+            columnarResolvedType = enumResult
             return true
         }
 

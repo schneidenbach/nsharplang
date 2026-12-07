@@ -1740,7 +1740,20 @@ no null check. `HasFlag`, `CompareTo`, `GetTypeCode` and `Equals` are inherited 
 enum value satisfies a parameter typed `System.Enum`, `System.ValueType` or `object`.
 
 The bitwise operators work over two values of one enum type and keep that type — `flags & flag`,
-`flags | flag`, `flags ^ flag` — so `(flags & flag) == flag` is the operator spelling of `HasFlag`.
+`flags | flag`, `flags ^ flag`, and `~flag` — so `(flags & flag) == flag` is the operator spelling of
+`HasFlag` and `flags & ~flag` clears a flag.
+
+The rest of C#'s enum operators work too, each computed in the enum's underlying type:
+
+| Expression | Result |
+|---|---|
+| `a < b`, `a > b`, `a <= b`, `a >= b` (one enum type) | `bool`, ordered by the underlying values (unsigned for a `uint`- or `ulong`-backed enum) |
+| `e + n`, `n + e`, `e - n` (`n` converts implicitly to the underlying type) | the enum type: `Color.Green + 1` is `Color.Blue` |
+| `a - b` (one enum type) | the underlying type: the distance between two members |
+
+`e + e` and `n - e` are not operators, exactly as in C#. Arithmetic on an enum backed by a narrower
+type wraps at that width (a `byte`-backed value 255 plus 1 is 0) and throws `OverflowException`
+inside `checked(...)`. All of these lift over a nullable enum: `maybe + 1` is absent when `maybe` is.
 
 `(int)value` converts an enum to its underlying value, and `(Priority)underlying` converts back — `as`
 is the null-propagating reference test, not a numeric conversion, so it is not the operator for this.

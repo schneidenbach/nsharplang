@@ -211,7 +211,7 @@ class ColumnarPrimitiveBinaryPlanner {
             // must never take the left's type, so their count keeps the ordinary operand path.
             adopted := false
             if !IsShiftOperator(nodes, source, candidate) {
-                adopted = TryAppendAdoptedIntegerLiteral(nodes, source, nodes.Child(candidate, 1), leftType, plan, parentFragment, depth + 1, out rightType)
+                adopted = TryAppendAdoptedIntegerLiteral(nodes, source, nodes.Child(candidate, 1), LiteralAdoptionTarget(leftType), plan, parentFragment, depth + 1, out rightType)
             }
             if !adopted && !ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, nodes.Child(candidate, 1), bindings, handles, plan, parentFragment, depth + 1, out rightType, out rightOwnership) {
                 if rightOwnership == ColumnarDirectCallOwnership.OwnedRejected {
@@ -253,7 +253,7 @@ class ColumnarPrimitiveBinaryPlanner {
                 retriedLeftType := typeof(int)
                 retriedRightType := typeof(int)
                 replanFailed := false
-                if TryReplanWithAdoptedLeftLiteral(nodes, source, candidate, rightType, bindings, handles, plan, parentFragment, depth, checkpoint, out retriedLeftType, out retriedRightType, out replanFailed) {
+                if TryReplanWithAdoptedLeftLiteral(nodes, source, candidate, LiteralAdoptionTarget(rightType), bindings, handles, plan, parentFragment, depth, checkpoint, out retriedLeftType, out retriedRightType, out replanFailed) {
                     leftType = retriedLeftType
                     rightType = retriedRightType
                 } else if replanFailed {
@@ -303,6 +303,10 @@ class ColumnarPrimitiveBinaryPlanner {
                 } else if IsEqualityOperator(nodes, source, candidate) {
                     planned = TryAppendEquality(nodes, source, candidate, opType, plan, out resultType)
                 }
+            }
+
+            if !planned {
+                planned = TryAppendEnumArithmetic(nodes, source, candidate, leftType, rightType, bindings, plan, out resultType)
             }
 
             if planned {
@@ -644,6 +648,90 @@ class ColumnarPrimitiveBinaryPlanner {
         return true
     }
 
+    // THE TYPE AN UNSUFFIXED LITERAL BESIDE THIS OPERAND ADOPTS. An enum's integral partner in
+    // `E + 1` is its UNDERLYING type, so a `long` enum's literal is planned as the `long` it converts
+    // to; every other operand type is its own adoption target, exactly as before.
+    static func LiteralAdoptionTarget(operandType: Type): Type {
+        enumUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(operandType)
+        if enumUnderlying != null {
+            return enumUnderlying
+        }
+        return operandType
+    }
+
+    // C#'S ENUM ARITHMETIC (§12.10.5, §12.10.6): `E + U`, `U + E` and `E - U` answer E, and `E - E`
+    // answers U. The CLR carries an enum as its underlying value, so the instruction is that type's
+    // own add or sub -- unsigned-checked for a `uint`/`ulong` enum in a checked body -- and the stack
+    // shape is validated by the executor's matching enum rule. The integral operand must already be
+    // in the enum's stack form (an Int32 slot for a 32-bit enum, an Int64 one for a 64-bit enum), so
+    // a pair needing a widening under the other operand is not claimed here. A NARROW underlying
+    // type (`byte`, `short`, ...) is not claimed either: its result must be brought back to that
+    // width, and the residual emitter, which owns that lowering, serves it.
+    static func TryAppendEnumArithmetic(nodes: ColumnarNodeTable, source: string, candidate: int, leftType: Type, rightType: Type, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
+        resultType = typeof(int)
+        isAdd := HasExactOperatorText(nodes, source, candidate, "+")
+        isSub := HasExactOperatorText(nodes, source, candidate, "-")
+        if !isAdd && !isSub {
+            return false
+        }
+        leftUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(leftType)
+        rightUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(rightType)
+        underlying := leftUnderlying
+        if underlying == null {
+            underlying = rightUnderlying
+        }
+        if underlying != typeof(int) && underlying != typeof(uint) && underlying != typeof(long) && underlying != typeof(ulong) {
+            return false
+        }
+
+        if leftUnderlying != null && rightUnderlying != null {
+            if isAdd || leftType != rightType {
+                return false
+            }
+            resultType = underlying
+        } else if leftUnderlying != null {
+            if !IsEnumStackOperandType(rightType, underlying) {
+                return false
+            }
+            resultType = leftType
+        } else {
+            if !isAdd || !IsEnumStackOperandType(leftType, underlying) {
+                return false
+            }
+            resultType = rightType
+        }
+
+        unsigned := underlying == typeof(uint) || underlying == typeof(ulong)
+        checkedArithmetic := bindings.OverflowCheckingEnabled
+        opcode := ColumnarCodePlanContract.Add()
+        if isAdd {
+            if checkedArithmetic && unsigned {
+                opcode = ColumnarCodePlanContract.AddOvfUn()
+            } else if checkedArithmetic {
+                opcode = ColumnarCodePlanContract.AddOvf()
+            }
+        } else {
+            opcode = ColumnarCodePlanContract.Sub()
+            if checkedArithmetic && unsigned {
+                opcode = ColumnarCodePlanContract.SubOvfUn()
+            } else if checkedArithmetic {
+                opcode = ColumnarCodePlanContract.SubOvf()
+            }
+        }
+        plan.AppendInstructionWithoutOperand(opcode)
+        return true
+    }
+
+    static func IsEnumStackOperandType(operandType: Type, underlying: Type): bool {
+        if underlying == typeof(int) {
+            return ColumnarNumericFacts.IsIntPromotable(operandType)
+        }
+        if underlying == typeof(uint) {
+            return operandType == typeof(uint) || operandType == typeof(byte) || operandType == typeof(ushort) || operandType == typeof(char)
+        }
+        return operandType == underlying
+    }
+
     // and/or/xor over the int-promotable set, long, ulong, uint, or ONE ENUM. Boolean pairs are not
     // part of this family (the short-circuit `&&`/`||` owner serves logical Boolean operators).
     //
@@ -683,14 +771,23 @@ class ColumnarPrimitiveBinaryPlanner {
     // ordered signed cgt/clt (unsigned cgt.un/clt.un for uint/ulong). `<=`/`>=` negate the opposite
     // ordering (`x <= y` is `!(x > y)`); a float op type uses the UNORDERED cgt.un/clt.un complement
     // so a NaN operand yields false, exactly as the legacy comparison lowering emits.
+    //
+    // TWO VALUES OF ONE ENUM ORDER AS THEIR UNDERLYING VALUES (C# §12.12.6). The stack already carries
+    // the underlying integral value, so the instruction is that type's own -- signed or unsigned as
+    // the UNDERLYING type is -- and only the choice of instruction reads through the enum.
     static func TryAppendOrdering(nodes: ColumnarNodeTable, source: string, candidate: int, opType: Type, plan: ColumnarCodePlan, out resultType: Type): bool {
         resultType = typeof(bool)
-        if !ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(double) && opType != typeof(float) {
+        orderType := opType
+        enumUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(opType)
+        if enumUnderlying != null {
+            orderType = enumUnderlying
+        }
+        if !ColumnarNumericFacts.IsIntPromotable(orderType) && orderType != typeof(long) && orderType != typeof(ulong) && orderType != typeof(uint) && orderType != typeof(double) && orderType != typeof(float) {
             return false
         }
 
-        unsigned := opType == typeof(ulong) || opType == typeof(uint)
-        isFloat := opType == typeof(double) || opType == typeof(float)
+        unsigned := orderType == typeof(ulong) || orderType == typeof(uint)
+        isFloat := orderType == typeof(double) || orderType == typeof(float)
 
         ltOpcode := ColumnarCodePlanContract.Clt()
         if unsigned {

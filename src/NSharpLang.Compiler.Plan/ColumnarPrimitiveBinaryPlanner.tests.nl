@@ -2815,15 +2815,43 @@ test "primitive binary planner owns bitwise and or xor over ONE enum and KEEPS t
         PrimitiveBinaryPairBindings(probe, typeof(int))
     )
 
-    // The ordering, arithmetic and shift families are UNCHANGED: only and/or/xor grew an enum arm.
+    // C# defines no E + E, so two enums never add.
     PrimitiveBinaryDeclines(
         "left + right",
         PrimitiveBinaryParameterBindings(probe)
     )
-    PrimitiveBinaryDeclines(
+
+    // Ordering over ONE enum compares the underlying values and answers bool.
+    lessPlan := PrimitiveBinaryPlan(
         "left < right",
         PrimitiveBinaryParameterBindings(probe)
     )
+    assert lessPlan.ResultType == typeof(bool)
+    assert PrimitiveBinaryExecuteParameters(
+        lessPlan,
+        typeof(bool),
+        probe,
+        probe,
+        ColumnarRangePlannerProbeEnum.One,
+        ColumnarRangePlannerProbeEnum.Four
+    ) == "True"
+
+    // E - E is the distance in the underlying type.
+    distancePlan := PrimitiveBinaryPlan(
+        "left - right",
+        PrimitiveBinaryParameterBindings(probe)
+    )
+    assert distancePlan.ResultType == typeof(int)
+    assert PrimitiveBinaryExecuteParameters(
+        distancePlan,
+        typeof(int),
+        probe,
+        probe,
+        ColumnarRangePlannerProbeEnum.One,
+        ColumnarRangePlannerProbeEnum.Four
+    ) == "-3"
+
+    // Shifts stay integral-only.
     PrimitiveBinaryDeclines(
         "left << right",
         PrimitiveBinaryPairBindings(probe, typeof(int))
