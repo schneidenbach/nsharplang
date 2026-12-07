@@ -774,12 +774,23 @@ class ColumnarRangeIndexPlanner {
 
         // The legacy target-driven opcode table. A non-identity ushort target shares conv.u2 with
         // char but the validation stack models conv.u2 as char, so that form stays legacy-owned.
+        // An unsigned operand is read as unsigned (`conv.r.un`, `conv.u8`), as in C#.
         if targetType == typeof(double) {
+            if operandType == typeof(uint) || operandType == typeof(ulong) {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+            }
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
         } else if targetType == typeof(float) {
+            if operandType == typeof(uint) || operandType == typeof(ulong) {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+            }
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
         } else if targetType == typeof(long) {
-            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
+            if operandType == typeof(uint) {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
+            } else {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
+            }
         } else if targetType == typeof(ulong) {
             // N# unchecked: int sign-extends, uint zero-extends — exactly the legacy selection.
             if operandType == typeof(uint) {

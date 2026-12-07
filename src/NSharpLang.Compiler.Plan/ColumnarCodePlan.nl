@@ -310,6 +310,11 @@ class ColumnarCodePlanContract {
     static func ConvU8(): short {
         return 110
     }
+    // conv.r.un reads an int32/int64 stack slot as UNSIGNED and produces an F value; a following
+    // conv.r4/conv.r8 narrows it to the declared float or double (C#'s uint/ulong-to-floating lowering).
+    static func ConvRUn(): short {
+        return 118
+    }
     // conv.u2 (0xD1) and conv.u1 (0xD2) are single-byte opcodes whose OpCode.Value stays positive.
     static func ConvU2(): short {
         return 209
@@ -551,7 +556,7 @@ class ColumnarCodePlanContract {
     }
 
     static func IsScalarNoOperandOpcode(opCodeValue: short): bool {
-        return opCodeValue == Ldnull() || opCodeValue == Dup() || opCodeValue == Add() || opCodeValue == Sub() || opCodeValue == Mul() || opCodeValue == Div() || opCodeValue == DivUn() || opCodeValue == Rem() || opCodeValue == RemUn() || opCodeValue == And() || opCodeValue == Or() || opCodeValue == Xor() || opCodeValue == Shl() || opCodeValue == Shr() || opCodeValue == ShrUn() || opCodeValue == AddOvf() || opCodeValue == AddOvfUn() || opCodeValue == MulOvf() || opCodeValue == MulOvfUn() || opCodeValue == SubOvf() || opCodeValue == SubOvfUn() || opCodeValue == Cgt() || opCodeValue == CgtUn() || opCodeValue == Clt() || opCodeValue == CltUn() || opCodeValue == Neg() || opCodeValue == Not() || opCodeValue == Ceq() || opCodeValue == LdindI1() || opCodeValue == LdindU1() || opCodeValue == LdindI2() || opCodeValue == LdindU2() || opCodeValue == LdindI4() || opCodeValue == LdindU4() || opCodeValue == LdindI8() || opCodeValue == LdindR4() || opCodeValue == LdindR8() || opCodeValue == LdindRef() || opCodeValue == ConvI8() || opCodeValue == ConvR4() || opCodeValue == ConvR8() || opCodeValue == ConvI1() || opCodeValue == ConvI2() || opCodeValue == ConvU4() || opCodeValue == ConvU8() || opCodeValue == ConvU2() || opCodeValue == ConvU1() || opCodeValue == StelemI1() || opCodeValue == StelemI2() || opCodeValue == StelemI4() || opCodeValue == StelemI8() || opCodeValue == StelemR4() || opCodeValue == StelemR8() || opCodeValue == StelemRef()
+        return opCodeValue == Ldnull() || opCodeValue == Dup() || opCodeValue == Add() || opCodeValue == Sub() || opCodeValue == Mul() || opCodeValue == Div() || opCodeValue == DivUn() || opCodeValue == Rem() || opCodeValue == RemUn() || opCodeValue == And() || opCodeValue == Or() || opCodeValue == Xor() || opCodeValue == Shl() || opCodeValue == Shr() || opCodeValue == ShrUn() || opCodeValue == AddOvf() || opCodeValue == AddOvfUn() || opCodeValue == MulOvf() || opCodeValue == MulOvfUn() || opCodeValue == SubOvf() || opCodeValue == SubOvfUn() || opCodeValue == Cgt() || opCodeValue == CgtUn() || opCodeValue == Clt() || opCodeValue == CltUn() || opCodeValue == Neg() || opCodeValue == Not() || opCodeValue == Ceq() || opCodeValue == LdindI1() || opCodeValue == LdindU1() || opCodeValue == LdindI2() || opCodeValue == LdindU2() || opCodeValue == LdindI4() || opCodeValue == LdindU4() || opCodeValue == LdindI8() || opCodeValue == LdindR4() || opCodeValue == LdindR8() || opCodeValue == LdindRef() || opCodeValue == ConvI8() || opCodeValue == ConvR4() || opCodeValue == ConvR8() || opCodeValue == ConvI1() || opCodeValue == ConvI2() || opCodeValue == ConvU4() || opCodeValue == ConvU8() || opCodeValue == ConvRUn() || opCodeValue == ConvU2() || opCodeValue == ConvU1() || opCodeValue == StelemI1() || opCodeValue == StelemI2() || opCodeValue == StelemI4() || opCodeValue == StelemI8() || opCodeValue == StelemR4() || opCodeValue == StelemR8() || opCodeValue == StelemRef()
     }
 
     static func IsLocalOpcode(opCodeValue: short): bool {

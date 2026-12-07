@@ -1674,16 +1674,15 @@ class ColumnarSourceDirectCallResolver {
         return false
     }
 
+    // AN ARGUMENT'S IMPLICIT NUMERIC CONVERSION, from the one table every owner reads
+    // (`ColumnarNumericFacts.IsImplicitNumericConversion`). One corner of that table is left to
+    // the emitter's own argument path: a widening into another 32-bit slot (`short`, `ushort`,
+    // `uint`), whose argument the plan would have to re-type without an instruction.
     static func IsImplicitNumericFlow(actualType: Type, expectedType: Type): bool {
-        if ColumnarNumericFacts.IsIntPromotable(actualType) {
-            return expectedType == typeof(int) || expectedType == typeof(long) || expectedType == typeof(float) || expectedType == typeof(double) || expectedType == typeof(decimal)
+        if !ColumnarNumericFacts.IsImplicitNumericConversion(actualType, expectedType) {
+            return false
         }
-
-        if actualType == typeof(long) {
-            return expectedType == typeof(float) || expectedType == typeof(double) || expectedType == typeof(decimal)
-        }
-
-        return actualType == typeof(float) && expectedType == typeof(double)
+        return expectedType != typeof(short) && expectedType != typeof(ushort) && expectedType != typeof(uint)
     }
 
     static func RuntimeAssignableFrom(expectedType: Type, actualType: Type): bool {
