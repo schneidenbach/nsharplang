@@ -37,5 +37,5 @@ class Plain {
 // A static member of this project that takes a record: a `with` written as its ARGUMENT is copied
 // against the parameter type read from this assembly's metadata.
 class Desk {
-    static func Keep(status: Status, note: string): Status => status
+    static func Keep(status: Status, _note: string): Status => status
 }

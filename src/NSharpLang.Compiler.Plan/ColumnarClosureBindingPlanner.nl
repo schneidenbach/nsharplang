@@ -138,9 +138,10 @@ class ColumnarClosureBindingPlanner {
     // member named `N`. Kind 36's first child is its type root, then its name/value pairs follow; the
     // capture walks skip that root and the odd member-name ordinals. A constructor invocation is its
     // own NewExpression node, whose arguments remain ordinary expressions and are still visited.
+    // A with expression has the same name positions, with a value receiver at child zero.
     static func IsInitializerMemberNameChild(nodes: ColumnarNodeTable, node: int, childOrdinal: int): bool {
         kind := nodes.Kind(node)
-        if kind == ColumnarExpressionNodeKind.ObjectInitializerExpression {
+        if kind == ColumnarExpressionNodeKind.ObjectInitializerExpression || kind == ColumnarExpressionNodeKind.WithExpression {
             return (childOrdinal % 2) == 1
         }
         // AN ANONYMOUS OBJECT HAS NO TYPE ROOT: its children are `[name0, value0, name1, value1, ...]`, so
@@ -365,7 +366,7 @@ class ColumnarClosureBindingPlanner {
 
     static func ContainsCaptureOpaqueKind(nodes: ColumnarNodeTable, node: int): bool {
         kind := nodes.Kind(node)
-        if kind == ColumnarExpressionNodeKind.MatchExpression || kind == ColumnarExpressionNodeKind.GuardedPattern || (kind >= ColumnarExpressionNodeKind.RelationalPattern && kind <= ColumnarExpressionNodeKind.UnionCasePattern && kind != ColumnarExpressionNodeKind.ObjectInitializerExpression) || kind == ColumnarExpressionNodeKind.WithExpression || kind == ColumnarExpressionNodeKind.TypeBindingPattern || (kind >= ColumnarExpressionNodeKind.ListPattern && kind <= ColumnarExpressionNodeKind.PropertyPattern) {
+        if kind == ColumnarExpressionNodeKind.MatchExpression || kind == ColumnarExpressionNodeKind.GuardedPattern || (kind >= ColumnarExpressionNodeKind.RelationalPattern && kind <= ColumnarExpressionNodeKind.UnionCasePattern && kind != ColumnarExpressionNodeKind.ObjectInitializerExpression) || kind == ColumnarExpressionNodeKind.TypeBindingPattern || (kind >= ColumnarExpressionNodeKind.ListPattern && kind <= ColumnarExpressionNodeKind.PropertyPattern) {
             return true
         }
         childOrdinal := 0

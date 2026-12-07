@@ -47,3 +47,18 @@ func ReadAfterMemberWrite(outcome: Outcome): string {
     outcome.Text = "written"
     return read()
 }
+
+record CapturedStatus {
+    Text: string
+}
+
+class StatusDesk {
+    static func Keep(status: CapturedStatus): CapturedStatus => status
+}
+
+func CopyCapturedRecord(): string {
+    status := new CapturedStatus { Text: "original" }
+    Text := "copy"
+    worker := Task.Run(() => StatusDesk.Keep(status with { Text: Text }))
+    return status.Text + "|" + worker.Result.Text
+}

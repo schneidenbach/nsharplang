@@ -6355,7 +6355,7 @@ cross-tier selection rows in `ColumnarRuntimeGenericMethodResolver.tests.nl`.
 
 ## The emitter emits the call the analyzer bound (issue #467, 2026-12-07)
 
-The analyzer resolves every member call's overload and records it as an `AnalyzerInvocationBinding`
+The analyzer records reflected overload selections as an `AnalyzerInvocationBinding`
 (`ReflectedMethod`, `IsExtension`, `ParameterIndexByArgument`) at the position of the call's `(`. The
 columnar emitter used to resolve the call a SECOND time from its own reflection plus whatever argument
 types `TryGetPreflightExpressionType` could answer. Where that second pass ran out (an inline lambda
@@ -6363,31 +6363,25 @@ whose body preflight could not type, a params tail, an argument shape it did not
 declined as `emit.call.static-member-unmodeled` / `emit.call.instance-member-unmodeled`, and whether it
 did depended on the surrounding context rather than on the call.
 
-`ColumnarAnalyzerBoundCallFacts` (Compiler.Plan) reads the binding back: `CallOpenParenOffset` finds the
-`(` by walking back from the first argument (or forward to the closing `)` of an empty list), and
-`TryGetBoundReflectedMethod` returns the method when the name agrees and the arguments are positional
+`ColumnarAnalyzerBoundCallFacts` (Compiler.Plan) reads the binding at the opening parenthesis recorded
+by the columnar parser. `TryGetBoundReflectedMethod` returns the method when the name agrees and the arguments are positional
 (a params tail is allowed; for an extension the receiver may fill parameter 0). The two sides do not
 share type objects (`MetadataLoadContext` vs runtime types), so the method is matched by
 `DeclarationKey`: the declaring definition's full name, `::Name`, the generic arity and the open
 parameter list, with generic parameters written as `!n` / `!!n`.
 
-`ColumnarIlEmitter.TryEmitAnalyzerBoundCall` runs in `TryEmitStaticCall` and `TryEmitInstanceCall` AFTER
-every existing tier, immediately before the unmodeled declines, so a call that already emitted is
-untouched. It picks the unique runtime candidate with the same key and emits it in normal, expanded or
-optional-fill form (`EmitOrdinaryRuntimeCallArguments`), closes a generic definition through the
-existing contextual inference (`TryEmitAnalyzerBoundGenericCall`), or emits a reduced extension through
-the scope's extension candidates (`TryEmitAnalyzerBoundExtensionCall`). A value receiver is spilled and
-addressed: its own methods get `call`, and inherited ones get `constrained. T callvirt`. Once a method is
-bound, an argument that cannot be emitted declines at `emit.call.argument` with the argument index and
-parameter type, never as "unmodeled". The tier is skipped while an interpolation hole has swapped
-`_source` (`_bodySource` guard), since node offsets would not be positions in the analyzed file.
+`ColumnarIlEmitter.TrySelectAnalyzerBoundCall` resolves the method for both preflight and emission.
+The emitter consults that selection when existing call resolution yields. Argument emission uses the
+selected signature, including normal, expanded, optional-fill, and reduced-extension calls.
+For runtime generic calls the emitter can infer arguments against its own types or map the analyzer's
+closed framework types. Value receivers with writable storage pass the address of that storage.
+Temporary values and read-only fields use a copy. The analyzer-bound dispatch uses `call` for a value
+type's own methods and `constrained. T callvirt` for inherited members.
 
-Not covered by it:
-- Iterator (`func*`) bodies plan calls through `ColumnarDirectCallPlanner`, where a lambda argument to
-  any external call declines at `emit.iterator.unsupported-shape`.
-- Per-API hand arms that own a call and refuse it return without falling through.
-- Construction (`new T(lambda)`).
-- `Expression<...>` targets.
+Async and iterator bodies use `ColumnarDirectCallPlanner`. It can infer a generic method from the
+output of a parameterless expression lambda. The shared analyzer-bound emitter selection does not
+yet cover the state-machine planner. Expression-tree arguments, constructor argument lambdas and
+some member calls in state-machine bodies still decline.
 
 CAPTURE. `ColumnarClosureBindingPlanner.IsAnyNameWritten(..., memberWritesAreWrites)` decides whether a
 captured name is written. A write THROUGH a member or index (`job.Output = v`) writes the variable only

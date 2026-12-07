@@ -1314,10 +1314,8 @@ convert := items.Select((string s) => int.Parse(s))
 
 ### Passing a lambda to a framework method
 
-A lambda written directly at a .NET method's argument calls the overload the compiler chose when it
-checked the call, the same one `nlc check` and your editor report, wherever the call is written: in a
-top-level function, a static or instance method, a constructor, a property getter, another lambda or
-an `async` function.
+You can pass a lambda directly to a .NET method that accepts a delegate. The method's signature
+provides the parameter and return types for the lambda.
 
 ```n#
 import System.Collections.Concurrent
@@ -1347,10 +1345,9 @@ func Run(job: Job) {
 }
 ```
 
-Two shapes are not lowered yet and report [`NL103`](./errors/NL103.md). The first is a lambda passed
-to a .NET method from inside a generator (`func*`): bind it to a delegate local outside the call's
-argument list first. The second is a lambda that a method takes as an expression tree
-(`Expression<Func<...>>`, such as Entity Framework's `HasKey(p => p.Id)`).
+If an inline lambda in a generator or async body reports [`NL103`](./errors/NL103.md), try assigning
+it to a local with an explicit delegate type before passing it. Methods that take expression trees,
+such as Entity Framework's `HasKey(p => p.Id)`, require expression-tree lowering.
 
 ### Lambda Without Parentheses (Single Parameter)
 
