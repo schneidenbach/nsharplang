@@ -62,7 +62,7 @@ class CliIlBackend {
 
             compileSw.Start()
             perfFacts: BuildPerfReportFacts = BuildPerfReportFacts.Empty
-            outputPath := CompileProjectReportingPerfFacts(projectRoot, config, resolvedOutputDir, references, out perfFacts, false, aot, incrementalBuild, emitReferenceAssembly)
+            outputPath := CompileProjectReportingPerfFacts(projectRoot, config, resolvedOutputDir, references, out perfFacts, false, aot, incrementalBuild, emitReferenceAssembly, null)
             compileSw.Stop()
             if outputPath == null {
                 Console.WriteLine(BuildCommandKernels.GetFailedElapsedMessage(ProgramCommandKernels.FormatElapsedMilliseconds(totalSw.ElapsedMilliseconds)))
@@ -207,7 +207,9 @@ class CliIlBackend {
     }
 
     // The shape `publish`, `test` and `pack` share: they already hold a parsed config and a chosen
-    // configuration, and they want the output assembly path or null.
+    // configuration, and they want the output assembly path or null. A caller that reports the build's
+    // diagnostics itself as well (`nlc test --json`) passes `collectedErrors` to receive them; they are
+    // printed to stderr either way.
     static func BuildProjectWithIlBackendForCommand(
         projectRoot: string,
         config: ProjectConfig,
@@ -215,7 +217,8 @@ class CliIlBackend {
         outputDir: string? = null,
         includeTests: bool = false,
         verbose: bool = false,
-        aotMode: bool = false
+        aotMode: bool = false,
+        collectedErrors: List<CompilerError>? = null
     ): string? {
         normalizedRoot := BuildCommandKernels.NormalizeProjectRoot(projectRoot)
         BuildCommandKernels.ApplyEffectiveDefines(config, debug: BuildCommandKernels.ShouldApplyDebugDefine(configuration), cliDefines: null)
@@ -229,7 +232,8 @@ class CliIlBackend {
         }
         references := CompilationReferenceResolver.AddResolvedDllReferences(normalizedRoot, config, referenceOptions)
 
-        return CompileProject(normalizedRoot, config, resolvedOutputDir, references, includeTests, aotMode)
+        discardedPerfFacts: BuildPerfReportFacts = BuildPerfReportFacts.Empty
+        return CompileProjectReportingPerfFacts(normalizedRoot, config, resolvedOutputDir, references, out discardedPerfFacts, includeTests, aotMode, true, false, collectedErrors)
     }
 
     static func CreateTempBuildDirectory(): string {
@@ -260,7 +264,7 @@ class CliIlBackend {
         aotMode: bool
     ): string? {
         discardedPerfFacts: BuildPerfReportFacts = BuildPerfReportFacts.Empty
-        return CompileProjectReportingPerfFacts(projectRoot, config, outputDir, references, out discardedPerfFacts, includeTests, aotMode, true, false)
+        return CompileProjectReportingPerfFacts(projectRoot, config, outputDir, references, out discardedPerfFacts, includeTests, aotMode, true, false, null)
     }
 
     static func CompileProjectReportingPerfFacts(
@@ -272,7 +276,8 @@ class CliIlBackend {
         includeTests: bool,
         aotMode: bool,
         incrementalBuild: bool,
-        emitReferenceAssembly: bool = false
+        emitReferenceAssembly: bool = false,
+        collectedErrors: List<CompilerError>? = null
     ): string? {
         perfFacts = BuildPerfReportFacts.Empty
         sourceFiles := config.GetSourceFiles(projectRoot, includeTests).ToArray()
@@ -296,7 +301,8 @@ class CliIlBackend {
                 references,
                 out perfFacts,
                 aotMode,
-                emitReferenceAssembly
+                emitReferenceAssembly,
+                collectedErrors
             )
             if outputPath == null {
                 compiler.ReleaseReferenceMetadata()
@@ -347,7 +353,8 @@ class CliIlBackend {
             references,
             out perfFacts,
             aotMode,
-            emitReferenceAssembly
+            emitReferenceAssembly,
+            null
         )
     }
 
@@ -359,7 +366,8 @@ class CliIlBackend {
         references: ReferenceResolutionResult?,
         out perfFacts: BuildPerfReportFacts,
         aotMode: bool,
-        emitReferenceAssembly: bool = false
+        emitReferenceAssembly: bool = false,
+        collectedErrors: List<CompilerError>? = null
     ): string? {
         perfFacts = BuildPerfReportFacts.Empty
         Directory.CreateDirectory(outputDir)
@@ -370,6 +378,11 @@ class CliIlBackend {
         result := compiler.CompileToIlAssembly(assemblyName, outputPath, true)
         perfFacts = BuildCommandKernels.ToPerfReportFacts(compiler.SystemsReport)
         EmitCompilationDiagnostics(result)
+        if collectedErrors != null {
+            for error in result.Errors {
+                collectedErrors.Add(error)
+            }
+        }
 
         outputAssemblyPath := result.OutputAssemblyPath
         if outputAssemblyPath == null || CompilationReferenceResolverKernels.ShouldTreatProjectReferenceBuildAsFailed(result.Success, outputAssemblyPath) {

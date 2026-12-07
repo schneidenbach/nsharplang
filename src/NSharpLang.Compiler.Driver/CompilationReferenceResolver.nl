@@ -6,11 +6,31 @@ import System.IO
 import System.IO.Compression
 import System.Net.Http
 import System.Reflection
+import System.Runtime.ExceptionServices
 import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 import System.Xml.Linq
 import NSharpLang.Compiler
+import NSharpLang.Compiler.CodeIntelligence
+
+// A failed reference build can carry compiler faults that the enclosing command must serialize.
+// The message remains the reference failure text used by existing text callers.
+sealed class ProjectReferenceCompilerFault: InvalidOperationException {
+    Errors: List<CompilerError>
+
+    constructor(message: string, errors: List<CompilerError>): base(message) {
+        Errors = errors
+    }
+
+    func Diagnostics(projectRoot: string): List<DiagnosticResult> {
+        results := new List<DiagnosticResult>()
+        for error in Errors {
+            results.Add(CodeIntelligenceDiagnostics.FromCompilerError(error, projectRoot, null))
+        }
+        return results
+    }
+}
 
 sealed class CompilationReferenceResolver {
     private static readonly HttpClient: HttpClient = CreateHttpClient()
@@ -225,9 +245,9 @@ sealed class CompilationReferenceResolver {
         }
 
         if context.CacheProjectFailures {
-            let cachedFailure: string? = null
+            let cachedFailure: ExceptionDispatchInfo? = null
             if context.ProjectFailures.TryGetValue(projectRoot, out cachedFailure) && cachedFailure != null {
-                throw new InvalidOperationException(cachedFailure)
+                cachedFailure.Throw()
             }
         }
 
@@ -287,15 +307,18 @@ sealed class CompilationReferenceResolver {
                 builtAssemblyPath
             ) {
                 failedProjectYml := CompilationReferenceResolverKernels.GetProjectYmlPath(projectRoot)
-                formattedDiagnostics := FormatCompilerDiagnostics(compilationResult.Errors)
-                throw new InvalidOperationException(
-                    CompilationReferenceResolverKernels.GetProjectReferenceBuildFailedMessage(
-                        failedProjectYml,
-                        CompilationReferenceResolverKernels.GetCompilerDiagnosticsText(
-                            formattedDiagnostics
-                        )
-                    )
+                errors := new List<CompilerError>(compilationResult.Errors)
+                formattedDiagnostics := FormatCompilerDiagnostics(errors)
+                message := CompilationReferenceResolverKernels.GetProjectReferenceBuildFailedMessage(
+                    failedProjectYml,
+                    CompilationReferenceResolverKernels.GetCompilerDiagnosticsText(formattedDiagnostics)
                 )
+                for error in errors {
+                    if error.InternalFault != null {
+                        throw new ProjectReferenceCompilerFault(message, errors)
+                    }
+                }
+                throw new InvalidOperationException(message)
             }
 
             if CompilationReferenceResolverKernels.IsExecutableOutputType(config.OutputType) {
@@ -313,8 +336,8 @@ sealed class CompilationReferenceResolver {
             // Workspace members can share a failing transitive project reference. Remember the
             // failure for this resolution context so every dependent receives the same result
             // without rebuilding the same project graph (and producing the same diagnostics) again.
-            if context.CacheProjectFailures {
-                context.ProjectFailures[projectRoot] = ex.Message
+            if context.CacheProjectFailures && !CompilerFault.IsNotConverted(ex) {
+                context.ProjectFailures[projectRoot] = ExceptionDispatchInfo.Capture(ex)
             }
             throw
         } finally {

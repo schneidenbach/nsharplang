@@ -8,6 +8,7 @@ import System.Reflection
 import System.Text
 import System.Text.Json
 import NSharpLang.Compiler
+import NSharpLang.Compiler.CodeIntelligence
 
 class NativeTestCase {
     DisplayName: string
@@ -405,10 +406,28 @@ class TestCommandKernels {
         return NativeTestJson(projectRoot, ok, testResults, errorMessage, summary, null)
     }
 
+    static func TestFailureJson(projectRoot: string, error: Exception): string {
+        referenceFault := error as ProjectReferenceCompilerFault
+        message := CompilerFault.CommandFailureText(error)
+        if referenceFault != null {
+            buildErrors := referenceFault.Errors
+            return NativeTestJson(projectRoot, false, new NativeTestResult[](0), message, NativeTestSummary.EmptyFailure, null, buildErrors)
+        }
+        return NativeTestJson(projectRoot, false, new NativeTestResult[](0), message, NativeTestSummary.EmptyFailure)
+    }
+
     // `timings` is present only when `--timings` asked for it, so the envelope a caller already
     // reads is byte-for-byte what it was: the field is additive and opt-in, and schemaVersion 1
     // still describes every document without it.
     static func NativeTestJson(projectRoot: string, ok: bool, testResults: IReadOnlyList<NativeTestResult>, errorMessage: string?, summary: NativeTestSummary, timings: NativeTestTimings?): string {
+        return NativeTestJson(projectRoot, ok, testResults, errorMessage, summary, timings, null)
+    }
+
+    // `diagnostics` is present only when the test build failed with diagnostics: each one in the shape
+    // `nlc check --json` gives it, so an NL924 internal compiler error carries its `internalError`
+    // (stage, member, exception and stack trace) here too. Like `timings` it is additive: a document
+    // without it is exactly what schemaVersion 1 always described.
+    static func NativeTestJson(projectRoot: string, ok: bool, testResults: IReadOnlyList<NativeTestResult>, errorMessage: string?, summary: NativeTestSummary, timings: NativeTestTimings?, buildErrors: IReadOnlyList<CompilerError>?): string {
         envelope := new Dictionary<string, object>()
         envelope["schemaVersion"] = 1
         envelope["command"] = "test"
@@ -417,6 +436,14 @@ class TestCommandKernels {
 
         if errorMessage != null {
             envelope["error"] = errorMessage ?? ""
+        }
+
+        if buildErrors != null && buildErrors.Count > 0 {
+            diagnostics := new List<DiagnosticResult>()
+            for buildError in buildErrors {
+                diagnostics.Add(CodeIntelligenceDiagnostics.FromCompilerError(buildError, projectRoot, null))
+            }
+            envelope["diagnostics"] = OutputFormatterJsonKernels.BuildDiagnosticResults(diagnostics)
         }
 
         envelope["summary"] = BuildNativeTestSummary(summary)

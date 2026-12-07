@@ -38,6 +38,49 @@ func FaultBoundaryCompile(root: string, validateWithLegacyAnalysis: bool): Multi
     return compiler.CompileToIlAssembly("FaultProbe", Path.Combine(root, "out", "FaultProbe.dll"), validateWithLegacyAnalysis, validateWithLegacyAnalysis)
 }
 
+test "a cached project reference failure keeps the referenced diagnostic and its stack" {
+    member := "FaultDependency" + Guid.NewGuid().ToString("N")
+    root := FaultBoundaryProject("reference", "func Answer(): int => 42\n")
+    dependency := Path.Combine(root, "dependency")
+    Directory.CreateDirectory(dependency)
+    File.WriteAllText(Path.Combine(dependency, "Probe.nl"), FaultBoundarySource(member))
+    File.WriteAllText(Path.Combine(dependency, "project.yml"), "name: Dependency\nversion: 1.0.0\nbackend: il\noutputType: library\ntargetFramework: net10.0\n")
+    projectPath := Path.Combine(root, "project.yml")
+    File.AppendAllText(projectPath, "dependencies:\n  - project: dependency/project.yml\n")
+    context := new NSharpLang.Cli.ResolutionContext(null) { CacheProjectFailures: true }
+    options := new NSharpLang.Cli.ReferenceResolutionOptions() { WorkspaceContext: context }
+    config := ProjectFileParser.Parse(projectPath)
+    CompilerFaultInjection.Arm(CompilerFault.EmitStage, member, false)
+    try {
+        VerifyReferenceCompilerFault(root, config, options, member)
+        CompilerFaultInjection.Disarm(member)
+        VerifyReferenceCompilerFault(root, config, options, member)
+    } finally {
+        CompilerFaultInjection.Disarm(member)
+        Directory.Delete(root, true)
+    }
+}
+
+func VerifyReferenceCompilerFault(root: string, config: ProjectConfig, options: NSharpLang.Cli.ReferenceResolutionOptions, member: string): void {
+    try {
+        NSharpLang.Cli.CompilationReferenceResolver.AddResolvedDllReferences(root, config, options)
+    } catch failure: InvalidOperationException {
+        referenceFault := failure as NSharpLang.Cli.ProjectReferenceCompilerFault
+        assert referenceFault != null, failure.Message
+        diagnostics := (must referenceFault).Diagnostics(root)
+        assert diagnostics.Count == 1
+        assert diagnostics[0].Code == "NL924"
+        fault := diagnostics[0].InternalError
+        assert fault != null
+        if fault != null {
+            assert fault.MemberName == member
+            assert fault.Trace.Contains("ColumnarIlEmitter.EmitBody", StringComparison.Ordinal), fault.Trace
+        }
+        return
+    }
+    throw new InvalidOperationException("Expected the project reference to report a compiler fault.")
+}
+
 func FaultBoundaryOnlyError(result: MultiFileCompilationResult): CompilerError {
     errors := CompilerErrorSeverityFilter.Filter(result.Errors, ErrorSeverity.Error)
     text := ""
@@ -551,4 +594,33 @@ test "a local function is named <enclosing>.<local> in the parse and emit stages
     outer := "FaultOuter" + Guid.NewGuid().ToString("N")
     source := FaultBoundaryNamingPreamble() + "func " + outer + "(seed: int): int {\n    func step(x: int): int {\n        return x + 1\n    }\n    return step(seed) * 2\n}\n"
     AssertStagesNameMember("local-name", source, outer + ".step", [CompilerFault.ParseStage, CompilerFault.EmitStage])
+}
+
+// `nlc test --json`: a test build that fails carries its diagnostics in the envelope, each in the
+// `check --json` shape, so an NL924 there has its `internalError` and stack too.
+test "a failed test build's JSON carries its diagnostics, with an internal compiler error's fault" {
+    member := "FaultTestJsonTarget" + Guid.NewGuid().ToString("N")
+    error := FaultBoundaryRun(CompilerFault.EmitStage, member, false)
+    plain := new CompilerError(ErrorCode.TypeMismatch, "mismatch", 1, 1, ErrorSeverity.Error)
+    buildErrors := new List<CompilerError>()
+    buildErrors.Add(error)
+    buildErrors.Add(plain)
+    json := NSharpLang.Cli.TestCommandKernels.NativeTestJson(Path.GetTempPath(), false, new NSharpLang.Cli.NativeTestResult[](0), "Test build failed.", NSharpLang.Cli.NativeTestSummary.EmptyFailure, null, buildErrors)
+    document := System.Text.Json.JsonDocument.Parse(json)
+    root := document.RootElement
+    assert root.GetProperty("error").GetString() == "Test build failed.", json
+    diagnostics := root.GetProperty("diagnostics")
+    assert diagnostics.GetArrayLength() == 2, json
+    first := diagnostics[0]
+    assert first.GetProperty("code").GetString() == "NL924", json
+    internalError := first.GetProperty("internalError")
+    assert internalError.GetProperty("member").GetString() == member, json
+    assert (internalError.GetProperty("stackTrace").GetString() ?? "").Contains("ColumnarIlEmitter.EmitBody", StringComparison.Ordinal), json
+    internalErrorOfPlain := first
+    assert !diagnostics[1].TryGetProperty("internalError", out internalErrorOfPlain), json
+
+    // A build with no diagnostics, and every other failure, keeps the envelope it always had.
+    unchanged := NSharpLang.Cli.TestCommandKernels.NativeTestJson(Path.GetTempPath(), false, new NSharpLang.Cli.NativeTestResult[](0), "Test build failed.", NSharpLang.Cli.NativeTestSummary.EmptyFailure, null, new List<CompilerError>())
+    assert !unchanged.Contains("\"diagnostics\"", StringComparison.Ordinal), unchanged
+    document.Dispose()
 }

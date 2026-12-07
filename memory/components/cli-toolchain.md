@@ -23,16 +23,25 @@ A command normally exits `0` on success or `1` for a diagnostic, invalid request
 An unexpected exception escaping command dispatch exits **`2`** and prints **NL924** to stderr.
 The N# `InternalErrorBoundary` preserves the exception's invariant sentence and concrete type, explains
 that the failure is a bug in N#, and links to the reporting instructions. It prints the exception's
-full text (stack included) only when `NSHARP_STACK_TRACE=1`, and never invents a source span.
+full report (`CompilerFault.ExceptionReport`, stack included) only when `NSHARP_STACK_TRACE=1`, and
+never invents a source span. `InternalErrorBoundary.Execute(action, writer, includeStackTrace)` takes
+the report writer and the switch as inputs (the one-argument form reads `Console.Error` and the
+environment), so estate rows never rewrite process-global state; the switch's end-to-end behaviour is
+driven in child processes by `tests/native/cli-command-contracts/InternalErrorBoundary.tests.nl`.
 
 **Stage fault boundaries (#464).** An exception inside a compilation stage does not reach the process
 boundary: the columnar parse (`ColumnarProgramInputBuilder.TryBuildFile`, with a per-declaration scope
-so the fault names the declaration: a function by its name, a constructor by its type, a test block as
-`test <description>`, matching the emitter's member scope), the body front door
+so the fault names the declaration the way the emitter's member scope does: a function by its name, a
+generator by the name after `func*`, a local function as `<enclosing>.<local>`, a constructor by the
+type's source name (`ColumnarStructDef.DiagnosticName()`, never the metadata name `App.Pair`2`), a
+property accessor by its property (`ColumnarFunctionInput.DiagnosticName()`, never `get_Level`), a test
+block as `test <description>`), the body front door
 (`ColumnarIlEmitter.EmitBody`), the bodies that bypass it (the `TryEmit*StateMachine` /
 `TryEmitMemberIterator` wrappers around `ColumnarIteratorRealization` for generators and async
 functions, methods and local functions, and the inlined instance initializers; `RecordMemberFault`,
-recorded while the caller's member scope is still open) and the emission thread
+called from a `catch` at the emission driver's call site, beside the `finally` that closes the member
+scope, so the scope is still open — the `TryEmit*` entries themselves keep their host contract and let
+an exception propagate at its original phase, which `IteratorOverrideOrdering.tests.nl` pins) and the emission thread
 (`MultiFileCompiler.RunColumnarEmissionOnCurrentThread`) record it as a `CompilerFault`
 (`ColumnarDeclineTrace.RecordFault`), and the driver reports it as an NL924 diagnostic
 (`ColumnarEmissionDiagnostics.InternalCompilerError`) ahead of every ordinary decline — never as an
@@ -47,9 +56,11 @@ abort/interrupt, access violation) is never converted at a stage boundary: the b
 bare `throw`, and the emission thread carries such an exception to the calling thread with
 `ExceptionDispatchInfo`. The per-command catch-alls (`build`, `run`, `publish`, `new`, `pack`,
 `check`, `lint`, `fix`, `doc`, `format`, `query`, `init`, `clean`, `audit`, `restore`, `update`,
-`tree`, the daemon request handlers) keep their documented `... failed: <message>` line and exit `1`
+`tree`, `test`, the daemon request handlers) keep their documented `... failed: <message>` line and exit `1`
 (a malformed `project.yml` is an exception too), rethrow only `IsFatal` exceptions, and append the
-full exception text under `NSHARP_STACK_TRACE=1` (`CompilerFault.CommandFailureText`). A
+full exception report under `NSHARP_STACK_TRACE=1` (`CompilerFault.CommandFailureText`). A failed
+`nlc test` build adds a `diagnostics` array (the `check --json` shape, `internalError` included) to the
+`--json` envelope (`TestCommandKernels.NativeTestJson`, fed by `CliIlBackend`'s `collectedErrors`). A
 cancellation is therefore the command's ordinary failure (`Build failed: The operation was
 canceled.`, exit 1); one that does reach `InternalErrorBoundary` prints `error: The operation was
 canceled: <message>` and exits 1, never NL924. NL924 diagnostics form their own `check` cluster
