@@ -28166,10 +28166,6 @@ sealed class ColumnarIlEmitter {
             return true
         }
 
-        if (TryEmitAspNetMapEndpointCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
-            return true
-        }
-
         // An INSTANCE member of the receiver's own type wins against an extension of the same name,
         // so the contextual instance walk runs first — exactly the precedence ordinary resolution
         // already keeps one tier above. A TYPE PARAMETER's instance members are the ones its
@@ -28223,6 +28219,12 @@ sealed class ColumnarIlEmitter {
         }
 
         if (TryEmitContextualExtensionCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
+            return true
+        }
+
+        // The residual supplies a natural delegate for handlers that need the broad Delegate
+        // overload. The contextual tier above can emit a concrete target selected by analysis.
+        if (TryEmitAspNetMapEndpointCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
             return true
         }
 
