@@ -173,6 +173,16 @@ test "the JSON diagnostic of an internal compiler error carries its fault and wh
     assert (string)internalError["exceptionMessage"] == "injected fault at the emit fault boundary"
     stackTrace := (string)internalError["stackTrace"]
     assert stackTrace.Contains("ColumnarIlEmitter.EmitBody", StringComparison.Ordinal), stackTrace
+
+    // Workspace checks use the project conversion, and diagnostic transforms can copy the result.
+    sourceTexts := new Dictionary<string, string>()
+    fileName := error.FileName ?? "Probe.nl"
+    sourceTexts[Path.GetFullPath(fileName)] = FaultBoundarySource(member)
+    projectDiagnostic := CodeIntelligenceDiagnostics.FromProjectError(error, Path.GetTempPath(), fileName, sourceTexts)
+    projectDiagnostic = DiagnosticResultKernels.WithColumn(projectDiagnostic, projectDiagnostic.Column)
+    projectPayload := OutputFormatterJsonKernels.BuildDiagnosticResult(projectDiagnostic)
+    projectFault := (Dictionary<string, object>)projectPayload["internalError"]
+    assert (string)projectFault["stackTrace"] == stackTrace
 }
 
 test "an ordinary diagnostic's JSON has no internalError member" {
@@ -440,4 +450,105 @@ test "a test block's parse fault names its description" {
     error := FaultBoundaryParseRun("test-parse", "Probe.tests.nl", source, description, true)
     assert error.DiagnosticId == "NL924", error.DiagnosticId + " " + error.Message
     assert error.Message == "Internal compiler error in the parse stage while compiling 'test " + description + "' (Probe.tests.nl:3:1): System.InvalidOperationException: injected fault at the parse fault boundary", error.Message
+}
+
+test "a test block's parse fault uses the decoded description" {
+    key := "FaultQuoted" + Guid.NewGuid().ToString("N")
+    source := "namespace FaultProbe\n\ntest \"" + key + " \\\"quoted\\\"\" {\n    assert true\n}\n"
+    error := FaultBoundaryParseRun("quoted-test", "Probe.tests.nl", source, key + " \"quoted\"", true)
+    assert error.DiagnosticId == "NL924", error.Message
+    assert error.Message.Contains("'test " + key + " \"quoted\"' (Probe.tests.nl:3:1)", StringComparison.Ordinal), error.Message
+}
+
+// ── One member, one name, in every stage ───────────────────────────────────────────────────────
+//
+// A fault names the member the way the source does, whichever stage threw: a generator by the name
+// after `func*`, a constructor by its type's source name (never the metadata name `App.Pair`2`), a
+// property accessor by its property (never `get_Level`). Each shape is faulted at the parse seam and
+// at the emit (and, where the body is planned, the plan) seam, keyed by that one name; a seam keyed
+// by any other spelling would never fire and the compile would succeed.
+func FaultBoundaryStageError(stage: string, tag: string, source: string, key: string): CompilerError {
+    root := FaultBoundaryProject(tag, source)
+    CompilerFaultInjection.Arm(stage, key, false)
+    try {
+        result := FaultBoundaryCompile(root, false)
+        // A compile that succeeded means the seam keyed by this name never fired in this stage.
+        assert !result.Success, "the " + stage + " seam keyed '" + key + "' never fired"
+        return FaultBoundaryOnlyError(result)
+    } finally {
+        CompilerFaultInjection.Disarm(key)
+        Directory.Delete(root, true)
+    }
+}
+
+func AssertStagesNameMember(tag: string, source: string, member: string, stages: string[]) {
+    for stage in stages {
+        error := FaultBoundaryStageError(stage, tag + "-" + stage, source, member)
+        assert error.DiagnosticId == "NL924", stage + ": " + error.DiagnosticId + " " + error.Message
+        assert error.Message.StartsWith("Internal compiler error in the " + stage + " stage while compiling '" + member + "' (Probe.nl:", StringComparison.Ordinal), stage + ": " + error.Message
+        fault := error.InternalFault
+        assert fault != null
+        if fault != null {
+            assert fault.MemberName == member, stage + ": " + fault.MemberName
+        }
+    }
+}
+
+func FaultBoundaryNamingPreamble(): string {
+    return "namespace FaultProbe\n\nimport System\nimport System.Collections.Generic\nimport System.Threading.Tasks\n\nenum Tint {\n    Red,\n    Blue\n}\n\nfunc Unrelated(): int => 7\n\n"
+}
+
+test "a generator is named by the name after func* in the parse and emit stages" {
+    member := "FaultEach" + Guid.NewGuid().ToString("N")
+    source := FaultBoundaryNamingPreamble() + "class FaultRing {\n    items: List<int> = new List<int>()\n\n    func* " + member + "(): IEnumerable<int> {\n        for item in items {\n            yield item\n        }\n    }\n}\n"
+    AssertStagesNameMember("generator-name", source, member, [CompilerFault.ParseStage, CompilerFault.EmitStage])
+    // The parse fault points at the declaration's `func` keyword.
+    error := FaultBoundaryStageError(CompilerFault.ParseStage, "generator-position", source, member)
+    declaration := source.IndexOf("func* " + member, StringComparison.Ordinal)
+    line := source.Substring(0, declaration).Split('\n').Length
+    column := declaration - source.LastIndexOf('\n', declaration)
+    assert error.Line == line && error.Column == column, error.Line.ToString() + ":" + error.Column.ToString()
+}
+
+test "a top-level async generator is named by the name after func* in the parse and emit stages" {
+    member := "FaultStream" + Guid.NewGuid().ToString("N")
+    source := FaultBoundaryNamingPreamble() + "async func* " + member + "(): IAsyncEnumerable<int> {\n    await Task.Delay(1)\n    yield 1\n}\n"
+    AssertStagesNameMember("async-generator-name", source, member, [CompilerFault.ParseStage, CompilerFault.EmitStage])
+}
+
+test "a generic type's constructor is named by the type's source name in every stage" {
+    owner := "FaultPair" + Guid.NewGuid().ToString("N")
+    source := FaultBoundaryNamingPreamble() + "class " + owner + "<A, B> {\n    left: A\n    right: B\n\n    constructor(l: A, r: B) {\n        left = l\n        right = r\n    }\n}\n"
+    AssertStagesNameMember("generic-ctor-name", source, owner, [CompilerFault.ParseStage, CompilerFault.PlanStage, CompilerFault.EmitStage])
+}
+
+test "a constructor that runs field initializers is named by its type in every stage" {
+    owner := "FaultInitBox" + Guid.NewGuid().ToString("N")
+    source := FaultBoundaryNamingPreamble() + "class " + owner + " {\n    items: List<int> = new List<int>()\n    Count: int\n\n    constructor(count: int) {\n        Count = count\n    }\n}\n"
+    AssertStagesNameMember("init-ctor-name", source, owner, [CompilerFault.ParseStage, CompilerFault.PlanStage, CompilerFault.EmitStage])
+}
+
+test "a property accessor is named by its property in every stage" {
+    member := "FaultLevel" + Guid.NewGuid().ToString("N")
+    source := FaultBoundaryNamingPreamble() + "class FaultGauge {\n    level: int\n\n    " + member + ": int {\n        get {\n            return level\n        }\n        set {\n            level = value\n        }\n    }\n}\n"
+    AssertStagesNameMember("property-name", source, member, [CompilerFault.ParseStage, CompilerFault.PlanStage, CompilerFault.EmitStage])
+}
+
+test "a qualified method declaration fault names its source member and position" {
+    typeName := "FaultContract" + Guid.NewGuid().ToString("N")
+    member := typeName + ".Read"
+    source := FaultBoundaryNamingPreamble() + "interface " + typeName + " {\n    func Read(): int\n}\n\nclass FaultOwner: " + typeName + " {\n    func " + member + "(): int => 5\n}\n"
+    AssertStagesNameMember("explicit-name", source, member, [CompilerFault.ParseStage])
+    error := FaultBoundaryStageError("declaration", "method-declaration", source, member)
+    declaration := source.IndexOf("func " + member, StringComparison.Ordinal)
+    line := source.Substring(0, declaration).Split('\n').Length
+    assert error.DiagnosticId == "NL924", error.Message
+    assert error.Line == line && error.Column == 5, error.Message
+    assert error.Message.Contains("in the emit stage while compiling '" + member + "'", StringComparison.Ordinal), error.Message
+}
+
+test "a local function is named <enclosing>.<local> in the parse and emit stages" {
+    outer := "FaultOuter" + Guid.NewGuid().ToString("N")
+    source := FaultBoundaryNamingPreamble() + "func " + outer + "(seed: int): int {\n    func step(x: int): int {\n        return x + 1\n    }\n    return step(seed) * 2\n}\n"
+    AssertStagesNameMember("local-name", source, outer + ".step", [CompilerFault.ParseStage, CompilerFault.EmitStage])
 }

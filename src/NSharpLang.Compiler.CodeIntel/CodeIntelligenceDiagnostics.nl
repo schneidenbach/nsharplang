@@ -83,7 +83,9 @@ class CodeIntelligenceDiagnostics {
             snippet = CodeIntelligenceSourceDoor.SourceLine(CodeIntelligenceSourceDoor.SourceText(sourceTexts, errorFile), error.Line)
         }
 
-        return new DiagnosticResult(error.DiagnosticId, SeverityText(error.Severity), error.Message, CodeIntelligenceSourceDoor.RelativePath(projectRoot, errorFile), error.Line, error.Column, error.Length, snippet, error.HumanExplanation, error.Suggestion ?? CodeIntelligenceDisplayText.FormatSuggestions(error.Suggestions), error.ContextualHint, error.ExpectedType, error.ActualType, error.DocsUrl)
+        result := new DiagnosticResult(error.DiagnosticId, SeverityText(error.Severity), error.Message, CodeIntelligenceSourceDoor.RelativePath(projectRoot, errorFile), error.Line, error.Column, error.Length, snippet, error.HumanExplanation, error.Suggestion ?? CodeIntelligenceDisplayText.FormatSuggestions(error.Suggestions), error.ContextualHint, error.ExpectedType, error.ActualType, error.DocsUrl)
+        result.InternalError = error.InternalFault
+        return result
     }
 
     // A LINT diagnostic. Its length is never zero — a zero-width span is widened to one column so the

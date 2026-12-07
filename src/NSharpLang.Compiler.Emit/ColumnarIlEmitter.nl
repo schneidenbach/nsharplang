@@ -4976,12 +4976,14 @@ sealed class ColumnarIlEmitter {
     // THE FAULT BOUNDARIES FOR BODIES THAT BYPASS `EmitBody`. A generator (`func*`), an async iterator
     // and an async function, method or local function never pass through `EmitBody`:
     // `ColumnarIteratorRealization` plans and emits the whole state machine itself. Nor do the instance
-    // initializer statements inlined into a constructor. Each of those entries is a boundary of its
-    // own, with `EmitBody`'s contract: an exception is a compiler bug, recorded here as an internal
-    // compiler error with the member the caller's scope names (the function's own name when no scope
-    // is open), the body's span, the stage read from the exception's own stack, and the whole trace —
-    // while that scope is still open, because the caller's `finally` clears it as the exception
-    // unwinds. The caller has already rethrown cancellation and fatal exceptions.
+    // initializer statements inlined into a constructor. The emission driver's call to each of them is
+    // a boundary of its own, with `EmitBody`'s contract: an exception is a compiler bug, recorded here
+    // as an internal compiler error with the member the driver's scope names (the function's own name
+    // when no scope is open), the body's span, the stage read from the exception's own stack, and the
+    // whole trace — from a `catch` beside the `finally` that closes that scope, so the scope is still
+    // open. The `TryEmit*StateMachine` / `TryEmitMemberIterator` entries themselves keep their host
+    // contract and let an exception propagate at its original phase; the boundary is their caller's.
+    // The caller has already rethrown cancellation and fatal exceptions.
     private static func RecordMemberFault(ex: Exception, fn: ColumnarFunctionInput): bool {
         spanStart := -1
         spanLength := 0
@@ -4992,7 +4994,7 @@ sealed class ColumnarIlEmitter {
         }
         memberName := ColumnarDeclineTrace.CurrentMemberName()
         if memberName.Length == 0 {
-            memberName = fn.Name
+            memberName = fn.DiagnosticName()
         }
         stage := CompilerFault.StageFromStack(ex, CompilerFault.EmitStage)
         ColumnarDeclineTrace.RecordFault(CompilerFault.FromException(stage, memberName, ex), spanStart, spanLength)
@@ -5010,62 +5012,48 @@ sealed class ColumnarIlEmitter {
     // Preserve the established host signature while N# owns the complete synchronous declaration and
     // body-realization sequence. Ambient decline tracing remains at this existing caller boundary.
     private static func TryEmitIteratorStateMachine(module: ModuleBuilder, fn: ColumnarFunctionInput, funcOrdinal: int, functionSource: string, typeResolution: ColumnarSemanticTypeResolution, factoryIl: ILGenerator, synthesizedTypes: List<TypeBuilder>, methodTypeParams: Type[], precomputedShape: ColumnarIteratorShape? = null, memberLabel: string = "", enclosingType: Type? = null, enclosingFieldNames: string[]? = null, enclosingFields: FieldInfo[]? = null, enclosingFieldCanonicals: string[]? = null, bodyFacts: ColumnarIteratorBodyFacts? = null): bool {
-        try {
-            ThrowInjectedStateMachineFault()
-            result := ColumnarIteratorRealization.EmitSync(
-                module,
-                fn,
-                funcOrdinal,
-                functionSource,
-                typeResolution,
-                factoryIl,
-                synthesizedTypes,
-                methodTypeParams,
-                precomputedShape,
-                memberLabel,
-                enclosingType,
-                enclosingFieldNames,
-                enclosingFields,
-                enclosingFieldCanonicals,
-                bodyFacts
-            )
-            if (result.Succeeded) {
-                return true
-            }
-            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
-        } catch ex: Exception {
-            if CompilerFault.IsNotConverted(ex) {
-                throw
-            }
-            return RecordMemberFault(ex, fn)
+        ThrowInjectedStateMachineFault()
+        result := ColumnarIteratorRealization.EmitSync(
+            module,
+            fn,
+            funcOrdinal,
+            functionSource,
+            typeResolution,
+            factoryIl,
+            synthesizedTypes,
+            methodTypeParams,
+            precomputedShape,
+            memberLabel,
+            enclosingType,
+            enclosingFieldNames,
+            enclosingFields,
+            enclosingFieldCanonicals,
+            bodyFacts
+        )
+        if (result.Succeeded) {
+            return true
         }
+        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     // Preserve the established host signature while N# owns the complete asynchronous realization.
     private static func TryEmitAsyncIteratorStateMachine(module: ModuleBuilder, fn: ColumnarFunctionInput, funcOrdinal: int, functionSource: string, typeResolution: ColumnarSemanticTypeResolution, factoryIl: ILGenerator, synthesizedTypes: List<TypeBuilder>, methodTypeParams: Type[], bodyFacts: ColumnarIteratorBodyFacts?): bool {
-        try {
-            ThrowInjectedStateMachineFault()
-            result := ColumnarIteratorRealization.EmitAsync(
-                module,
-                fn,
-                funcOrdinal,
-                functionSource,
-                typeResolution,
-                factoryIl,
-                synthesizedTypes,
-                bodyFacts,
-                methodTypeParams
-            )
-            if (result.Succeeded) {
-                return true
-            }
-            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
-        } catch ex: Exception {
-            if CompilerFault.IsNotConverted(ex) {
-                throw
-            }
-            return RecordMemberFault(ex, fn)
+        ThrowInjectedStateMachineFault()
+        result := ColumnarIteratorRealization.EmitAsync(
+            module,
+            fn,
+            funcOrdinal,
+            functionSource,
+            typeResolution,
+            factoryIl,
+            synthesizedTypes,
+            bodyFacts,
+            methodTypeParams
+        )
+        if (result.Succeeded) {
+            return true
         }
+        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     private static func AsyncFunctionUsesTaskBuilder(fn: ColumnarFunctionInput, program: ColumnarProgramInput): bool {
@@ -5102,74 +5090,60 @@ sealed class ColumnarIlEmitter {
     }
 
     private static func TryEmitAsyncTaskStateMachine(module: ModuleBuilder, fn: ColumnarFunctionInput, funcOrdinal: int, functionSource: string, typeResolution: ColumnarSemanticTypeResolution, kickoff: MethodBuilder, synthesizedTypes: List<TypeBuilder>, bodyFacts: ColumnarIteratorBodyFacts?, resultType: Type, usesTaskBuilder: bool, defaultUsesTaskBuilder: bool): bool {
-        try {
-            ThrowInjectedStateMachineFault()
-            result := ColumnarIteratorRealization.EmitTask(
-                module,
-                fn,
-                funcOrdinal,
-                functionSource,
-                typeResolution,
-                kickoff,
-                synthesizedTypes,
-                bodyFacts,
-                resultType,
-                false,
-                "",
-                null,
-                null,
-                null,
-                null,
-                false,
-                usesTaskBuilder,
-                defaultUsesTaskBuilder,
-                null,
-                null,
-                null,
-                null,
-                false
-            )
-            if result.Succeeded {
-                return true
-            }
-            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
-        } catch ex: Exception {
-            if CompilerFault.IsNotConverted(ex) {
-                throw
-            }
-            return RecordMemberFault(ex, fn)
+        ThrowInjectedStateMachineFault()
+        result := ColumnarIteratorRealization.EmitTask(
+            module,
+            fn,
+            funcOrdinal,
+            functionSource,
+            typeResolution,
+            kickoff,
+            synthesizedTypes,
+            bodyFacts,
+            resultType,
+            false,
+            "",
+            null,
+            null,
+            null,
+            null,
+            false,
+            usesTaskBuilder,
+            defaultUsesTaskBuilder,
+            null,
+            null,
+            null,
+            null,
+            false
+        )
+        if result.Succeeded {
+            return true
         }
+        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     private static func TryEmitAsyncTaskMemberStateMachine(module: ModuleBuilder, structDef: ColumnarStructDef, fn: ColumnarFunctionInput, funcOrdinal: int, functionSource: string, typeResolution: ColumnarSemanticTypeResolution, kickoff: MethodBuilder, synthesizedTypes: List<TypeBuilder>, bodyFacts: ColumnarIteratorBodyFacts?, resultType: Type, program: ColumnarProgramInput, isStatic: bool, usesTaskBuilder: bool): bool {
-        try {
-            ThrowInjectedStateMachineFault()
-            result := ColumnarIteratorRealization.EmitTaskMember(
-                module,
-                structDef,
-                fn,
-                funcOrdinal,
-                functionSource,
-                typeResolution,
-                kickoff,
-                synthesizedTypes,
-                bodyFacts,
-                resultType,
-                program,
-                isStatic,
-                usesTaskBuilder,
-                program.AsyncDefaultFamily == AsyncTaskFamily.Task
-            )
-            if result.Succeeded {
-                return true
-            }
-            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
-        } catch ex: Exception {
-            if CompilerFault.IsNotConverted(ex) {
-                throw
-            }
-            return RecordMemberFault(ex, fn)
+        ThrowInjectedStateMachineFault()
+        result := ColumnarIteratorRealization.EmitTaskMember(
+            module,
+            structDef,
+            fn,
+            funcOrdinal,
+            functionSource,
+            typeResolution,
+            kickoff,
+            synthesizedTypes,
+            bodyFacts,
+            resultType,
+            program,
+            isStatic,
+            usesTaskBuilder,
+            program.AsyncDefaultFamily == AsyncTaskFamily.Task
+        )
+        if result.Succeeded {
+            return true
         }
+        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     // A type-member generator: a STATIC method's machine nests in the declaring type and is generic over
@@ -5178,31 +5152,24 @@ sealed class ColumnarIlEmitter {
     // `<>__this` and resolves member reads / member-call sources.
     // from the def) so the planner hoists `<>__this` and resolves member reads / member-call sources.
     private static func TryEmitMemberIterator(module: ModuleBuilder, structDef: ColumnarStructDef, method: ColumnarFunctionInput, builder: MethodBuilder, isStatic: bool, program: ColumnarProgramInput, typeResolution: ColumnarSemanticTypeResolution, methodSource: string, synthesizedTypes: List<TypeBuilder>, ordinalCounter: int[], bodyFacts: ColumnarIteratorBodyFacts?): bool {
-        try {
-            ThrowInjectedStateMachineFault()
-            result := ColumnarIteratorRealization.EmitMember(
-                module,
-                structDef,
-                method,
-                builder,
-                isStatic,
-                program,
-                typeResolution,
-                methodSource,
-                synthesizedTypes,
-                ordinalCounter,
-                bodyFacts
-            )
-            if (result.Succeeded) {
-                return true
-            }
-            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
-        } catch ex: Exception {
-            if CompilerFault.IsNotConverted(ex) {
-                throw
-            }
-            return RecordMemberFault(ex, method)
+        ThrowInjectedStateMachineFault()
+        result := ColumnarIteratorRealization.EmitMember(
+            module,
+            structDef,
+            method,
+            builder,
+            isStatic,
+            program,
+            typeResolution,
+            methodSource,
+            synthesizedTypes,
+            ordinalCounter,
+            bodyFacts
+        )
+        if (result.Succeeded) {
+            return true
         }
+        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     private static func EmitInlineInstanceInitializers(context: ColumnarEmitContext, constructorIl: ILGenerator, def: ColumnarStructDef, program: ColumnarProgramInput, typeResolutionCatalog: ColumnarSemanticTypeResolutionCatalog): bool {
@@ -5240,7 +5207,9 @@ sealed class ColumnarIlEmitter {
             null,
             null
         )
-        ColumnarDeclineTrace.SetSourceFileId(initCtor.Body.SourceFileId, def.DeclaredTypeName)
+        // The constructor that runs these initializers has its own scope open; it is put back below.
+        enclosingScope := ColumnarDeclineTrace.SaveScope()
+        ColumnarDeclineTrace.SetSourceFileId(initCtor.Body.SourceFileId, def.DiagnosticName())
         inlineResult := false
         try {
             inlineResult = inlineEmitter.EmitSelectedInitializerStatements(initCtor.Body.BodyRoot, inlinePlan.InlineOrdinals)
@@ -5252,7 +5221,7 @@ sealed class ColumnarIlEmitter {
             }
             inlineResult = RecordMemberFault(ex, initCtor.Body)
         } finally {
-            ColumnarDeclineTrace.ClearSourceFileId()
+            ColumnarDeclineTrace.RestoreScope(enclosingScope)
         }
         return inlineResult
     }
@@ -5544,6 +5513,7 @@ sealed class ColumnarIlEmitter {
                 exactStructName
             )
             newDefValue.IsNewtype = st.IsNewtype
+            newDefValue.SourceName = st.Name
             newDefValue.GenericParameters = typeGenericParams
             if (typeGenericParams != null) {
                 newDefValue.GenericParameterNames = st.TypeParamNames
@@ -6064,434 +6034,453 @@ sealed class ColumnarIlEmitter {
             for methodOrderIndex := 0; methodOrderIndex < methodOrder.Length; methodOrderIndex++ {
                 mi := methodOrder[methodOrderIndex]
                 m := structs[s].Methods[mi]
-                if (m.IsStatic) {
-                    // A `static` MEMBER HAS NO SLOT TO FILL. An explicit interface implementation is a
-                    // MethodImpl row on a virtual slot, and a static method has none — so a qualified
-                    // name on one is refused here rather than emitted as a static method whose CLR name
-                    // happens to contain a dot.
-                    if (ExplicitInterfaceMemberFacts.IsExplicitMemberName(m.Name)) {
-                        return DeclineStatic("emit.declaration.explicit-interface-static", "a `static` member cannot implement an interface explicitly: '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                try {
+                    injected := CompilerFaultInjection.Fault("declaration", m.DiagnosticName())
+                    if injected != null {
+                        throw injected
                     }
-                    staticMethodAttributes := (MethodAttributes)declarationPlan.Methods.StructMethodAttributeWords[s][mi]
-                    // A GENERIC static method on a user type declares REAL CLR method type parameters:
-                    // the builder and its `DefineGenericParameters` call must come BEFORE the signature
-                    // can name them, so the declaration is ordered around that and the signature is set
-                    // afterwards. Every type in the signature then resolves in a map that MERGES the
-                    // declaring type's parameters with the method's own.
-                    let sGenerics: NSharpLang.Compiler.Columnar.ColumnarGenericMethodFacts? = null
-                    let sTypeParamMap: System.Collections.Generic.Dictionary<string, System.Type>? = null
-                    let sGenericBuilder: System.Reflection.Emit.MethodBuilder? = null
-                    sTypeResolution := typeResolution
-                    if (m.TypeParamNames.Length > 0) {
-                        if (ColumnarFunctionModifierFlags.HasNativeImportModifier(m.ModifierFlags)) {
-                            return DeclineStatic("emit.declaration.method-generic", "native-import method '" + structs[s].Name + "." + m.Name + "' cannot declare type parameters", structs[s].Name, -1, 0)
+                    if (m.IsStatic) {
+                        // A `static` MEMBER HAS NO SLOT TO FILL. An explicit interface implementation is a
+                        // MethodImpl row on a virtual slot, and a static method has none — so a qualified
+                        // name on one is refused here rather than emitted as a static method whose CLR name
+                        // happens to contain a dot.
+                        if (ExplicitInterfaceMemberFacts.IsExplicitMemberName(m.Name)) {
+                            return DeclineStatic("emit.declaration.explicit-interface-static", "a `static` member cannot implement an interface explicitly: '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
                         }
-                        let declaredStaticBuilder: System.Reflection.Emit.MethodBuilder = null
-                        let declaredStaticTypeParams: System.Collections.Generic.Dictionary<string, System.Type> = null
-                        let declaredStaticResolution: NSharpLang.Compiler.Columnar.ColumnarSemanticTypeResolution = null
-                        let declaredStaticGenerics: NSharpLang.Compiler.Columnar.ColumnarGenericMethodFacts = null
-                        if (!TryDeclareSourceGenericMethod(def, m, mi, staticMethodAttributes, typeResolutionCatalog, out declaredStaticBuilder, out declaredStaticTypeParams, out declaredStaticResolution, out declaredStaticGenerics)) {
+                        staticMethodAttributes := (MethodAttributes)declarationPlan.Methods.StructMethodAttributeWords[s][mi]
+                        // A GENERIC static method on a user type declares REAL CLR method type parameters:
+                        // the builder and its `DefineGenericParameters` call must come BEFORE the signature
+                        // can name them, so the declaration is ordered around that and the signature is set
+                        // afterwards. Every type in the signature then resolves in a map that MERGES the
+                        // declaring type's parameters with the method's own.
+                        let sGenerics: NSharpLang.Compiler.Columnar.ColumnarGenericMethodFacts? = null
+                        let sTypeParamMap: System.Collections.Generic.Dictionary<string, System.Type>? = null
+                        let sGenericBuilder: System.Reflection.Emit.MethodBuilder? = null
+                        sTypeResolution := typeResolution
+                        if (m.TypeParamNames.Length > 0) {
+                            if (ColumnarFunctionModifierFlags.HasNativeImportModifier(m.ModifierFlags)) {
+                                return DeclineStatic("emit.declaration.method-generic", "native-import method '" + structs[s].Name + "." + m.Name + "' cannot declare type parameters", structs[s].Name, -1, 0)
+                            }
+                            let declaredStaticBuilder: System.Reflection.Emit.MethodBuilder = null
+                            let declaredStaticTypeParams: System.Collections.Generic.Dictionary<string, System.Type> = null
+                            let declaredStaticResolution: NSharpLang.Compiler.Columnar.ColumnarSemanticTypeResolution = null
+                            let declaredStaticGenerics: NSharpLang.Compiler.Columnar.ColumnarGenericMethodFacts = null
+                            if (!TryDeclareSourceGenericMethod(def, m, mi, staticMethodAttributes, typeResolutionCatalog, out declaredStaticBuilder, out declaredStaticTypeParams, out declaredStaticResolution, out declaredStaticGenerics)) {
+                                return DeclineStatic("emit.declaration.method-generic-constraint", "generic constraints on '" + structs[s].Name + "." + m.Name + "' are not modeled", structs[s].Name, -1, 0)
+                            }
+                            sGenericBuilder = declaredStaticBuilder
+                            sTypeParamMap = declaredStaticTypeParams
+                            sTypeResolution = declaredStaticResolution
+                            sGenerics = declaredStaticGenerics
+                        }
+                        let sReturn: System.Type = null
+                        sAsyncWrappedReturn: Type? = null
+                        if (m.IsAsync) {
+                            sAsyncScope := sTypeParamMap ?? def.GenericParameters
+                            sAsyncShapeResolved := ColumnarInterfaceRealization.TryComputeAsyncReturnShapeInScope(m.Name, m.ReturnCanonical, program.AsyncDefaultFamily, sAsyncScope, sTypeResolution.Enums, sTypeResolution.Structs, sTypeResolution.Unions, out sReturn, out sAsyncWrappedReturn) && (sAsyncScope == null || sReturn == ColumnarTypeOfPlanner.RequiredVoidType() || IsSupportedGenericSignatureValueType(sReturn))
+                            if (!sAsyncShapeResolved) {
+                                return DeclineStatic("emit.declaration.method-return", "async static method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                            }
+                        } else {
+                            if (m.ReturnCanonical == "void") {
+                                sReturn = ColumnarTypeOfPlanner.RequiredVoidType()
+                            } else {
+                                if (sTypeParamMap != null) {
+                                    if (!ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(m.ReturnCanonical, sTypeParamMap, sTypeResolution.Enums, sTypeResolution.Structs, sTypeResolution.Unions, out sReturn) || !IsSupportedGenericSignatureValueType(sReturn)) {
+                                        return DeclineStatic("emit.declaration.method-return", "generic static method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                                    }
+                                } else {
+                                    // A static member of a generic type resolves against the type's own
+                                    // parameters exactly as an instance member does: `IEnumerable<T>` is
+                                    // claimed by the declaring type's scope, not by the file.
+                                    if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(m.ReturnCanonical, def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out sReturn) || !IsSupportedMemberSignatureValueType(def, sReturn)) {
+                                        return DeclineStatic("emit.declaration.method-return", "static method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                                    }
+                                }
+                            }
+                        }
+                        // No implicit `this`: param ordinals are NOT shifted (arg 0 is the first parameter).
+                        sParamTypes := new Type[m.ParamNames.Length]
+                        sOrdinals := new Dictionary<string, int>(StringComparer.Ordinal)
+                        sParamTypeMap := new Dictionary<string, Type>(StringComparer.Ordinal)
+                        for i := 0; i < m.ParamNames.Length; i++ {
+                            let pt: System.Type? = null
+                            if (sTypeParamMap != null) {
+                                if (!ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(m.ParamCanonicals[i], sTypeParamMap, sTypeResolution.Enums, sTypeResolution.Structs, sTypeResolution.Unions, out pt) || !IsSupportedGenericSignatureParameterType(pt)) {
+                                    return DeclineStatic("emit.declaration.method-param", "generic static method parameter type '" + m.ParamCanonicals[i] + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                                }
+                            } else {
+                                if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(m.ParamCanonicals[i], def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out pt) || !IsSupportedMemberSignatureParameterType(def, pt)) {
+                                    return DeclineStatic("emit.declaration.method-param", "static method parameter type '" + m.ParamCanonicals[i] + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                                }
+                            }
+                            sParamTypes[i] = pt
+                            sOrdinals[m.ParamNames[i]] = i
+                            sParamTypeMap[m.ParamNames[i]] = pt
+                        }
+                        let overloads: System.Collections.Generic.List<NSharpLang.Compiler.Columnar.ColumnarStaticMethodDef>? = null
+                        if (!def.StaticMethods.TryGetValue(m.Name, out overloads)) {
+                            overloads = new List<ColumnarStaticMethodDef>()
+                            def.StaticMethods[m.Name] = overloads
+                        }
+                        sSignatureReturn := sAsyncWrappedReturn ?? sReturn
+                        nativeImport := declarationPlan.PInvokes.Methods[s][mi]
+                        if (nativeImport != null) {
+                            if (!nativeImport.IsValid) {
+                                return DeclineStatic(nativeImport.DeclineCode, nativeImport.DeclineMessage, nativeImport.DeclineOwnerName, -1, 0)
+                            }
+                            pinvokeTypeBuilder := def.Builder
+                            pinvokeMethodName := nativeImport.MethodName
+                            pinvokeLibraryName := nativeImport.LibraryName
+                            pinvokeEntryPointName := nativeImport.EntryPointName
+                            pinvokeMethodAttributeWord := nativeImport.MethodAttributes
+                            pinvokeMethodAttributes := (MethodAttributes)pinvokeMethodAttributeWord
+                            pinvokeManagedCallingConventionWord := nativeImport.ManagedCallingConvention
+                            pinvokeManagedCallingConvention := (CallingConventions)pinvokeManagedCallingConventionWord
+                            pinvokeReturnType := sSignatureReturn
+                            pinvokeParameterTypes := sParamTypes
+                            pinvokeUnmanagedCallingConventionWord := nativeImport.UnmanagedCallingConvention
+                            pinvokeUnmanagedCallingConvention := (CallingConvention)pinvokeUnmanagedCallingConventionWord
+                            pinvokeCharacterSetWord := nativeImport.CharacterSet
+                            pinvokeCharacterSet := (CharSet)pinvokeCharacterSetWord
+                            pmb := pinvokeTypeBuilder.DefinePInvokeMethod(
+                                pinvokeMethodName,
+                                pinvokeLibraryName,
+                                pinvokeEntryPointName,
+                                pinvokeMethodAttributes,
+                                pinvokeManagedCallingConvention,
+                                pinvokeReturnType,
+                                pinvokeParameterTypes,
+                                pinvokeUnmanagedCallingConvention,
+                                pinvokeCharacterSet
+                            )
+                            pinvokeMethodForSetFlags := pmb
+                            pinvokeImportForMergeFlags := nativeImport
+                            pinvokeMethodForGetFlags := pmb
+                            pinvokeCurrentImplementationFlags := pinvokeMethodForGetFlags.GetMethodImplementationFlags()
+                            pinvokeCurrentImplementationFlagWord := (int)pinvokeCurrentImplementationFlags
+                            pinvokeMergedImplementationFlagWord := pinvokeImportForMergeFlags.MergeImplementationFlags(pinvokeCurrentImplementationFlagWord)
+                            pinvokeMergedImplementationFlags := (MethodImplAttributes)pinvokeMergedImplementationFlagWord
+                            pinvokeMethodForSetFlags.SetImplementationFlags(pinvokeMergedImplementationFlags)
+                            if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(pmb, sParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, typeResolution.Enums, m.ParameterSourceAttributes, typeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
+                                return false
+                            }
+                            ColumnarSignatureMetadataEmitter.ApplyToReturn(pmb, pinvokeReturnType, m.ReturnLabeledCanonical)
+                            overloadStaticDefinition := new ColumnarStaticMethodDef(pmb, sParamTypes, m.ParamModifierKinds, sSignatureReturn, m.ReturnLabeledCanonical)
+                            overloadStaticDefinition.ParamNames = m.ParamNames
+                            overloadStaticDefinition.ParamDefaultKinds = m.ParamDefaultKinds
+                            overloadStaticDefinition.ParamDefaultTexts = m.ParamDefaultTexts
+                            overloadStaticDefinition.DoesNotReturn = ColumnarReachabilityAttributeFacts.DeclaresDoesNotReturn(m.SourceAttributes)
+                            overloadStaticDefinition.ParameterDoesNotReturnIf = ColumnarReachabilityAttributeFacts.ParameterDoesNotReturnIf(m.ParameterSourceAttributes)
+                            overloads.Add(overloadStaticDefinition)
+                            continue
+                        }
+
+                        let smb: System.Reflection.Emit.MethodBuilder = null
+                        if (sGenericBuilder != null) {
+                            declaredGenericStatic := sGenericBuilder
+                            declaredGenericStatic.SetReturnType(sSignatureReturn)
+                            declaredGenericStatic.SetParameters(sParamTypes)
+                            smb = declaredGenericStatic
+                        } else {
+                            smb = def.Builder.DefineMethod(m.Name, staticMethodAttributes, sSignatureReturn, sParamTypes)
+                        }
+                        sourceAttributeQueue.QueueMethod(smb, m.SourceAttributes, sTypeResolution)
+                        if (!ColumnarMethodImplAttributes.TryApplyToMethod(smb, m.SourceAttributes, sTypeResolution)) {
+                            return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", m.Name, -1, 0)
+                        }
+                        if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(smb, sParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, sTypeResolution.Enums, m.ParameterSourceAttributes, sTypeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
+                            return false
+                        }
+                        ColumnarSignatureMetadataEmitter.ApplyToReturn(smb, sSignatureReturn, m.ReturnLabeledCanonical)
+                        staticDefinition := new ColumnarStaticMethodDef(smb, sParamTypes, m.ParamModifierKinds, sSignatureReturn, m.ReturnLabeledCanonical)
+                        staticDefinition.ParamNames = m.ParamNames
+                        staticDefinition.ParamDefaultKinds = m.ParamDefaultKinds
+                        staticDefinition.ParamDefaultTexts = m.ParamDefaultTexts
+                        staticDefinition.Generics = sGenerics
+                        staticDefinition.DoesNotReturn = ColumnarReachabilityAttributeFacts.DeclaresDoesNotReturn(m.SourceAttributes)
+                        staticDefinition.ParameterDoesNotReturnIf = ColumnarReachabilityAttributeFacts.ParameterDoesNotReturnIf(m.ParameterSourceAttributes)
+                        overloads.Add(staticDefinition)
+                        structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, m, smb, sSignatureReturn, sReturn, sAsyncWrappedReturn, sOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(sParamTypeMap, true)))
+                        continue
+                    }
+                    // A GENERIC instance method follows the same Reflection.Emit ordering as the static
+                    // one. It takes part in EXTERNAL INTERFACE resolution — `ILogger.Log<TState>` is the
+                    // shape, and see `ColumnarExternalInterfaceMethodResolver.DeclaresGenericMethodSlot`
+                    // for why the interface bits have to be decided from the name and arity BEFORE the
+                    // signature exists. It still takes no part in BASE override resolution: an explicit
+                    // `override` on one needs generic-aware base matching that this slice does not model,
+                    // so it declines instead of silently emitting a NEW slot.
+                    let mGenerics: NSharpLang.Compiler.Columnar.ColumnarGenericMethodFacts? = null
+                    let mTypeParamMap: System.Collections.Generic.Dictionary<string, System.Type>? = null
+                    let mGenericBuilder: System.Reflection.Emit.MethodBuilder? = null
+                    mTypeResolution := typeResolution
+                    methodOverride := declarationPlan.MethodOverrides.Methods[s][mi]
+                    if (m.TypeParamNames.Length > 0) {
+                        // A GENERIC slot's MethodImpl row is written from the name and arity BEFORE the
+                        // signature exists (see `DeclaresGenericMethodSlot`), and that decision cannot be
+                        // made from a qualified name — so an explicit implementation of a generic interface
+                        // METHOD declines rather than emitting a private method with no row, which is a type
+                        // the CLR refuses to load.
+                        if (ExplicitInterfaceMemberFacts.IsExplicitMemberName(m.Name)) {
+                            return DeclineStatic("emit.declaration.explicit-interface-generic", "a generic interface METHOD cannot be implemented explicitly yet: '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                        }
+                        if (ColumnarFunctionInput.HasOverrideModifier(m.ModifierFlags)) {
+                            return DeclineStatic("emit.declaration.method-generic", "generic method '" + structs[s].Name + "." + m.Name + "' cannot be declared 'override'", structs[s].Name, -1, 0)
+                        }
+                        let declaredInstanceBuilder: System.Reflection.Emit.MethodBuilder = null
+                        let declaredInstanceTypeParams: System.Collections.Generic.Dictionary<string, System.Type> = null
+                        let declaredInstanceResolution: NSharpLang.Compiler.Columnar.ColumnarSemanticTypeResolution = null
+                        let declaredInstanceGenerics: NSharpLang.Compiler.Columnar.ColumnarGenericMethodFacts = null
+                        genericDeclarationAttributes := methodOverride.BaseMethodAttributes
+                        if (ColumnarExternalInterfaceMethodResolver.DeclaresGenericMethodSlot(def.ExternalInterfaces, m.Name, m.TypeParamNames.Length, m.ParamNames.Length)) {
+                            genericDeclarationAttributes = genericDeclarationAttributes | 64 | 32 | 256
+                        }
+                        if (!TryDeclareSourceGenericMethod(def, m, mi, (MethodAttributes)genericDeclarationAttributes, typeResolutionCatalog, out declaredInstanceBuilder, out declaredInstanceTypeParams, out declaredInstanceResolution, out declaredInstanceGenerics)) {
                             return DeclineStatic("emit.declaration.method-generic-constraint", "generic constraints on '" + structs[s].Name + "." + m.Name + "' are not modeled", structs[s].Name, -1, 0)
                         }
-                        sGenericBuilder = declaredStaticBuilder
-                        sTypeParamMap = declaredStaticTypeParams
-                        sTypeResolution = declaredStaticResolution
-                        sGenerics = declaredStaticGenerics
+                        mGenericBuilder = declaredInstanceBuilder
+                        mTypeParamMap = declaredInstanceTypeParams
+                        mTypeResolution = declaredInstanceResolution
+                        mGenerics = declaredInstanceGenerics
                     }
-                    let sReturn: System.Type = null
-                    sAsyncWrappedReturn: Type? = null
+                    let mReturn: System.Type = null
+                    mAsyncWrappedReturn: Type? = null
                     if (m.IsAsync) {
-                        sAsyncScope := sTypeParamMap ?? def.GenericParameters
-                        sAsyncShapeResolved := ColumnarInterfaceRealization.TryComputeAsyncReturnShapeInScope(m.Name, m.ReturnCanonical, program.AsyncDefaultFamily, sAsyncScope, sTypeResolution.Enums, sTypeResolution.Structs, sTypeResolution.Unions, out sReturn, out sAsyncWrappedReturn) && (sAsyncScope == null || sReturn == ColumnarTypeOfPlanner.RequiredVoidType() || IsSupportedGenericSignatureValueType(sReturn))
-                        if (!sAsyncShapeResolved) {
-                            return DeclineStatic("emit.declaration.method-return", "async static method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                        if (ColumnarIteratorPlanner.ContainsYield(m.BodyNodes, m.BodyRoot)) {
+                            asyncElementCanonical := ColumnarIteratorPlanner.SequenceElementOf(m.ReturnCanonical)
+                            let asyncElement: System.Type = null
+                            asyncTypeParameters := mTypeParamMap ?? def.GenericParameters
+                            asyncElementResolved := asyncTypeParameters != null ? ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(asyncElementCanonical, asyncTypeParameters, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out asyncElement) : ColumnarCanonicalTypeResolver.TryResolveType(asyncElementCanonical, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out asyncElement)
+                            asyncElementSupported := asyncElementResolved && (asyncElement.IsGenericParameter || ColumnarTypeOfPlanner.IsSupportedType(asyncElement))
+                            if (!asyncElementSupported) {
+                                return DeclineStatic("emit.declaration.method-return", "async iterator element type '" + asyncElementCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                            }
+                            mReturn = typeof(IAsyncEnumerable<int>).GetGenericTypeDefinition().MakeGenericType([asyncElement])
+                        } else {
+                            mAsyncScope := mTypeParamMap ?? def.GenericParameters
+                            mAsyncShapeResolved := ColumnarInterfaceRealization.TryComputeAsyncReturnShapeInScope(m.Name, m.ReturnCanonical, program.AsyncDefaultFamily, mAsyncScope, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out mReturn, out mAsyncWrappedReturn) && (mAsyncScope == null || mReturn == ColumnarTypeOfPlanner.RequiredVoidType() || IsSupportedGenericSignatureValueType(mReturn))
+                            if (!mAsyncShapeResolved) {
+                                return DeclineStatic("emit.declaration.method-return", "async method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                            }
                         }
                     } else {
                         if (m.ReturnCanonical == "void") {
-                            sReturn = ColumnarTypeOfPlanner.RequiredVoidType()
+                            mReturn = ColumnarTypeOfPlanner.RequiredVoidType()
                         } else {
-                            if (sTypeParamMap != null) {
-                                if (!ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(m.ReturnCanonical, sTypeParamMap, sTypeResolution.Enums, sTypeResolution.Structs, sTypeResolution.Unions, out sReturn) || !IsSupportedGenericSignatureValueType(sReturn)) {
-                                    return DeclineStatic("emit.declaration.method-return", "generic static method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                            if (mTypeParamMap != null) {
+                                if (!ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(m.ReturnCanonical, mTypeParamMap, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out mReturn) || !IsSupportedGenericSignatureValueType(mReturn)) {
+                                    return DeclineStatic("emit.declaration.method-return", "generic method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
                                 }
                             } else {
-                                // A static member of a generic type resolves against the type's own
-                                // parameters exactly as an instance member does: `IEnumerable<T>` is
-                                // claimed by the declaring type's scope, not by the file.
-                                if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(m.ReturnCanonical, def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out sReturn) || !IsSupportedMemberSignatureValueType(def, sReturn)) {
-                                    return DeclineStatic("emit.declaration.method-return", "static method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                                if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(m.ReturnCanonical, def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out mReturn) || !IsSupportedMemberSignatureValueType(def, mReturn)) {
+                                    return DeclineStatic("emit.declaration.method-return", "method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
                                 }
                             }
                         }
                     }
-                    // No implicit `this`: param ordinals are NOT shifted (arg 0 is the first parameter).
-                    sParamTypes := new Type[m.ParamNames.Length]
-                    sOrdinals := new Dictionary<string, int>(StringComparer.Ordinal)
-                    sParamTypeMap := new Dictionary<string, Type>(StringComparer.Ordinal)
+                    mSignatureReturn := mAsyncWrappedReturn ?? mReturn
+                    // Resolve param types; ordinals shift by +1 because arg 0 is the value-type `this`.
+                    mParamTypes := new Type[m.ParamNames.Length]
+                    mOrdinals := new Dictionary<string, int>(StringComparer.Ordinal)
+                    mParamTypeMap := new Dictionary<string, Type>(StringComparer.Ordinal)
                     for i := 0; i < m.ParamNames.Length; i++ {
                         let pt: System.Type? = null
-                        if (sTypeParamMap != null) {
-                            if (!ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(m.ParamCanonicals[i], sTypeParamMap, sTypeResolution.Enums, sTypeResolution.Structs, sTypeResolution.Unions, out pt) || !IsSupportedGenericSignatureParameterType(pt)) {
-                                return DeclineStatic("emit.declaration.method-param", "generic static method parameter type '" + m.ParamCanonicals[i] + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                        if (mTypeParamMap != null) {
+                            if (!ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(m.ParamCanonicals[i], mTypeParamMap, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out pt) || !IsSupportedGenericSignatureParameterType(pt)) {
+                                return DeclineStatic("emit.declaration.method-param", "generic method parameter type '" + m.ParamCanonicals[i] + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
                             }
                         } else {
                             if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(m.ParamCanonicals[i], def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out pt) || !IsSupportedMemberSignatureParameterType(def, pt)) {
-                                return DeclineStatic("emit.declaration.method-param", "static method parameter type '" + m.ParamCanonicals[i] + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                                return DeclineStatic("emit.declaration.method-param", "method parameter type '" + m.ParamCanonicals[i] + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
                             }
                         }
-                        sParamTypes[i] = pt
-                        sOrdinals[m.ParamNames[i]] = i
-                        sParamTypeMap[m.ParamNames[i]] = pt
+                        mParamTypes[i] = pt
+                        mOrdinals[m.ParamNames[i]] = i + 1
+                        mParamTypeMap[m.ParamNames[i]] = pt
                     }
-                    let overloads: System.Collections.Generic.List<NSharpLang.Compiler.Columnar.ColumnarStaticMethodDef>? = null
-                    if (!def.StaticMethods.TryGetValue(m.Name, out overloads)) {
-                        overloads = new List<ColumnarStaticMethodDef>()
-                        def.StaticMethods[m.Name] = overloads
-                    }
-                    sSignatureReturn := sAsyncWrappedReturn ?? sReturn
-                    nativeImport := declarationPlan.PInvokes.Methods[s][mi]
-                    if (nativeImport != null) {
-                        if (!nativeImport.IsValid) {
-                            return DeclineStatic(nativeImport.DeclineCode, nativeImport.DeclineMessage, nativeImport.DeclineOwnerName, -1, 0)
+                    if (mGenericBuilder != null) {
+                        declaredGenericInstance := mGenericBuilder
+                        declaredGenericInstance.SetReturnType(mSignatureReturn)
+                        declaredGenericInstance.SetParameters(mParamTypes)
+                        sourceAttributeQueue.QueueMethod(declaredGenericInstance, m.SourceAttributes, mTypeResolution)
+                        if (!ColumnarMethodImplAttributes.TryApplyToMethod(declaredGenericInstance, m.SourceAttributes, mTypeResolution)) {
+                            return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", m.Name, -1, 0)
                         }
-                        pinvokeTypeBuilder := def.Builder
-                        pinvokeMethodName := nativeImport.MethodName
-                        pinvokeLibraryName := nativeImport.LibraryName
-                        pinvokeEntryPointName := nativeImport.EntryPointName
-                        pinvokeMethodAttributeWord := nativeImport.MethodAttributes
-                        pinvokeMethodAttributes := (MethodAttributes)pinvokeMethodAttributeWord
-                        pinvokeManagedCallingConventionWord := nativeImport.ManagedCallingConvention
-                        pinvokeManagedCallingConvention := (CallingConventions)pinvokeManagedCallingConventionWord
-                        pinvokeReturnType := sSignatureReturn
-                        pinvokeParameterTypes := sParamTypes
-                        pinvokeUnmanagedCallingConventionWord := nativeImport.UnmanagedCallingConvention
-                        pinvokeUnmanagedCallingConvention := (CallingConvention)pinvokeUnmanagedCallingConventionWord
-                        pinvokeCharacterSetWord := nativeImport.CharacterSet
-                        pinvokeCharacterSet := (CharSet)pinvokeCharacterSetWord
-                        pmb := pinvokeTypeBuilder.DefinePInvokeMethod(
-                            pinvokeMethodName,
-                            pinvokeLibraryName,
-                            pinvokeEntryPointName,
-                            pinvokeMethodAttributes,
-                            pinvokeManagedCallingConvention,
-                            pinvokeReturnType,
-                            pinvokeParameterTypes,
-                            pinvokeUnmanagedCallingConvention,
-                            pinvokeCharacterSet
-                        )
-                        pinvokeMethodForSetFlags := pmb
-                        pinvokeImportForMergeFlags := nativeImport
-                        pinvokeMethodForGetFlags := pmb
-                        pinvokeCurrentImplementationFlags := pinvokeMethodForGetFlags.GetMethodImplementationFlags()
-                        pinvokeCurrentImplementationFlagWord := (int)pinvokeCurrentImplementationFlags
-                        pinvokeMergedImplementationFlagWord := pinvokeImportForMergeFlags.MergeImplementationFlags(pinvokeCurrentImplementationFlagWord)
-                        pinvokeMergedImplementationFlags := (MethodImplAttributes)pinvokeMergedImplementationFlagWord
-                        pinvokeMethodForSetFlags.SetImplementationFlags(pinvokeMergedImplementationFlags)
-                        if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(pmb, sParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, typeResolution.Enums, m.ParameterSourceAttributes, typeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
+                        if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(declaredGenericInstance, mParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, mTypeResolution.Enums, m.ParameterSourceAttributes, mTypeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
                             return false
                         }
-                        ColumnarSignatureMetadataEmitter.ApplyToReturn(pmb, pinvokeReturnType, m.ReturnLabeledCanonical)
-                        overloadStaticDefinition := new ColumnarStaticMethodDef(pmb, sParamTypes, m.ParamModifierKinds, sSignatureReturn, m.ReturnLabeledCanonical)
-                        overloadStaticDefinition.ParamNames = m.ParamNames
-                        overloadStaticDefinition.ParamDefaultKinds = m.ParamDefaultKinds
-                        overloadStaticDefinition.ParamDefaultTexts = m.ParamDefaultTexts
-                        overloadStaticDefinition.DoesNotReturn = ColumnarReachabilityAttributeFacts.DeclaresDoesNotReturn(m.SourceAttributes)
-                        overloadStaticDefinition.ParameterDoesNotReturnIf = ColumnarReachabilityAttributeFacts.ParameterDoesNotReturnIf(m.ParameterSourceAttributes)
-                        overloads.Add(overloadStaticDefinition)
+                        ColumnarSignatureMetadataEmitter.ApplyToReturn(declaredGenericInstance, mSignatureReturn, m.ReturnLabeledCanonical)
+                        genericInstanceDefinition := new ColumnarInstanceMethodDef(declaredGenericInstance, mParamTypes, m.ParamModifierKinds, mSignatureReturn, m.ReturnLabeledCanonical)
+                        genericInstanceDefinition.SourceFileId = m.SourceFileId
+                        genericInstanceSourceFile := program.SourceFileForFileId(m.SourceFileId)
+                        if genericInstanceSourceFile != null {
+                            genericInstanceDefinition.SourceFilePath = genericInstanceSourceFile.FileName
+                            if m.SourceDeclarationStart >= 0 {
+                                genericInstancePosition := ColumnarEmissionPlanner.PositionAt(genericInstanceSourceFile, m.SourceDeclarationStart)
+                                genericInstanceDefinition.SourceLine = genericInstancePosition.Line
+                                genericInstanceDefinition.SourceColumn = genericInstancePosition.Column
+                            }
+                        }
+                        genericInstanceDefinition.ParamNames = m.ParamNames
+                        genericInstanceDefinition.ParamDefaultKinds = m.ParamDefaultKinds
+                        genericInstanceDefinition.ParamDefaultTexts = m.ParamDefaultTexts
+                        genericInstanceDefinition.DoesNotReturn = ColumnarReachabilityAttributeFacts.DeclaresDoesNotReturn(m.SourceAttributes)
+                        genericInstanceDefinition.ParameterDoesNotReturnIf = ColumnarReachabilityAttributeFacts.ParameterDoesNotReturnIf(m.ParameterSourceAttributes)
+                        genericInstanceDefinition.Generics = mGenerics
+                        // THE MethodImpl ROW FOR A GENERIC SLOT. The declaration bits were already set
+                        // above; this is where the slot the signature really fills is found, and the row
+                        // that names it is written. `Complete` is asked only for its targets — the
+                        // `MethodBuilder` exists, so its attributes are settled and `DefineMethod` is not
+                        // called.
+                        if (mGenerics != null) {
+                            ColumnarExternalInterfaceMethodResolver.AddMatchingTargets(
+                                methodOverride,
+                                def.ExternalInterfaces,
+                                m.Name,
+                                mSignatureReturn,
+                                mParamTypes,
+                                mTypeResolution.Structs.StructuralTypeReferences,
+                                mGenerics.TypeParams
+                            )
+                            if (methodOverride.ExternalTargetCount > 0) {
+                                genericOverrideCompletion := methodOverride.Complete(def.ExactBaseType, def.BaseDef, m.Name, mSignatureReturn, mParamTypes, mTypeResolution.Structs.StructuralTypeReferences)
+                                if (!genericOverrideCompletion.IsValid) {
+                                    return DeclineStatic(genericOverrideCompletion.DeclineCode, genericOverrideCompletion.DeclineMessage, genericOverrideCompletion.DeclineOwnerName, -1, 0)
+                                }
+                                genericOverrideCompletion.Apply(def.Builder, declaredGenericInstance, mTypeResolution.Structs.StructuralTypeReferences)
+                            }
+                        }
+                        AddInstanceMethod(def, m.Name, genericInstanceDefinition)
+                        structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, m, declaredGenericInstance, mSignatureReturn, mReturn, mAsyncWrappedReturn, mOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(mParamTypeMap, false)))
                         continue
                     }
-
-                    let smb: System.Reflection.Emit.MethodBuilder = null
-                    if (sGenericBuilder != null) {
-                        declaredGenericStatic := sGenericBuilder
-                        declaredGenericStatic.SetReturnType(sSignatureReturn)
-                        declaredGenericStatic.SetParameters(sParamTypes)
-                        smb = declaredGenericStatic
-                    } else {
-                        smb = def.Builder.DefineMethod(m.Name, staticMethodAttributes, sSignatureReturn, sParamTypes)
-                    }
-                    sourceAttributeQueue.QueueMethod(smb, m.SourceAttributes, sTypeResolution)
-                    if (!ColumnarMethodImplAttributes.TryApplyToMethod(smb, m.SourceAttributes, sTypeResolution)) {
-                        return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", m.Name, -1, 0)
-                    }
-                    if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(smb, sParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, sTypeResolution.Enums, m.ParameterSourceAttributes, sTypeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
-                        return false
-                    }
-                    ColumnarSignatureMetadataEmitter.ApplyToReturn(smb, sSignatureReturn, m.ReturnLabeledCanonical)
-                    staticDefinition := new ColumnarStaticMethodDef(smb, sParamTypes, m.ParamModifierKinds, sSignatureReturn, m.ReturnLabeledCanonical)
-                    staticDefinition.ParamNames = m.ParamNames
-                    staticDefinition.ParamDefaultKinds = m.ParamDefaultKinds
-                    staticDefinition.ParamDefaultTexts = m.ParamDefaultTexts
-                    staticDefinition.Generics = sGenerics
-                    staticDefinition.DoesNotReturn = ColumnarReachabilityAttributeFacts.DeclaresDoesNotReturn(m.SourceAttributes)
-                    staticDefinition.ParameterDoesNotReturnIf = ColumnarReachabilityAttributeFacts.ParameterDoesNotReturnIf(m.ParameterSourceAttributes)
-                    overloads.Add(staticDefinition)
-                    structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, m, smb, sSignatureReturn, sReturn, sAsyncWrappedReturn, sOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(sParamTypeMap, true)))
-                    continue
-                }
-                // A GENERIC instance method follows the same Reflection.Emit ordering as the static
-                // one. It takes part in EXTERNAL INTERFACE resolution — `ILogger.Log<TState>` is the
-                // shape, and see `ColumnarExternalInterfaceMethodResolver.DeclaresGenericMethodSlot`
-                // for why the interface bits have to be decided from the name and arity BEFORE the
-                // signature exists. It still takes no part in BASE override resolution: an explicit
-                // `override` on one needs generic-aware base matching that this slice does not model,
-                // so it declines instead of silently emitting a NEW slot.
-                let mGenerics: NSharpLang.Compiler.Columnar.ColumnarGenericMethodFacts? = null
-                let mTypeParamMap: System.Collections.Generic.Dictionary<string, System.Type>? = null
-                let mGenericBuilder: System.Reflection.Emit.MethodBuilder? = null
-                mTypeResolution := typeResolution
-                methodOverride := declarationPlan.MethodOverrides.Methods[s][mi]
-                if (m.TypeParamNames.Length > 0) {
-                    // A GENERIC slot's MethodImpl row is written from the name and arity BEFORE the
-                    // signature exists (see `DeclaresGenericMethodSlot`), and that decision cannot be
-                    // made from a qualified name — so an explicit implementation of a generic interface
-                    // METHOD declines rather than emitting a private method with no row, which is a type
-                    // the CLR refuses to load.
-                    if (ExplicitInterfaceMemberFacts.IsExplicitMemberName(m.Name)) {
-                        return DeclineStatic("emit.declaration.explicit-interface-generic", "a generic interface METHOD cannot be implemented explicitly yet: '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
-                    }
-                    if (ColumnarFunctionInput.HasOverrideModifier(m.ModifierFlags)) {
-                        return DeclineStatic("emit.declaration.method-generic", "generic method '" + structs[s].Name + "." + m.Name + "' cannot be declared 'override'", structs[s].Name, -1, 0)
-                    }
-                    let declaredInstanceBuilder: System.Reflection.Emit.MethodBuilder = null
-                    let declaredInstanceTypeParams: System.Collections.Generic.Dictionary<string, System.Type> = null
-                    let declaredInstanceResolution: NSharpLang.Compiler.Columnar.ColumnarSemanticTypeResolution = null
-                    let declaredInstanceGenerics: NSharpLang.Compiler.Columnar.ColumnarGenericMethodFacts = null
-                    genericDeclarationAttributes := methodOverride.BaseMethodAttributes
-                    if (ColumnarExternalInterfaceMethodResolver.DeclaresGenericMethodSlot(def.ExternalInterfaces, m.Name, m.TypeParamNames.Length, m.ParamNames.Length)) {
-                        genericDeclarationAttributes = genericDeclarationAttributes | 64 | 32 | 256
-                    }
-                    if (!TryDeclareSourceGenericMethod(def, m, mi, (MethodAttributes)genericDeclarationAttributes, typeResolutionCatalog, out declaredInstanceBuilder, out declaredInstanceTypeParams, out declaredInstanceResolution, out declaredInstanceGenerics)) {
-                        return DeclineStatic("emit.declaration.method-generic-constraint", "generic constraints on '" + structs[s].Name + "." + m.Name + "' are not modeled", structs[s].Name, -1, 0)
-                    }
-                    mGenericBuilder = declaredInstanceBuilder
-                    mTypeParamMap = declaredInstanceTypeParams
-                    mTypeResolution = declaredInstanceResolution
-                    mGenerics = declaredInstanceGenerics
-                }
-                let mReturn: System.Type = null
-                mAsyncWrappedReturn: Type? = null
-                if (m.IsAsync) {
-                    if (ColumnarIteratorPlanner.ContainsYield(m.BodyNodes, m.BodyRoot)) {
-                        asyncElementCanonical := ColumnarIteratorPlanner.SequenceElementOf(m.ReturnCanonical)
-                        let asyncElement: System.Type = null
-                        asyncTypeParameters := mTypeParamMap ?? def.GenericParameters
-                        asyncElementResolved := asyncTypeParameters != null ? ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(asyncElementCanonical, asyncTypeParameters, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out asyncElement) : ColumnarCanonicalTypeResolver.TryResolveType(asyncElementCanonical, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out asyncElement)
-                        asyncElementSupported := asyncElementResolved && (asyncElement.IsGenericParameter || ColumnarTypeOfPlanner.IsSupportedType(asyncElement))
-                        if (!asyncElementSupported) {
-                            return DeclineStatic("emit.declaration.method-return", "async iterator element type '" + asyncElementCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
-                        }
-                        mReturn = typeof(IAsyncEnumerable<int>).GetGenericTypeDefinition().MakeGenericType([asyncElement])
-                    } else {
-                        mAsyncScope := mTypeParamMap ?? def.GenericParameters
-                        mAsyncShapeResolved := ColumnarInterfaceRealization.TryComputeAsyncReturnShapeInScope(m.Name, m.ReturnCanonical, program.AsyncDefaultFamily, mAsyncScope, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out mReturn, out mAsyncWrappedReturn) && (mAsyncScope == null || mReturn == ColumnarTypeOfPlanner.RequiredVoidType() || IsSupportedGenericSignatureValueType(mReturn))
-                        if (!mAsyncShapeResolved) {
-                            return DeclineStatic("emit.declaration.method-return", "async method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
+                    // Resolution remains at the declaration phase because source builders and closed handles
+                    // do not exist when the initial rows are planned. N# owns target deduplication, final
+                    // attributes, base-target resolution and application order.
+                    // A GENERIC SOURCE INTERFACE IS ONLY EVER IMPLEMENTED CLOSED, and its slot belongs to
+                    // the CLOSED handle. `class IntBox: IBox<int>` implements `IBox<int>`, not
+                    // `IBox<T>` — so a MethodImpl row pointing at the open `IBox`1::Describe` names a
+                    // method this type neither implements nor inherits, and the CLR said exactly that:
+                    // `TypeLoadException: … tried to override method 'Describe' but does not implement
+                    // or inherit that method.` The closed loop below is the owner of that target, and it
+                    // produces the right one through `TypeBuilder.GetMethod(closed, open)`.
+                    // AN EXPLICIT INTERFACE IMPLEMENTATION IS A STATEMENT ABOUT ONE INTERFACE, AND ITS CLR
+                    // NAME IS NOT ITS DECLARED NAME.
+                    //
+                    // `func IEnumerable.GetEnumerator(): IEnumerator` fills `IEnumerable`'s slot and
+                    // nothing else, so only THAT interface's slots are offered — feeding the whole
+                    // implements list to the resolver would let it fill `IFoo.Ping` and `IBar.Ping` from
+                    // one declaration, which is a different program from the one that was written. The
+                    // slot is looked up under the member's SIMPLE name, because the qualification is the
+                    // language's and not the interface's. And the name that reaches `DefineMethod` is the
+                    // metadata name — `System.Collections.IEnumerable.GetEnumerator` — so a consumer in
+                    // any .NET language finds the member where it expects to.
+                    explicitInterfaceQualifier := ExplicitInterfaceMemberFacts.QualifierOf(m.Name)
+                    methodSlotMemberName := ExplicitInterfaceMemberFacts.SimpleNameOf(m.Name)
+                    methodDeclarationName := m.Name
+                    let namedExplicitInterface: System.Type? = null
+                    if (explicitInterfaceQualifier != "") {
+                        if (!ColumnarExplicitInterfaceImplementation.TryResolveNamedInterface(explicitInterfaceQualifier, def, typeResolution, out namedExplicitInterface) || namedExplicitInterface == null) {
+                            return DeclineStatic("emit.declaration.explicit-interface", "'" + structs[s].Name + "' does not implement '" + explicitInterfaceQualifier + "', so it cannot implement '" + m.Name + "' explicitly", structs[s].Name, -1, 0)
                         }
                     }
-                } else {
-                    if (m.ReturnCanonical == "void") {
-                        mReturn = ColumnarTypeOfPlanner.RequiredVoidType()
-                    } else {
-                        if (mTypeParamMap != null) {
-                            if (!ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(m.ReturnCanonical, mTypeParamMap, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out mReturn) || !IsSupportedGenericSignatureValueType(mReturn)) {
-                                return DeclineStatic("emit.declaration.method-return", "generic method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
-                            }
-                        } else {
-                            if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(m.ReturnCanonical, def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out mReturn) || !IsSupportedMemberSignatureValueType(def, mReturn)) {
-                                return DeclineStatic("emit.declaration.method-return", "method return type '" + m.ReturnCanonical + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
-                            }
-                        }
+                    // AN UNANNOTATED ASYNC MEMBER THAT FILLS A SLOT TAKES THE SLOT'S TASK FAMILY. The
+                    // project default was chosen above without the parameters; with them, the slot the
+                    // member is about to be registered against decides (`ColumnarAsyncWrapperSelection`).
+                    selectableAsyncReturn := mAsyncWrappedReturn
+                    if (selectableAsyncReturn != null && !ColumnarInterfaceRealization.WritesTaskLikeReturn(m.ReturnCanonical)) {
+                        selectedAsyncReturn := ColumnarAsyncWrapperSelection.Select(def, m.Name, methodOverride.RequestsBaseOverride, namedExplicitInterface, mReturn, selectableAsyncReturn, mParamTypes, typeResolution.Structs.Values, typeResolution.Structs.StructuralTypeReferences)
+                        mAsyncWrappedReturn = selectedAsyncReturn
+                        mSignatureReturn = selectedAsyncReturn
                     }
-                }
-                mSignatureReturn := mAsyncWrappedReturn ?? mReturn
-                // Resolve param types; ordinals shift by +1 because arg 0 is the value-type `this`.
-                mParamTypes := new Type[m.ParamNames.Length]
-                mOrdinals := new Dictionary<string, int>(StringComparer.Ordinal)
-                mParamTypeMap := new Dictionary<string, Type>(StringComparer.Ordinal)
-                for i := 0; i < m.ParamNames.Length; i++ {
-                    let pt: System.Type? = null
-                    if (mTypeParamMap != null) {
-                        if (!ColumnarCanonicalTypeResolver.TryResolveTypeWithTypeParams(m.ParamCanonicals[i], mTypeParamMap, mTypeResolution.Enums, mTypeResolution.Structs, mTypeResolution.Unions, out pt) || !IsSupportedGenericSignatureParameterType(pt)) {
-                            return DeclineStatic("emit.declaration.method-param", "generic method parameter type '" + m.ParamCanonicals[i] + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
-                        }
-                    } else {
-                        if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(m.ParamCanonicals[i], def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out pt) || !IsSupportedMemberSignatureParameterType(def, pt)) {
-                            return DeclineStatic("emit.declaration.method-param", "method parameter type '" + m.ParamCanonicals[i] + "' could not be resolved for '" + structs[s].Name + "." + m.Name + "'", structs[s].Name, -1, 0)
-                        }
-                    }
-                    mParamTypes[i] = pt
-                    mOrdinals[m.ParamNames[i]] = i + 1
-                    mParamTypeMap[m.ParamNames[i]] = pt
-                }
-                if (mGenericBuilder != null) {
-                    declaredGenericInstance := mGenericBuilder
-                    declaredGenericInstance.SetReturnType(mSignatureReturn)
-                    declaredGenericInstance.SetParameters(mParamTypes)
-                    sourceAttributeQueue.QueueMethod(declaredGenericInstance, m.SourceAttributes, mTypeResolution)
-                    if (!ColumnarMethodImplAttributes.TryApplyToMethod(declaredGenericInstance, m.SourceAttributes, mTypeResolution)) {
-                        return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", m.Name, -1, 0)
-                    }
-                    if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(declaredGenericInstance, mParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, mTypeResolution.Enums, m.ParameterSourceAttributes, mTypeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
-                        return false
-                    }
-                    ColumnarSignatureMetadataEmitter.ApplyToReturn(declaredGenericInstance, mSignatureReturn, m.ReturnLabeledCanonical)
-                    genericInstanceDefinition := new ColumnarInstanceMethodDef(declaredGenericInstance, mParamTypes, m.ParamModifierKinds, mSignatureReturn, m.ReturnLabeledCanonical)
-                    genericInstanceDefinition.SourceFileId = m.SourceFileId
-                    genericInstanceSourceFile := program.SourceFileForFileId(m.SourceFileId)
-                    if genericInstanceSourceFile != null {
-                        genericInstanceDefinition.SourceFilePath = genericInstanceSourceFile.FileName
-                        if m.SourceDeclarationStart >= 0 {
-                            genericInstancePosition := ColumnarEmissionPlanner.PositionAt(genericInstanceSourceFile, m.SourceDeclarationStart)
-                            genericInstanceDefinition.SourceLine = genericInstancePosition.Line
-                            genericInstanceDefinition.SourceColumn = genericInstancePosition.Column
-                        }
-                    }
-                    genericInstanceDefinition.ParamNames = m.ParamNames
-                    genericInstanceDefinition.ParamDefaultKinds = m.ParamDefaultKinds
-                    genericInstanceDefinition.ParamDefaultTexts = m.ParamDefaultTexts
-                    genericInstanceDefinition.DoesNotReturn = ColumnarReachabilityAttributeFacts.DeclaresDoesNotReturn(m.SourceAttributes)
-                    genericInstanceDefinition.ParameterDoesNotReturnIf = ColumnarReachabilityAttributeFacts.ParameterDoesNotReturnIf(m.ParameterSourceAttributes)
-                    genericInstanceDefinition.Generics = mGenerics
-                    // THE MethodImpl ROW FOR A GENERIC SLOT. The declaration bits were already set
-                    // above; this is where the slot the signature really fills is found, and the row
-                    // that names it is written. `Complete` is asked only for its targets — the
-                    // `MethodBuilder` exists, so its attributes are settled and `DefineMethod` is not
-                    // called.
-                    if (mGenerics != null) {
-                        ColumnarExternalInterfaceMethodResolver.AddMatchingTargets(
+                    if (explicitInterfaceQualifier != "") {
+                        methodDeclarationName = ExplicitInterfaceMemberFacts.MetadataName(ExplicitInterfaceMemberFacts.RuntimeInterfaceDisplayName(must namedExplicitInterface), methodSlotMemberName)
+                        ColumnarExplicitInterfaceImplementation.AddNamedInterfaceTargets(
                             methodOverride,
-                            def.ExternalInterfaces,
+                            def,
+                            namedExplicitInterface,
+                            methodSlotMemberName,
+                            mSignatureReturn,
+                            mParamTypes,
+                            typeResolution.Structs.StructuralTypeReferences
+                        )
+                        if (methodOverride.SourceTargetCount + methodOverride.ExternalTargetCount == 0) {
+                            return DeclineStatic("emit.declaration.explicit-interface-slot", "'" + explicitInterfaceQualifier + "' declares no member matching '" + methodSlotMemberName + "' with this signature", structs[s].Name, -1, 0)
+                        }
+                        // WHAT THIS DECLARATION FILLED, recorded for the completeness walk. That walk asks
+                        // the method table for the interface's member under its SIMPLE name, and an explicit
+                        // implementation is deliberately not there — so without this it would report every
+                        // explicitly implemented interface unsatisfied.
+                        if (!def.ExplicitInterfaceSlots.Add(methodDeclarationName)) {
+                            return DeclineStatic("emit.declaration.explicit-interface-duplicate", "'" + explicitInterfaceQualifier + "." + methodSlotMemberName + "' is implemented explicitly more than once", structs[s].Name, -1, 0)
+                        }
+                    } else {
+                        ColumnarAsyncWrapperSelection.AddImplicitInterfaceTargets(
+                            methodOverride,
+                            def,
                             m.Name,
                             mSignatureReturn,
                             mParamTypes,
-                            mTypeResolution.Structs.StructuralTypeReferences,
-                            mGenerics.TypeParams
+                            typeResolution.Structs.Values,
+                            typeResolution.Structs.StructuralTypeReferences
                         )
-                        if (methodOverride.ExternalTargetCount > 0) {
-                            genericOverrideCompletion := methodOverride.Complete(def.ExactBaseType, def.BaseDef, m.Name, mSignatureReturn, mParamTypes, mTypeResolution.Structs.StructuralTypeReferences)
-                            if (!genericOverrideCompletion.IsValid) {
-                                return DeclineStatic(genericOverrideCompletion.DeclineCode, genericOverrideCompletion.DeclineMessage, genericOverrideCompletion.DeclineOwnerName, -1, 0)
-                            }
-                            genericOverrideCompletion.Apply(def.Builder, declaredGenericInstance, mTypeResolution.Structs.StructuralTypeReferences)
+                    }
+                    methodOverrideCompletion := methodOverride.Complete(def.ExactBaseType, def.BaseDef, methodDeclarationName, mSignatureReturn, mParamTypes, typeResolution.Structs.StructuralTypeReferences)
+                    if (!methodOverrideCompletion.IsValid) {
+                        return DeclineStatic(methodOverrideCompletion.DeclineCode, methodOverrideCompletion.DeclineMessage, methodOverrideCompletion.DeclineOwnerName, -1, 0)
+                    }
+                    mb := methodOverrideCompletion.DefineMethod(def.Builder)
+                    sourceAttributeQueue.QueueMethod(mb, m.SourceAttributes, typeResolution)
+                    if (!ColumnarMethodImplAttributes.TryApplyToMethod(mb, m.SourceAttributes, typeResolution)) {
+                        return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", m.Name, -1, 0)
+                    }
+                    if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(mb, mParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, typeResolution.Enums, m.ParameterSourceAttributes, typeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
+                        return false
+                    }
+                    ColumnarSignatureMetadataEmitter.ApplyToReturn(mb, mSignatureReturn, m.ReturnLabeledCanonical)
+                    methodOverrideCompletion.Apply(def.Builder, mb, typeResolution.Structs.StructuralTypeReferences)
+                    instanceDefinition := new ColumnarInstanceMethodDef(mb, mParamTypes, m.ParamModifierKinds, mSignatureReturn, m.ReturnLabeledCanonical)
+                    instanceDefinition.SourceFileId = m.SourceFileId
+                    instanceSourceFile := program.SourceFileForFileId(m.SourceFileId)
+                    if instanceSourceFile != null {
+                        instanceDefinition.SourceFilePath = instanceSourceFile.FileName
+                        if m.SourceDeclarationStart >= 0 {
+                            instancePosition := ColumnarEmissionPlanner.PositionAt(instanceSourceFile, m.SourceDeclarationStart)
+                            instanceDefinition.SourceLine = instancePosition.Line
+                            instanceDefinition.SourceColumn = instancePosition.Column
                         }
                     }
-                    AddInstanceMethod(def, m.Name, genericInstanceDefinition)
-                    structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, m, declaredGenericInstance, mSignatureReturn, mReturn, mAsyncWrappedReturn, mOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(mParamTypeMap, false)))
-                    continue
-                }
-                // Resolution remains at the declaration phase because source builders and closed handles
-                // do not exist when the initial rows are planned. N# owns target deduplication, final
-                // attributes, base-target resolution and application order.
-                // A GENERIC SOURCE INTERFACE IS ONLY EVER IMPLEMENTED CLOSED, and its slot belongs to
-                // the CLOSED handle. `class IntBox: IBox<int>` implements `IBox<int>`, not
-                // `IBox<T>` — so a MethodImpl row pointing at the open `IBox`1::Describe` names a
-                // method this type neither implements nor inherits, and the CLR said exactly that:
-                // `TypeLoadException: … tried to override method 'Describe' but does not implement
-                // or inherit that method.` The closed loop below is the owner of that target, and it
-                // produces the right one through `TypeBuilder.GetMethod(closed, open)`.
-                // AN EXPLICIT INTERFACE IMPLEMENTATION IS A STATEMENT ABOUT ONE INTERFACE, AND ITS CLR
-                // NAME IS NOT ITS DECLARED NAME.
-                //
-                // `func IEnumerable.GetEnumerator(): IEnumerator` fills `IEnumerable`'s slot and
-                // nothing else, so only THAT interface's slots are offered — feeding the whole
-                // implements list to the resolver would let it fill `IFoo.Ping` and `IBar.Ping` from
-                // one declaration, which is a different program from the one that was written. The
-                // slot is looked up under the member's SIMPLE name, because the qualification is the
-                // language's and not the interface's. And the name that reaches `DefineMethod` is the
-                // metadata name — `System.Collections.IEnumerable.GetEnumerator` — so a consumer in
-                // any .NET language finds the member where it expects to.
-                explicitInterfaceQualifier := ExplicitInterfaceMemberFacts.QualifierOf(m.Name)
-                methodSlotMemberName := ExplicitInterfaceMemberFacts.SimpleNameOf(m.Name)
-                methodDeclarationName := m.Name
-                let namedExplicitInterface: System.Type? = null
-                if (explicitInterfaceQualifier != "") {
-                    if (!ColumnarExplicitInterfaceImplementation.TryResolveNamedInterface(explicitInterfaceQualifier, def, typeResolution, out namedExplicitInterface) || namedExplicitInterface == null) {
-                        return DeclineStatic("emit.declaration.explicit-interface", "'" + structs[s].Name + "' does not implement '" + explicitInterfaceQualifier + "', so it cannot implement '" + m.Name + "' explicitly", structs[s].Name, -1, 0)
-                    }
-                }
-                // AN UNANNOTATED ASYNC MEMBER THAT FILLS A SLOT TAKES THE SLOT'S TASK FAMILY. The
-                // project default was chosen above without the parameters; with them, the slot the
-                // member is about to be registered against decides (`ColumnarAsyncWrapperSelection`).
-                selectableAsyncReturn := mAsyncWrappedReturn
-                if (selectableAsyncReturn != null && !ColumnarInterfaceRealization.WritesTaskLikeReturn(m.ReturnCanonical)) {
-                    selectedAsyncReturn := ColumnarAsyncWrapperSelection.Select(def, m.Name, methodOverride.RequestsBaseOverride, namedExplicitInterface, mReturn, selectableAsyncReturn, mParamTypes, typeResolution.Structs.Values, typeResolution.Structs.StructuralTypeReferences)
-                    mAsyncWrappedReturn = selectedAsyncReturn
-                    mSignatureReturn = selectedAsyncReturn
-                }
-                if (explicitInterfaceQualifier != "") {
-                    methodDeclarationName = ExplicitInterfaceMemberFacts.MetadataName(ExplicitInterfaceMemberFacts.RuntimeInterfaceDisplayName(must namedExplicitInterface), methodSlotMemberName)
-                    ColumnarExplicitInterfaceImplementation.AddNamedInterfaceTargets(
-                        methodOverride,
-                        def,
-                        namedExplicitInterface,
-                        methodSlotMemberName,
-                        mSignatureReturn,
-                        mParamTypes,
-                        typeResolution.Structs.StructuralTypeReferences
-                    )
-                    if (methodOverride.SourceTargetCount + methodOverride.ExternalTargetCount == 0) {
-                        return DeclineStatic("emit.declaration.explicit-interface-slot", "'" + explicitInterfaceQualifier + "' declares no member matching '" + methodSlotMemberName + "' with this signature", structs[s].Name, -1, 0)
-                    }
-                    // WHAT THIS DECLARATION FILLED, recorded for the completeness walk. That walk asks
-                    // the method table for the interface's member under its SIMPLE name, and an explicit
-                    // implementation is deliberately not there — so without this it would report every
-                    // explicitly implemented interface unsatisfied.
-                    if (!def.ExplicitInterfaceSlots.Add(methodDeclarationName)) {
-                        return DeclineStatic("emit.declaration.explicit-interface-duplicate", "'" + explicitInterfaceQualifier + "." + methodSlotMemberName + "' is implemented explicitly more than once", structs[s].Name, -1, 0)
-                    }
-                } else {
-                    ColumnarAsyncWrapperSelection.AddImplicitInterfaceTargets(
-                        methodOverride,
+                    instanceDefinition.ParamNames = m.ParamNames
+                    instanceDefinition.ParamDefaultKinds = m.ParamDefaultKinds
+                    instanceDefinition.ParamDefaultTexts = m.ParamDefaultTexts
+                    instanceDefinition.DoesNotReturn = ColumnarReachabilityAttributeFacts.DeclaresDoesNotReturn(m.SourceAttributes)
+                    instanceDefinition.ParameterDoesNotReturnIf = ColumnarReachabilityAttributeFacts.ParameterDoesNotReturnIf(m.ParameterSourceAttributes)
+                    AddInstanceMethod(
                         def,
                         m.Name,
-                        mSignatureReturn,
-                        mParamTypes,
-                        typeResolution.Structs.Values,
-                        typeResolution.Structs.StructuralTypeReferences
+                        instanceDefinition
                     )
-                }
-                methodOverrideCompletion := methodOverride.Complete(def.ExactBaseType, def.BaseDef, methodDeclarationName, mSignatureReturn, mParamTypes, typeResolution.Structs.StructuralTypeReferences)
-                if (!methodOverrideCompletion.IsValid) {
-                    return DeclineStatic(methodOverrideCompletion.DeclineCode, methodOverrideCompletion.DeclineMessage, methodOverrideCompletion.DeclineOwnerName, -1, 0)
-                }
-                mb := methodOverrideCompletion.DefineMethod(def.Builder)
-                sourceAttributeQueue.QueueMethod(mb, m.SourceAttributes, typeResolution)
-                if (!ColumnarMethodImplAttributes.TryApplyToMethod(mb, m.SourceAttributes, typeResolution)) {
-                    return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", m.Name, -1, 0)
-                }
-                if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(mb, mParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, typeResolution.Enums, m.ParameterSourceAttributes, typeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
+                    // An `abstract` member IS its declaration. There is no body to schedule, and
+                    // emitting one would make the CLR reject the type.
+                    if (ColumnarFunctionInput.IsBodylessAbstractMember(m.ModifierFlags, m.IsStatic)) {
+                        continue
+                    }
+                    structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, m, mb, mSignatureReturn, mReturn, mAsyncWrappedReturn, mOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(mParamTypeMap, false)))
+                } catch ex: Exception {
+                    if CompilerFault.IsNotConverted(ex) {
+                        throw
+                    }
+                    ColumnarDeclineTrace.SetSourceFileId(m.SourceFileId, m.DiagnosticName())
+                    try {
+                        stage := CompilerFault.StageFromStack(ex, CompilerFault.EmitStage)
+                        fault := CompilerFault.FromException(stage, m.DiagnosticName(), ex)
+                        ColumnarDeclineTrace.RecordFault(fault, m.SourceDeclarationStart, 1)
+                    } finally {
+                        ColumnarDeclineTrace.ClearSourceFileId()
+                    }
                     return false
                 }
-                ColumnarSignatureMetadataEmitter.ApplyToReturn(mb, mSignatureReturn, m.ReturnLabeledCanonical)
-                methodOverrideCompletion.Apply(def.Builder, mb, typeResolution.Structs.StructuralTypeReferences)
-                instanceDefinition := new ColumnarInstanceMethodDef(mb, mParamTypes, m.ParamModifierKinds, mSignatureReturn, m.ReturnLabeledCanonical)
-                instanceDefinition.SourceFileId = m.SourceFileId
-                instanceSourceFile := program.SourceFileForFileId(m.SourceFileId)
-                if instanceSourceFile != null {
-                    instanceDefinition.SourceFilePath = instanceSourceFile.FileName
-                    if m.SourceDeclarationStart >= 0 {
-                        instancePosition := ColumnarEmissionPlanner.PositionAt(instanceSourceFile, m.SourceDeclarationStart)
-                        instanceDefinition.SourceLine = instancePosition.Line
-                        instanceDefinition.SourceColumn = instancePosition.Column
-                    }
-                }
-                instanceDefinition.ParamNames = m.ParamNames
-                instanceDefinition.ParamDefaultKinds = m.ParamDefaultKinds
-                instanceDefinition.ParamDefaultTexts = m.ParamDefaultTexts
-                instanceDefinition.DoesNotReturn = ColumnarReachabilityAttributeFacts.DeclaresDoesNotReturn(m.SourceAttributes)
-                instanceDefinition.ParameterDoesNotReturnIf = ColumnarReachabilityAttributeFacts.ParameterDoesNotReturnIf(m.ParameterSourceAttributes)
-                AddInstanceMethod(
-                    def,
-                    m.Name,
-                    instanceDefinition
-                )
-                // An `abstract` member IS its declaration. There is no body to schedule, and
-                // emitting one would make the CLR reject the type.
-                if (ColumnarFunctionInput.IsBodylessAbstractMember(m.ModifierFlags, m.IsStatic)) {
-                    continue
-                }
-                structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, m, mb, mSignatureReturn, mReturn, mAsyncWrappedReturn, mOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(mParamTypeMap, false)))
             }
         }
 
@@ -7556,6 +7545,11 @@ sealed class ColumnarIlEmitter {
                     )) {
                         return false
                     }
+                } catch ex: Exception {
+                    if CompilerFault.IsNotConverted(ex) {
+                        throw
+                    }
+                    return RecordMemberFault(ex, fn)
                 } finally {
                     ColumnarDeclineTrace.ClearSourceFileId()
                 }
@@ -7637,6 +7631,11 @@ sealed class ColumnarIlEmitter {
                         AsyncFunctionUsesTaskBuilder(fn, program),
                         program.AsyncDefaultFamily == AsyncTaskFamily.Task
                     )
+                } catch ex: Exception {
+                    if CompilerFault.IsNotConverted(ex) {
+                        throw
+                    }
+                    asyncRealized = RecordMemberFault(ex, fn)
                 } finally {
                     ColumnarDeclineTrace.ClearSourceFileId()
                 }
@@ -7739,7 +7738,7 @@ sealed class ColumnarIlEmitter {
                 null,
                 null
             )
-            ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.Name)
+            ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.DiagnosticName())
             try {
                 if (!emitter.EmitBody(job.Item2.BodyRoot, job.Item4 == ColumnarTypeOfPlanner.RequiredVoidType())) {
                     interfaceDeclineInterface := job.Item1
@@ -7771,7 +7770,7 @@ sealed class ColumnarIlEmitter {
             // the factory. Unsupported shapes decline at the planner's site.
             if (ColumnarIteratorPlanner.ContainsYield(job.Item2.BodyNodes, job.Item2.BodyRoot)) {
                 bodyTypeResolution2 := typeResolutionCatalog.For(job.Item2.SourceFileId, null, null)
-                ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.Name)
+                ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.DiagnosticName())
                 try {
                     memberGeneratorFacts := ColumnarIteratorBodyFacts.FromEmissionFacts(
                         enumRegistry,
@@ -7800,6 +7799,11 @@ sealed class ColumnarIlEmitter {
                     )) {
                         return false
                     }
+                } catch ex: Exception {
+                    if CompilerFault.IsNotConverted(ex) {
+                        throw
+                    }
+                    return RecordMemberFault(ex, job.Item2)
                 } finally {
                     ColumnarDeclineTrace.ClearSourceFileId()
                 }
@@ -7914,7 +7918,7 @@ sealed class ColumnarIlEmitter {
                 asyncMemberFacts.SemanticModel = program.SemanticModelForFileId(job.Item2.SourceFileId)
                 asyncMemberOrdinal := lambdaCounter[0]
                 lambdaCounter[0] = asyncMemberOrdinal + 1
-                ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.Name)
+                ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.DiagnosticName())
                 try {
                     if !TryEmitAsyncTaskMemberStateMachine(
                         module,
@@ -7933,6 +7937,11 @@ sealed class ColumnarIlEmitter {
                     ) {
                         return false
                     }
+                } catch ex: Exception {
+                    if CompilerFault.IsNotConverted(ex) {
+                        throw
+                    }
+                    return RecordMemberFault(ex, job.Item2)
                 } finally {
                     ColumnarDeclineTrace.ClearSourceFileId()
                 }
@@ -7963,7 +7972,7 @@ sealed class ColumnarIlEmitter {
             )
             // A property SETTER body is void (it assigns a field and falls through); a method/getter is a value
             // function (always-returns). EmitBody handles both — pass isVoid by the job's declared return type.
-            ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.Name)
+            ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.DiagnosticName())
             try {
                 if (!emitter.EmitBody(job.Item2.BodyRoot, job.Item5 == ColumnarTypeOfPlanner.RequiredVoidType())) {
                     memberDeclineStruct := job.Item1
@@ -8104,7 +8113,7 @@ sealed class ColumnarIlEmitter {
                 null,
                 null
             )
-            ColumnarDeclineTrace.SetSourceFileId(job.Ctor.Body.SourceFileId, job.Struct.DeclaredTypeName)
+            ColumnarDeclineTrace.SetSourceFileId(job.Ctor.Body.SourceFileId, job.Struct.DiagnosticName())
             try {
                 if (job.Ctor.ChainInitKind != 0) {
                     // A `: this(...)` (kind 1) or `: base(...)` (kind 2) CHAINING constructor delegates field assignment
@@ -8368,19 +8377,28 @@ sealed class ColumnarIlEmitter {
                         testBodyFacts.SemanticModel = program.SemanticModelForFileId(testBody.SourceFileId)
                         testOrdinal := funcs.Count + lambdaCounter[0]
                         lambdaCounter[0] = lambdaCounter[0] + 1
-                        if !TryEmitAsyncTaskStateMachine(
-                            module,
-                            testBody,
-                            testOrdinal,
-                            testSource,
-                            testTypeResolution,
-                            testMethod,
-                            displayClasses,
-                            testBodyFacts,
-                            ColumnarTypeOfPlanner.RequiredVoidType(),
-                            true,
-                            true
-                        ) {
+                        testRealized := false
+                        try {
+                            testRealized = TryEmitAsyncTaskStateMachine(
+                                module,
+                                testBody,
+                                testOrdinal,
+                                testSource,
+                                testTypeResolution,
+                                testMethod,
+                                displayClasses,
+                                testBodyFacts,
+                                ColumnarTypeOfPlanner.RequiredVoidType(),
+                                true,
+                                true
+                            )
+                        } catch ex: Exception {
+                            if CompilerFault.IsNotConverted(ex) {
+                                throw
+                            }
+                            testRealized = RecordMemberFault(ex, testBody)
+                        }
+                        if !testRealized {
                             return false
                         }
                     } else {
@@ -9138,7 +9156,7 @@ sealed class ColumnarIlEmitter {
                     // The local function's member scope and the state-machine fault boundary, as a
                     // synchronous local function's body has through `EmitBody`.
                     localAsyncRealized := false
-                    ColumnarDeclineTrace.SetSourceFileId(localFn.SourceFileId, fn.Name + "." + localFn.Name)
+                    ColumnarDeclineTrace.SetSourceFileId(localFn.SourceFileId, fn.DiagnosticName() + "." + localFn.Name)
                     try {
                         ThrowInjectedStateMachineFault()
                         result := ColumnarIteratorRealization.EmitTask(
@@ -9210,7 +9228,7 @@ sealed class ColumnarIlEmitter {
                 localClosureView,
                 lowering.GenericLocalFuncs
             )
-            ColumnarDeclineTrace.SetSourceFileId(localFn.SourceFileId, fn.Name + "." + localFn.Name)
+            ColumnarDeclineTrace.SetSourceFileId(localFn.SourceFileId, fn.DiagnosticName() + "." + localFn.Name)
             try {
                 if (!localEmitter.EmitBody(localFn.BodyRoot, localBodyReturn == ColumnarTypeOfPlanner.RequiredVoidType())) {
                     return DeclineStatic("emit.body", "local function body emission declined", fn.Name + "." + localFn.Name, -1, 0)

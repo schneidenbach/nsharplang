@@ -1082,7 +1082,6 @@ class MultiFileCompiler {
             }
             if outcome.Failure != null || outcome.Result == null || outcome.Result.Errors.Count > 0 || outcome.PreprocessorErrors.Count > 0 {
                 invalid = true
-                break
             }
         }
         if invalid {
@@ -2968,7 +2967,7 @@ class MultiFileCompiler {
             }
         }
         memberName := primary.MemberName
-        if (string.IsNullOrEmpty(memberName)) {
+        if (primary.Fault == null && string.IsNullOrEmpty(memberName)) {
             for i := records.Count - 1; i >= 0; i-- {
                 if (!string.IsNullOrEmpty(records[i].MemberName)) {
                     memberName = records[i].MemberName
@@ -3000,15 +2999,13 @@ class MultiFileCompiler {
         }
         fault := primary.Fault
         if fault != null {
-            // The fault names the member the boundary was inside; a parse fault has none of its own.
-            reportedFault := new CompilerFault(fault.Stage, memberName, fault.ExceptionType, fault.ExceptionMessage, fault.Trace)
             return new ColumnarDeclineDiagnostic(
-                ColumnarEmissionDiagnostics.InternalCompilerErrorMessage(reportedFault, detailFileName, line, column),
+                ColumnarEmissionDiagnostics.InternalCompilerErrorMessage(fault, detailFileName, line, column),
                 fileName,
                 line,
                 column,
                 Math.Max(1, primary.SpanLength),
-                reportedFault
+                fault
             )
         }
         detail := ColumnarDeclineReasonFacts.FormatDetail(reason, detailFileName, line, column)

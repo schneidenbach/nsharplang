@@ -19,6 +19,18 @@ class ColumnarParseDeclaration {
     }
 }
 
+// A MEMBER SCOPE AS IT WAS, for a scope opened inside another one to put back on the way out
+// (`ColumnarDeclineTrace.SaveScope` / `RestoreScope`).
+class ColumnarDeclineScope {
+    SourceFileId: int?
+    MemberName: string?
+
+    constructor(sourceFileId: int?, memberName: string?) {
+        SourceFileId = sourceFileId
+        MemberName = memberName
+    }
+}
+
 // Thread-local trace for columnar backend declines. Records append from the deepest failing site
 // outward as false returns unwind; the first record is normally the most specific cause, and the
 // last record can carry enclosing-member context.
@@ -99,6 +111,18 @@ class ColumnarDeclineTrace {
     static func ClearSourceFileId() {
         ColumnarDeclineTrace.SourceFileId = null
         ColumnarDeclineTrace.MemberName = null
+    }
+
+    // A scope opened INSIDE another member's (the instance initializers a constructor runs inline)
+    // saves the enclosing one and restores it when it closes, instead of clearing it: clearing left the
+    // rest of the constructor's body emitting with no member, so a fault there named nothing.
+    static func SaveScope(): ColumnarDeclineScope {
+        return new ColumnarDeclineScope(ColumnarDeclineTrace.SourceFileId, ColumnarDeclineTrace.MemberName)
+    }
+
+    static func RestoreScope(scope: ColumnarDeclineScope) {
+        ColumnarDeclineTrace.SourceFileId = scope.SourceFileId
+        ColumnarDeclineTrace.MemberName = scope.MemberName
     }
 
     // THE MEMBER THE EMISSION THREAD WAS INSIDE, or the empty string when it was between members.

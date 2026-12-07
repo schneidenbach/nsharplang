@@ -561,29 +561,7 @@ sealed class ColumnarProgramInputBuilder {
         }
     }
 
-    // A declaration's parse scope: the span of the token it starts at, and its name, spelled the way
-    // the emission stage's member scope spells it so the two stages name one member alike: the
-    // identifier after that token (`func Name`), `test <description>` for a test block, or the token
-    // itself when neither follows (a property's own name). A constructor names its type
-    // (`EnterOwnedParseDeclaration`).
-    private static func EnterParseDeclaration(source: string, cs: int[], cv: int[], n: int, index: int): ColumnarParseDeclaration? {
-        if index < 0 || index >= n {
-            return ColumnarDeclineTrace.EnterParseDeclaration(-1, 0, "")
-        }
-        name := TokenText(source, cs, cv, index)
-        if index + 1 < n {
-            following := TokenText(source, cs, cv, index + 1)
-            if following.Length > 0 && (char.IsLetter(following[0]) || following[0] == '_') {
-                name = following
-            } else if name == "test" && following.Length >= 2 && following[0] == '"' && following[following.Length - 1] == '"' {
-                name = "test " + following.Substring(1, following.Length - 2)
-            }
-        }
-        return ColumnarDeclineTrace.EnterParseDeclaration(cs[index], cv[index], name)
-    }
-
-    // A declaration whose name is its owner's (a constructor is named by the type it constructs), at
-    // the span of the token it starts at.
+    // Track the declaration's source name and start while the parser is working in it.
     private static func EnterOwnedParseDeclaration(cs: int[], cv: int[], n: int, index: int, ownerName: string): ColumnarParseDeclaration? {
         if index < 0 || index >= n {
             return ColumnarDeclineTrace.EnterParseDeclaration(-1, 0, ownerName)
@@ -602,15 +580,6 @@ sealed class ColumnarProgramInputBuilder {
         if injected != null {
             throw injected
         }
-    }
-
-    private static func TokenText(source: string, cs: int[], cv: int[], index: int): string {
-        start := cs[index]
-        length := cv[index]
-        if start < 0 || length <= 0 || start + length > source.Length {
-            return ""
-        }
-        return source.Substring(start, length)
     }
 
     // `workers` threads on wide stacks, each taking queued file indices until the queue is empty.
@@ -816,7 +785,15 @@ sealed class ColumnarProgramInputBuilder {
     // The declaration's parse scope (`ColumnarDeclineTrace.EnterParseDeclaration`), so a parse-stage
     // fault inside it names the declaration and its position.
     private static func TryParseColumnarTestAt(ck: int[], cs: int[], cv: int[], n: int, testIndex: int, source: string, out input: ColumnarTestInput): bool {
-        previous := EnterParseDeclaration(source, cs, cv, n, testIndex)
+        name := "test"
+        if testIndex >= 0 && testIndex + 1 < n {
+            descriptionStart := cs[testIndex + 1]
+            descriptionLength := cv[testIndex + 1]
+            if descriptionStart >= 0 && descriptionLength > 1 && descriptionStart + descriptionLength <= source.Length && source[descriptionStart] == '"' {
+                name = "test " + StringLiteralDecoder.Decode(source.Substring(descriptionStart, descriptionLength), false)
+            }
+        }
+        previous := EnterOwnedParseDeclaration(cs, cv, n, testIndex, name)
         try {
             ThrowInjectedParseFault()
             return TryParseColumnarTestAtCore(ck, cs, cv, n, testIndex, source, out input)
@@ -1469,7 +1446,14 @@ sealed class ColumnarProgramInputBuilder {
     // The declaration's parse scope (`ColumnarDeclineTrace.EnterParseDeclaration`), so a parse-stage
     // fault inside it names the declaration and its position.
     private static func TryParseColumnarFunctionAt(ck: int[], cs: int[], cv: int[], n: int, funcIndex: int, source: string, out input: ColumnarFunctionInput, isStatic: bool = false, isAsync: bool = false, isLocalFunction: bool = false, modifierFlags: int = 0, isBodylessNativeImport: bool = false, isBodylessAbstract: bool = false): bool {
-        previous := EnterParseDeclaration(source, cs, cv, n, funcIndex)
+        namePrefix := ""
+        enclosing := ColumnarDeclineTrace.CurrentParseDeclaration()
+        if isLocalFunction && enclosing != null && enclosing.Name.Length > 0 {
+            namePrefix = enclosing.Name + "."
+        }
+        tokens := new ColumnarStructTokenTable(ck, cs, cv, n)
+        name := ColumnarStructMethodMemberNameText(source, tokens, funcIndex)
+        previous := EnterOwnedParseDeclaration(cs, cv, n, funcIndex, namePrefix + name)
         try {
             ThrowInjectedParseFault()
             return TryParseColumnarFunctionAtCore(ck, cs, cv, n, funcIndex, source, out input, isStatic, isAsync, isLocalFunction, modifierFlags, isBodylessNativeImport, isBodylessAbstract)
@@ -2031,7 +2015,9 @@ sealed class ColumnarProgramInputBuilder {
     // The declaration's parse scope (`ColumnarDeclineTrace.EnterParseDeclaration`), so a parse-stage
     // fault inside it names the declaration and its position.
     private static func TryParseColumnarPropertyAt(ck: int[], cs: int[], cv: int[], n: int, propIndex: int, source: string, out input: ColumnarPropertyInput, isStatic: bool = false, hasMsBuildRequiredAttribute: bool = false, hasMsBuildOutputAttribute: bool = false, isRequired: bool = false, isInitOnly: bool = false): bool {
-        previous := EnterParseDeclaration(source, cs, cv, n, propIndex)
+        tokens := new ColumnarStructTokenTable(ck, cs, cv, n)
+        propertyName := ColumnarStructPropertyMemberNameText(source, tokens, propIndex)
+        previous := EnterOwnedParseDeclaration(cs, cv, n, propIndex, propertyName)
         try {
             ThrowInjectedParseFault()
             return TryParseColumnarPropertyAtCore(ck, cs, cv, n, propIndex, source, out input, isStatic, hasMsBuildRequiredAttribute, hasMsBuildOutputAttribute, isRequired, isInitOnly)
@@ -2176,8 +2162,10 @@ sealed class ColumnarProgramInputBuilder {
         // `[MethodImpl]` expresses.
         propertyAttributes := ColumnarSourceAttributes.Read(source, ck, cs, cv, propIndex)
         getter.SourceAttributes = propertyAttributes
+        getter.SourceMemberName = propName
         if setter != null {
             setter.SourceAttributes = propertyAttributes
+            setter.SourceMemberName = propName
         }
         input = new ColumnarPropertyInput(propName, propType, getter, setter, isStatic, 0, hasMsBuildRequiredAttribute, hasMsBuildOutputAttribute, isRequired, isInitOnly)
         return true
