@@ -7,6 +7,10 @@ class GeneratorSequenceTypeFacts {
             return false
         }
 
+        definition := generic.GenericDefinition
+        if definition != null && LoopSequenceTypeFacts.IsDeclaredShape(definition) {
+            return false
+        }
         return IsGeneratorSequenceTypeName(generic.Name, generic.TypeArguments.Count, isAsyncGenerator)
     }
 

@@ -1367,12 +1367,8 @@ class AnalyzerFunctionBodies {
         return AnalyzerDiagnosticSpanFacts.GetSourceSpanDiagnosticSpan(TypeReferenceFacts.GetStartSpan(returnTypeReference), declaration.Line, declaration.Column, Math.Max(1, returnTypeName.Length))
     }
 
-    // IS THIS TYPE A SEQUENCE A GENERATOR MAY RETURN. A DECLARED generic answers by name, so a
-    // user-written `List` behaves like the BCL one; a REFLECTED type answers by generic-definition
-    // IDENTITY, which is a reference comparison against runtime types and is deliberate — a type
-    // loaded into the analyzer's MetadataLoadContext is a different object from its runtime twin, so
-    // an MLC type answers NO here and falls through to the declared path exactly as it did in
-    // `Analyzer.cs`.
+    // A generator returns the framework sequence interface. A generic shape with a known source
+    // definition cannot stand in for it. A reflected type is checked by its generic definition.
     static func IsGeneratorSequenceReturnType(typeInfo: TypeInfo, isAsyncGenerator: bool): bool {
         if GeneratorSequenceTypeFacts.IsSequenceReturnType(typeInfo, isAsyncGenerator) {
             return true
