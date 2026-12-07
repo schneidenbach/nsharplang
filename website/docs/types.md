@@ -1125,6 +1125,9 @@ print counter.value       // 2 — the caller's own variable moved
 counters := [new Counter(), new Counter()]
 counters[0].Bump()
 print counters[0].value   // 1 — the array's own element moved
+i := 0
+counters[i++].Bump()      // the index is evaluated once, then the element is called
+print counters[0].value   // 2
 
 class Scoreboard {
     static home: Counter

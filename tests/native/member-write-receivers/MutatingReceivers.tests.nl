@@ -148,3 +148,105 @@ test "a T[] element is called through its own slot" {
     BumpFirstOf(boxes)
     assert boxes[0].count == 1
 }
+
+test "a postfix-increment index addresses the element and steps the index once" {
+    tallies := [new Tally(), new Tally()]
+    i := 0
+    tallies[i++].Inc()
+    assert tallies[0].count == 1
+    assert tallies[1].count == 0
+    assert i == 1
+    tallies[i++].Add(5)
+    assert tallies[1].count == 5
+    assert i == 2
+}
+
+test "a postfix-decrement index addresses the element it read" {
+    tallies := [new Tally(), new Tally(), new Tally()]
+    i := 2
+    tallies[i--].Inc()
+    assert tallies[2].count == 1
+    assert tallies[1].count == 0
+    assert i == 1
+}
+
+test "a postfix index on a class instance's array field addresses the field's element" {
+    shelf := new TallyShelf()
+    p := 0
+    shelf.items[p++].Inc()
+    shelf.items[p++].Inc()
+    shelf.items[p - 1].Inc()
+    assert shelf.items[0].count == 1
+    assert shelf.items[1].count == 2
+    assert p == 2
+}
+
+test "a match index addresses the element it selects" {
+    tallies := [new Tally(), new Tally()]
+    m := 3
+    tallies[match m { 3 => 1, _ => 0 }].Inc()
+    assert tallies[0].count == 0
+    assert tallies[1].count == 1
+}
+
+test "a conditional array addresses the element of the array it chose" {
+    a := [new Tally()]
+    b := [new Tally()]
+    t := true
+    (t ? a : b)[0].Inc()
+    assert a[0].count == 1
+    assert b[0].count == 0
+    t = false
+    q := 0
+    (t ? a : b)[q++].Add(5)
+    assert a[0].count == 1
+    assert b[0].count == 5
+    assert q == 1
+}
+
+test "a conditional between lists still calls on the indexer's copy as in C#" {
+    la := new List<Tally>()
+    la.Add(new Tally())
+    lb := new List<Tally>()
+    lb.Add(new Tally())
+    t := false
+    (t ? la : lb)[0].Inc()
+    assert la[0].count == 0
+    assert lb[0].count == 0
+}
+
+test "a conditional between class arrays calls the chosen object" {
+    ca := [new Clicker()]
+    cb := [new Clicker()]
+    t := false
+    k := 0
+    (t ? ca : cb)[k++].Click()
+    assert ca[0].clicks == 0
+    assert cb[0].clicks == 1
+    assert k == 1
+}
+
+test "a call through a postfix index returns the method's value and keeps the write" {
+    tallies := [new Tally { count: 2 }]
+    assert AddAndRead(tallies, 3) == 51
+    assert tallies[0].count == 5
+}
+
+test "a postfix index inside a lambda addresses each element in turn" {
+    tallies := [new Tally(), new Tally()]
+    i := 0
+    bump := () => tallies[i++].Inc()
+    bump()
+    bump()
+    assert tallies[0].count == 1
+    assert tallies[1].count == 1
+    assert i == 2
+}
+
+test "a CLR value-type element read through a postfix index is its value" {
+    nums := [41, 7]
+    z := 0
+    assert nums[z++].CompareTo(40) == 1
+    assert nums[z++].ToString() == "7"
+    assert z == 2
+}

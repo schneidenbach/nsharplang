@@ -133,6 +133,14 @@ owners agree:
 - IL emitter: `TryGetAddressableTargetType`/`EmitAddressOfByRefTarget` cover bare statics
   (`TryFindBareStaticStorageField`), array elements and member chains; `TryResolveMemberWriteChain`
   accepts a bare static ROOT (`RootElementAddress` on an identifier root means `ldsflda`).
+- Those emitter arms decide addressability BEFORE emitting, from preflight types, and preflight
+  cannot type every index or array expression (`arr[i++]`, `arr[match m { ... }]`,
+  `(t ? a : b)[0]`). For a call receiver `obj[index]` that preflight leaves untyped,
+  `TryEmitBclMethodCall` decides by EMITTING instead (`IsElementReceiverAddressedByEmission`): the
+  indexed value, then `EmitIndexedElement(..., elementAddress: true)` -- the shared element read of
+  the IndexAccess arm -- which leaves `ldelema` for a value-type sz-array element and the element
+  value for anything else (a list, a dictionary, a string). It must never fall back to the copy for
+  an sz-array element: that was the silent miscompile.
 - Never addressed, so the call runs on a copy as in C#: `readonly`/init-only fields, static or
   INSTANCE, whatever owns them (an array element, a static, a local; the executor also rejects
   `ldsflda` on an init-only static), call results, `List<T>` indexers, properties.

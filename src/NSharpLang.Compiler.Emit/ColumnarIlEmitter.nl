@@ -15425,110 +15425,8 @@ sealed class ColumnarIlEmitter {
             if (!EmitExpression(Child(idx, 0), out indexedType)) {
                 return false
             }
-            indexNode := Child(idx, 1)
-            if (indexedType == typeof(string)) {
-                let stringIndexType: System.Type? = null
-                if (!EmitExpression(indexNode, out stringIndexType) || stringIndexType != typeof(int)) {
-                    return false
-                }
-                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, typeof(string).GetMethod("get_Chars", [typeof(int)]), "CLR method get_Chars")
-                columnarResolvedType = typeof(char)
-                return true
-            }
-            // A closed List<T>/Dictionary<K,V>/SortedDictionary<K,V> indexer READ — callvirt get_Item(int|K) -> T|V (the
-            // runtime throws ArgumentOutOfRangeException / KeyNotFoundException exactly as the
-            // pipeline's emit does — probe-pinned exception parity). The result type comes from the
-            // CLOSED arguments: a REBOUND get_Item reports the OPEN T/TValue as ReturnType
-            // (spike-proven) — propagating that would leak an open parameter into downstream typing.
-            if (IsSupportedReadableIndexedCollectionType(indexedType)) {
-                indexedDef := indexedType.GetGenericTypeDefinition()
-                idxParamType := indexedDef == typeof(List<int>).GetGenericTypeDefinition() ? typeof(int) : indexedType.GetGenericArguments()[0]
-                if (!EmitArg(idx, 1, idxParamType)) {
-                    return false
-                }
-                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(indexedType, indexedDef.GetMethod("get_Item"), "open member lookup: indexedDef.GetMethod(\"get_Item\")"), "CLR method get_Item")
-                columnarResolvedType = indexedDef == typeof(List<int>).GetGenericTypeDefinition() ? indexedType.GetGenericArguments()[0] : indexedType.GetGenericArguments()[1]
-                return true
-            }
-            if (indexedType.IsGenericType && !indexedType.IsGenericTypeDefinition && indexedType.GetGenericTypeDefinition() == typeof(IReadOnlyList<int>).GetGenericTypeDefinition()) {
-                if (!EmitArg(idx, 1, typeof(int))) {
-                    return false
-                }
-                itemGetter := ColumnarEmitReflectionFacts.RequiredGetter(typeof(IReadOnlyList<int>).GetGenericTypeDefinition().GetProperty("Item"), "IReadOnlyList<T>.Item")
-                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(indexedType, itemGetter), "closed generic CLR method")
-                columnarResolvedType = indexedType.GetGenericArguments()[0]
-                return true
-            }
-            if (indexedType == typeof(IList)) {
-                if (!EmitArg(idx, 1, typeof(int))) {
-                    return false
-                }
-                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ColumnarEmitReflectionFacts.RequiredGetter(typeof(IList).GetProperty("Item"), "IList.Item"), "CLR property getter Item")
-                columnarResolvedType = typeof(object)
-                return true
-            }
-            readOnlySpanRead := ColumnarReadOnlySpanElementRead.Resolve(indexedType)
-            if (readOnlySpanRead != null) {
-                spanTemp := _il.DeclareLocal(indexedType)
-                _il.Emit(OpCodes.Stloc, spanTemp)
-                _il.Emit(OpCodes.Ldloca, spanTemp)
-                let spanIndexType: System.Type? = null
-                if (!EmitExpression(Child(idx, 1), out spanIndexType) || spanIndexType != typeof(int)) {
-                    return false
-                }
-                _il.Emit(OpCodes.Ldc_I4_1)
-                _il.Emit(OpCodes.Call, readOnlySpanRead.SliceMethod)
-                _il.Emit(OpCodes.Call, readOnlySpanRead.AsBytesMethod)
-                _il.Emit(OpCodes.Call, readOnlySpanRead.ReadMethod)
-                columnarResolvedType = readOnlySpanRead.ElementType
-                return true
-            }
-            if (ColumnarTypeOfPlanner.IsSupportedSpanType(indexedType)) {
-                spanElementType := indexedType.GetGenericArguments()[0]
-                itemGetter := ResolveSpanLikeItemGetter(indexedType)
-                if (itemGetter == null || !ColumnarTypeOfPlanner.IsSupportedElementType(spanElementType)) {
-                    return false
-                }
-                spanTemp := _il.DeclareLocal(indexedType)
-                _il.Emit(OpCodes.Stloc, spanTemp)
-                let spanIndexType: System.Type? = null
-                if (!EmitExpression(Child(idx, 1), out spanIndexType) || spanIndexType != typeof(int)) {
-                    return false
-                }
-                spanIndexTemp := _il.DeclareLocal(typeof(int))
-                _il.Emit(OpCodes.Stloc, spanIndexTemp)
-                _il.Emit(OpCodes.Ldloca, spanTemp)
-                _il.Emit(OpCodes.Ldloc, spanIndexTemp)
-                _il.Emit(OpCodes.Call, itemGetter)
-                EmitLoadByRefElement(spanElementType)
-                columnarResolvedType = spanElementType
-                return true
-            }
-            if (TryEmitRuntimeIndexerRead(idx, indexedType, out columnarResolvedType)) {
-                return true
-            }
-            if (!ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(indexedType)) {
-                return false
-            }
-            let arrayIndexType: System.Type? = null
-            if (!EmitExpression(indexNode, out arrayIndexType)) {
-                return false
-            }
-            elementType := ColumnarEmitReflectionFacts.RequiredElementType(indexedType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
-            if (arrayIndexType != typeof(int)) {
-                return false
-            }
-            if (!elementType.IsGenericParameter) {
-                elementTypeBuilder := elementType as TypeBuilder
-                if (elementTypeBuilder == null && elementType.IsValueType && !ColumnarTypeOfPlanner.IsSupportedType(elementType)) {
-                    return false
-                }
-            }
-            // other element types arrive with their type slices.
-
-            EmitArrayElementLoad(elementType)
-            columnarResolvedType = elementType
-            return true
+            let elementIsAddress: bool = false
+            return EmitIndexedElement(idx, indexedType, false, out columnarResolvedType, out elementIsAddress)
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.NewExpression {
             // New [type, args...] — `new T[](size)` array allocation, OR `new string(char[], int, int)`
             // (the String(char[],int,int) constructor). child[0] is a TYPE subtree (2 = Array, 0 = Simple).
@@ -18213,6 +18111,125 @@ sealed class ColumnarIlEmitter {
     }
     // !(a < b)
 
+    // THE ELEMENT OF AN INDEXED VALUE whose object is already on the stack: the indexer read every
+    // `obj[index]` takes, for strings, admitted collections, spans, runtime indexers and sz-arrays.
+    // With `elementAddress`, a value-type sz-array element is not loaded but ADDRESSED (`ldelema`),
+    // which is the element's own storage -- what a struct method called on it takes as `this`
+    // (#295) -- and `isAddress` says which was left. Every other shape leaves its value.
+    private func EmitIndexedElement(idx: int, indexedType: Type, elementAddress: bool, out resolvedType: Type, out isAddress: bool): bool {
+        resolvedType = null
+        isAddress = false
+        indexNode := Child(idx, 1)
+        if (indexedType == typeof(string)) {
+            let stringIndexType: System.Type? = null
+            if (!EmitExpression(indexNode, out stringIndexType) || stringIndexType != typeof(int)) {
+                return false
+            }
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, typeof(string).GetMethod("get_Chars", [typeof(int)]), "CLR method get_Chars")
+            resolvedType = typeof(char)
+            return true
+        }
+        // A closed List<T>/Dictionary<K,V>/SortedDictionary<K,V> indexer READ — callvirt get_Item(int|K) -> T|V (the
+        // runtime throws ArgumentOutOfRangeException / KeyNotFoundException exactly as the
+        // pipeline's emit does — probe-pinned exception parity). The result type comes from the
+        // CLOSED arguments: a REBOUND get_Item reports the OPEN T/TValue as ReturnType
+        // (spike-proven) — propagating that would leak an open parameter into downstream typing.
+        if (IsSupportedReadableIndexedCollectionType(indexedType)) {
+            indexedDef := indexedType.GetGenericTypeDefinition()
+            idxParamType := indexedDef == typeof(List<int>).GetGenericTypeDefinition() ? typeof(int) : indexedType.GetGenericArguments()[0]
+            if (!EmitArg(idx, 1, idxParamType)) {
+                return false
+            }
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(indexedType, indexedDef.GetMethod("get_Item"), "open member lookup: indexedDef.GetMethod(\"get_Item\")"), "CLR method get_Item")
+            resolvedType = indexedDef == typeof(List<int>).GetGenericTypeDefinition() ? indexedType.GetGenericArguments()[0] : indexedType.GetGenericArguments()[1]
+            return true
+        }
+        if (indexedType.IsGenericType && !indexedType.IsGenericTypeDefinition && indexedType.GetGenericTypeDefinition() == typeof(IReadOnlyList<int>).GetGenericTypeDefinition()) {
+            if (!EmitArg(idx, 1, typeof(int))) {
+                return false
+            }
+            itemGetter := ColumnarEmitReflectionFacts.RequiredGetter(typeof(IReadOnlyList<int>).GetGenericTypeDefinition().GetProperty("Item"), "IReadOnlyList<T>.Item")
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(indexedType, itemGetter), "closed generic CLR method")
+            resolvedType = indexedType.GetGenericArguments()[0]
+            return true
+        }
+        if (indexedType == typeof(IList)) {
+            if (!EmitArg(idx, 1, typeof(int))) {
+                return false
+            }
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ColumnarEmitReflectionFacts.RequiredGetter(typeof(IList).GetProperty("Item"), "IList.Item"), "CLR property getter Item")
+            resolvedType = typeof(object)
+            return true
+        }
+        readOnlySpanRead := ColumnarReadOnlySpanElementRead.Resolve(indexedType)
+        if (readOnlySpanRead != null) {
+            spanTemp := _il.DeclareLocal(indexedType)
+            _il.Emit(OpCodes.Stloc, spanTemp)
+            _il.Emit(OpCodes.Ldloca, spanTemp)
+            let spanIndexType: System.Type? = null
+            if (!EmitExpression(Child(idx, 1), out spanIndexType) || spanIndexType != typeof(int)) {
+                return false
+            }
+            _il.Emit(OpCodes.Ldc_I4_1)
+            _il.Emit(OpCodes.Call, readOnlySpanRead.SliceMethod)
+            _il.Emit(OpCodes.Call, readOnlySpanRead.AsBytesMethod)
+            _il.Emit(OpCodes.Call, readOnlySpanRead.ReadMethod)
+            resolvedType = readOnlySpanRead.ElementType
+            return true
+        }
+        if (ColumnarTypeOfPlanner.IsSupportedSpanType(indexedType)) {
+            spanElementType := indexedType.GetGenericArguments()[0]
+            itemGetter := ResolveSpanLikeItemGetter(indexedType)
+            if (itemGetter == null || !ColumnarTypeOfPlanner.IsSupportedElementType(spanElementType)) {
+                return false
+            }
+            spanTemp := _il.DeclareLocal(indexedType)
+            _il.Emit(OpCodes.Stloc, spanTemp)
+            let spanIndexType: System.Type? = null
+            if (!EmitExpression(Child(idx, 1), out spanIndexType) || spanIndexType != typeof(int)) {
+                return false
+            }
+            spanIndexTemp := _il.DeclareLocal(typeof(int))
+            _il.Emit(OpCodes.Stloc, spanIndexTemp)
+            _il.Emit(OpCodes.Ldloca, spanTemp)
+            _il.Emit(OpCodes.Ldloc, spanIndexTemp)
+            _il.Emit(OpCodes.Call, itemGetter)
+            EmitLoadByRefElement(spanElementType)
+            resolvedType = spanElementType
+            return true
+        }
+        if (TryEmitRuntimeIndexerRead(idx, indexedType, out resolvedType)) {
+            return true
+        }
+        if (!ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(indexedType)) {
+            return false
+        }
+        let arrayIndexType: System.Type? = null
+        if (!EmitExpression(indexNode, out arrayIndexType)) {
+            return false
+        }
+        elementType := ColumnarEmitReflectionFacts.RequiredElementType(indexedType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
+        if (arrayIndexType != typeof(int)) {
+            return false
+        }
+        if (!elementType.IsGenericParameter) {
+            elementTypeBuilder := elementType as TypeBuilder
+            if (elementTypeBuilder == null && elementType.IsValueType && !ColumnarTypeOfPlanner.IsSupportedType(elementType)) {
+                return false
+            }
+        }
+        // other element types arrive with their type slices.
+
+        if (elementAddress && !elementType.IsGenericParameter && !IsReferenceWriteLink(elementType)) {
+            _il.Emit(OpCodes.Ldelema, elementType)
+            isAddress = true
+        } else {
+            EmitArrayElementLoad(elementType)
+        }
+        resolvedType = elementType
+        return true
+    }
+
     private func EmitArrayElementLoad(elementType: Type): void {
         if (elementType == typeof(bool)) {
             _il.Emit(OpCodes.Ldelem_U1)
@@ -18374,27 +18391,46 @@ sealed class ColumnarIlEmitter {
         // its own — a call result, a literal, a property read — is not addressable, keeps the spill
         // below, and therefore mutates a copy, which is also what C# does with it.
         addressableStructReceiverType: System.Type? = null
-        if (TryGetAddressableTargetType(receiver, out addressableStructReceiverType) && addressableStructReceiverType != null) {
-            addressableStructBuilder := addressableStructReceiverType as TypeBuilder
-            if (addressableStructBuilder != null) {
-                addressableStructDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, addressableStructBuilder)
-                if (addressableStructDef != null && !addressableStructDef.IsReference) {
-                    let addressableStructMethod: NSharpLang.Compiler.Columnar.ColumnarInstanceMethodDef? = null
-                    if (TrySelectInstanceMethodOnChain(addressableStructDef, memberName, callIdx, out addressableStructMethod) && addressableStructMethod != null && addressableStructMethod.Generics == null) {
-                        if (!EmitAddressOfByRefTarget(receiver, addressableStructReceiverType)) {
-                            return false
-                        }
-                        for addressableArgument := 0; addressableArgument < argCount; addressableArgument++ {
-                            if (!EmitDeclaredCallArgument(Child(callIdx, 1 + addressableArgument), addressableStructMethod.ParamTypes[addressableArgument], true, addressableStructMethod.ParamModifierKinds[addressableArgument])) {
-                                return false
-                            }
-                        }
-                        _il.Emit(OpCodes.Call, addressableStructMethod.Builder)
-                        resolvedClrType = addressableStructMethod.ReturnType
-                        return true
-                    }
-                }
+        let addressableStructMethod: NSharpLang.Compiler.Columnar.ColumnarInstanceMethodDef? = null
+        if (TryGetAddressableTargetType(receiver, out addressableStructReceiverType) && addressableStructReceiverType != null && TrySelectSourceStructMethodByAddress(addressableStructReceiverType, memberName, callIdx, out addressableStructMethod)) {
+            if (!EmitAddressOfByRefTarget(receiver, addressableStructReceiverType)) {
+                return false
             }
+            return EmitSourceStructCallOnAddress(callIdx, addressableStructMethod, argCount, out resolvedClrType)
+        }
+
+        // AN ARRAY ELEMENT IS A VARIABLE WHATEVER SPELLS ITS ARRAY OR ITS INDEX. The arm above decides
+        // addressability BEFORE emitting, from preflight types, and preflight cannot type every
+        // expression the emitter can emit -- `arr[i++]`, `arr[match m { ... }]`, `(t ? a : b)[0]`. Such
+        // a receiver used to fall through to the copy below, so the call ran on a copy of the element.
+        // Here the decision is made by EMITTING: the indexed value first, then -- if it is an sz-array
+        // of a value type -- its index and `ldelema`, the element's own storage, exactly as C# does.
+        // Any other indexed value (a list, a dictionary, a string) leaves the element VALUE, which is a
+        // copy in C# too, and continues as the ordinary instance call.
+        elementReceiver := UnwrapParenthesizedNode(receiver)
+        if (IsElementReceiverAddressedByEmission(elementReceiver)) {
+            let elementIndexedType: System.Type? = null
+            if (!EmitExpression(Child(elementReceiver, 0), out elementIndexedType) || elementIndexedType == null) {
+                return Decline("emit.call.receiver", "call receiver could not be emitted for '" + memberName + "'", receiver)
+            }
+            let elementReceiverType: System.Type? = null
+            let elementIsAddress: bool = false
+            if (!EmitIndexedElement(elementReceiver, elementIndexedType, true, out elementReceiverType, out elementIsAddress) || elementReceiverType == null) {
+                return Decline("emit.call.receiver", "call receiver could not be emitted for '" + memberName + "'", receiver)
+            }
+            if (elementIsAddress) {
+                let elementStructMethod: NSharpLang.Compiler.Columnar.ColumnarInstanceMethodDef? = null
+                if (TrySelectSourceStructMethodByAddress(elementReceiverType, memberName, callIdx, out elementStructMethod)) {
+                    return EmitSourceStructCallOnAddress(callIdx, elementStructMethod, argCount, out resolvedClrType)
+                }
+                // A member this emitter calls on a VALUE (a CLR struct's, an interface's, a generic
+                // method) keeps the copy it took before; the element is loaded from its address.
+                _il.Emit(OpCodes.Ldobj, elementReceiverType)
+            }
+            if (!TryEmitInstanceCall(callIdx, elementReceiverType, memberName, argCount, legacyWholeSubtreePlanning, out resolvedClrType)) {
+                return Decline("emit.call.instance-member", "instance call '" + memberName + "' with " + argCount.ToString() + " argument(s) on '" + (elementReceiverType.Name ?? "?") + "' could not be emitted", callIdx)
+            }
+            return true
         }
 
         // THE TWO HALVES OF AN INSTANCE CALL ARE REPORTED APART. A call that declines here is either a
@@ -18410,6 +18446,63 @@ sealed class ColumnarIlEmitter {
             return Decline("emit.call.instance-member", "instance call '" + memberName + "' with " + argCount.ToString() + " argument(s) on '" + (receiverType.Name ?? "?") + "' could not be emitted", callIdx)
         }
         return true
+    }
+
+    // The non-generic instance method of a SOURCE STRUCT that a call through the receiver's own
+    // address dispatches to: `call`, with the address as `this`.
+    private func TrySelectSourceStructMethodByAddress(receiverType: Type, memberName: string, callIdx: int, out method: ColumnarInstanceMethodDef): bool {
+        method = null
+        receiverBuilder := receiverType as TypeBuilder
+        if (receiverBuilder == null) {
+            return false
+        }
+        receiverDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, receiverBuilder)
+        if (receiverDef == null || receiverDef.IsReference) {
+            return false
+        }
+        let selected: NSharpLang.Compiler.Columnar.ColumnarInstanceMethodDef? = null
+        if (!TrySelectInstanceMethodOnChain(receiverDef, memberName, callIdx, out selected) || selected == null || selected.Generics != null) {
+            return false
+        }
+        method = selected
+        return true
+    }
+
+    // The arguments and the call, with the receiver's ADDRESS already on the stack.
+    private func EmitSourceStructCallOnAddress(callIdx: int, method: ColumnarInstanceMethodDef, argCount: int, out resolvedClrType: Type): bool {
+        resolvedClrType = null
+        for argument := 0; argument < argCount; argument++ {
+            if (!EmitDeclaredCallArgument(Child(callIdx, 1 + argument), method.ParamTypes[argument], true, method.ParamModifierKinds[argument])) {
+                return false
+            }
+        }
+        _il.Emit(OpCodes.Call, method.Builder)
+        resolvedClrType = method.ReturnType
+        return true
+    }
+
+    // Whether a call receiver is an element access whose addressability only EMITTING can settle: an
+    // `obj[index]` that the preflight-typed arm did not address, because preflight could not type its
+    // indexed value or its index, and that may still be a value-type sz-array element. A receiver
+    // preflight types as something else -- a reference element, a non-array, an Index or Range
+    // selector -- keeps its ordinary owner. A `?.` spine skips stores and stays with its own owner.
+    private func IsElementReceiverAddressedByEmission(node: int): bool {
+        if (_nodes.Kind(node) != ColumnarExpressionNodeKind.IndexAccessExpression || _nodes.ChildCount(node) != 2 || NodeSpineReachesNullGuard(node)) {
+            return false
+        }
+        let indexType: System.Type? = null
+        if (TryGetPreflightExpressionType(Child(node, 1), out indexType) && indexType != typeof(int)) {
+            return false
+        }
+        let indexedType: System.Type? = null
+        if (!TryGetPreflightExpressionType(Child(node, 0), out indexedType) || indexedType == null) {
+            return true
+        }
+        if (!ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(indexedType)) {
+            return false
+        }
+        elementType := indexedType.GetElementType()
+        return elementType != null && !elementType.IsGenericParameter && !IsReferenceWriteLink(elementType)
     }
 
     private func TryEmitBoundQualifiedSiblingCall(callIdx: int, target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition, out resolvedClrType: Type): bool {

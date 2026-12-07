@@ -131,3 +131,23 @@ class BumpBox : IBumpable {
         count = count + 1
     }
 }
+
+// An element is storage WHATEVER SPELLS ITS ARRAY OR ITS INDEX: a postfix step, a `match`, a
+// conditional choosing between arrays. The index is evaluated once, before the call.
+class TallyShelf {
+    items: Tally[] = [new Tally(), new Tally(), new Tally()]
+}
+
+class Clicker {
+    clicks: int
+
+    func Click() {
+        clicks = clicks + 1
+    }
+}
+
+func AddAndRead(tallies: Tally[], n: int): int {
+    i := 0
+    tallies[i++].Add(n)
+    return tallies[0].count * 10 + i
+}
