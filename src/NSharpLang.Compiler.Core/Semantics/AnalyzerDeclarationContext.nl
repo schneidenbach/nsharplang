@@ -260,7 +260,7 @@ class AnalyzerDeclarationContext {
         declaredTypeNames = null
         soaEnabledValue = false
         asyncDefaultFamilyValue = AsyncTaskFamily.ValueTask
-        producesExecutableValue = true
+        producesExecutableValue = false
         memberOwners = null
     }
 
@@ -2321,6 +2321,19 @@ class AnalyzerDeclarationContext {
             }
         }
         return null
+    }
+
+    func HasTopLevelLowercaseMain(): bool {
+        for file in files {
+            for declaration in file.Declarations {
+                function := declaration as FunctionDeclaration
+                if function != null && function.Name == "main" {
+                    return true
+                }
+            }
+        }
+
+        return false
     }
 
     func FindFile(filePath: string): AnalyzerDeclarationFileFacts? {

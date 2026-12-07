@@ -101,7 +101,7 @@ other is a compile-time error ([NL416](./errors/NL416.md)) rather than a crash a
 | `func main()` | No arguments, exit code 0. |
 | `func main(args: string[])` | The command-line arguments. |
 | `func main(): int` / `func main(args: string[]): int` | The returned value is the process exit code. |
-| `async func main()` / `async func main(args: string[])` | Awaited to completion; an `int` result is the exit code. |
+| `async func main()` / `async func main(args: string[])` | Awaited to completion; a `Task<int>` result is the exit code. |
 
 `main` cannot be generic and takes no other parameters. A library project has no entry point, so
 there a `main` is an ordinary function of any shape.
