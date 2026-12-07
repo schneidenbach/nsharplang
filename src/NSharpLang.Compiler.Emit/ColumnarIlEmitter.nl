@@ -2398,6 +2398,48 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // THE DELEGATE A LAMBDA WITH NO TARGET TAKES: `Action`/`Func` over its WRITTEN parameter types and
+    // the type its body answers, the same natural type the analyzer gives it. A block body answers
+    // `void` when no `return` in it carries a value (`() => { n++ }` is an `Action`) and otherwise the
+    // join of its returns; a body that is another lambda answers that lambda's own natural delegate,
+    // so `(a: int) => (b: int) => a + b` is a `Func<int, Func<int, int>>`.
+    private func TryInferLambdaDelegateType(lambdaIdx: int, out delegateType: Type): bool {
+        delegateType = null
+        if (ColumnarLambdaNodeFacts.IsAsyncLambda(_nodes.Kind(lambdaIdx)) || _nodes.ChildCount(lambdaIdx) < 1) {
+            return false
+        }
+        let signatureTypes: System.Type[]? = null
+        if (!TryResolveLambdaParameterTypes(lambdaIdx, null, true, out signatureTypes) || signatureTypes == null || !ColumnarCanonicalTypeResolver.SupportsInferredDelegateParameterCount(signatureTypes.Length)) {
+            return false
+        }
+        bodyNode := Child(lambdaIdx, _nodes.ChildCount(lambdaIdx) - 1)
+        let returnType: System.Type? = null
+        if (_nodes.Kind(bodyNode) == ColumnarStatementNodeKind.BlockStatement && !BlockReturnsValue(bodyNode)) {
+            returnType = ColumnarTypeOfPlanner.RequiredVoidType()
+        } else if (!TryPreflightContextualLambdaReturnType(lambdaIdx, signatureTypes, out returnType) || returnType == null) {
+            return false
+        }
+        return ColumnarCanonicalTypeResolver.TryConstructInferredDelegate(signatureTypes, returnType, out delegateType)
+    }
+
+    // Whether any `return` this block itself executes carries a value. A nested lambda's or local
+    // function's returns belong to that body, not this one.
+    private func BlockReturnsValue(node: int): bool {
+        kind := _nodes.Kind(node)
+        if (ColumnarLambdaNodeFacts.IsLambda(kind) || kind == ColumnarStatementNodeKind.LocalFunctionDeclaration) {
+            return false
+        }
+        if (kind == ColumnarStatementNodeKind.ReturnStatement) {
+            return _nodes.ChildCount(node) > 0
+        }
+        for childIndex := 0; childIndex < _nodes.ChildCount(node); childIndex++ {
+            if (BlockReturnsValue(Child(node, childIndex))) {
+                return true
+            }
+        }
+        return false
+    }
+
     // Emit an expression-bodied lambda whose delegate is inferred at a `:=` declaration. `() => 99`
     // has no input types to infer; `(x: int) => x + 1` supplies every input type explicitly. In both
     // cases the synthesized method is defined signature-less, its body emits first to determine the
@@ -2435,6 +2477,22 @@ sealed class ColumnarIlEmitter {
             return false
         }
         inferredBodyNode := lambdaSignature.BodyNode
+        // A BLOCK BODY, OR A BODY THAT IS ITSELF A LAMBDA, has no single expression to emit first and
+        // read the return type off. Its delegate is inferred up front instead (`TryInferLambdaDelegateType`)
+        // and the lambda is then emitted against that delegate by the targeted arm, which already owns
+        // block bodies, nested lambdas and both capture placements.
+        inferredBodyKind := _nodes.Kind(inferredBodyNode)
+        if (inferredBodyKind == ColumnarStatementNodeKind.BlockStatement || ColumnarLambdaNodeFacts.IsLambda(inferredBodyKind)) {
+            let targetDelegateType: System.Type? = null
+            if (!TryInferLambdaDelegateType(lambdaIdx, out targetDelegateType) || targetDelegateType == null) {
+                return DeclineMember("emit.lambda.inferred-return-type", "the return type of the inferred lambda's body could not be determined", lambdaIdx, "lambda")
+            }
+            if (!TryEmitLambdaLiteral(lambdaIdx, targetDelegateType)) {
+                return false
+            }
+            delegateType = targetDelegateType
+            return true
+        }
         captures := ColumnarClosureBindingPlanner.PlanOrderedCaptureSet(
             _nodes,
             _source,
@@ -26942,6 +27000,12 @@ sealed class ColumnarIlEmitter {
         // nothing to bind it and declined at emit after the analyzer had accepted the same program.
         if (_nodes.Kind(signature.BodyNode) == ColumnarStatementNodeKind.BlockStatement) {
             return subEmitter.TryPreflightBlockBodyReturnType(signature.BodyNode, out returnType)
+        }
+
+        // A BODY THAT IS ANOTHER LAMBDA gives that lambda's natural delegate, inferred in the frame
+        // that sees this lambda's parameters (`(a: int) => (b: int) => a + b` reads `a` inside).
+        if (ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(signature.BodyNode))) {
+            return subEmitter.TryInferLambdaDelegateType(signature.BodyNode, out returnType)
         }
 
         return subEmitter.TryGetPreflightExpressionType(signature.BodyNode, out returnType) && returnType != ColumnarTypeOfPlanner.RequiredVoidType() && ColumnarTypeOfPlanner.IsSupportedType(returnType)
