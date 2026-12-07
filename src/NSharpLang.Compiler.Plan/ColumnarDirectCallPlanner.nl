@@ -2652,6 +2652,17 @@ class ColumnarDirectCallPlanner {
 
         externalPlan := ColumnarExternalBindingPlans.GetExplicitGenericStaticCallPlan(ownerName, memberName, TypeNames(typeArguments), TypeNames(argumentTypes))
         if !externalPlan.IsSupported {
+            // A LAMBDA THE ANALYZER CONVERTED CARRIES THE ANALYZER'S DECISION. The catalog above
+            // describes closed calls by argument type names and has no row for a delegate a lambda
+            // became, so `Task.Run<int>(() => 11)` found nothing there. With the converted delegate as
+            // the argument's type, reflected selection over the semantically resolved owner picks the
+            // overload the analyzer chose, so it is not a second, independent guess.
+            if HasAnalyzerConvertedLambdaArgument(nodes, callNode, argumentTypes) {
+                if TryAppendExplicitGenericExternalStaticCall(nodes, source, callNode, rootName, ownerName, memberName, typeArguments, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out resultType) {
+                    ownership = ColumnarDirectCallOwnership.Planned
+                    return true
+                }
+            }
             plan.Rollback(checkpoint)
             return false
         }
@@ -2671,6 +2682,77 @@ class ColumnarDirectCallPlanner {
 
         ownership = ColumnarDirectCallOwnership.Planned
         return true
+    }
+
+    // THE CANDIDATES A CALL WITH AN ANALYZER-CONVERTED LAMBDA MAY BIND: the analyzer's selected
+    // declaration only. A converted delegate type still converts to more than one overload —
+    // `Func<Task<int>>` fits `Run(Func<Task>)` by variance, `Run<TResult>(Func<TResult>)` with
+    // `TResult = Task<int>` and `Run<TResult>(Func<Task<TResult>>)` — and the analyzer already chose
+    // among them by C#'s better-conversion rules. Any other call, or one whose selection matches
+    // none of `candidates`, keeps the full set.
+    static func AnalyzerSelectedRuntimeCandidates(nodes: ColumnarNodeTable, source: string, callNode: int, bindings: ColumnarFragmentBindings, argumentTypes: Type[], candidates: MethodInfo[]): MethodInfo[] {
+        if candidates.Length < 2 || !HasAnalyzerConvertedLambdaArgument(nodes, callNode, argumentTypes) {
+            return candidates
+        }
+        analyzerBinding: AnalyzerInvocationBinding? = null
+        found := TryGetAnalyzerInvocationBinding(nodes, source, callNode, bindings, out analyzerBinding)
+        if !found || analyzerBinding == null || analyzerBinding.ReflectedMethod == null {
+            return candidates
+        }
+        selected := new List<MethodInfo>()
+        for candidate in candidates {
+            matches := false
+            try {
+                matches = ColumnarAnalyzerCallSelection.IsSameDeclaration(candidate, analyzerBinding.ReflectedMethod)
+            } catch ex: NotSupportedException {
+                matches = false
+            } catch ex: InvalidOperationException {
+                matches = false
+            }
+            if matches {
+                selected.Add(candidate)
+            }
+        }
+        if selected.Count == 0 {
+            return candidates
+        }
+        return selected.ToArray()
+    }
+
+    // Whether `method` is one of `candidates` by declaration (a closed generic method is its definition).
+    static func IsAmongCandidates(method: MethodInfo?, candidates: MethodInfo[]): bool {
+        if method == null {
+            return false
+        }
+        for candidate in candidates {
+            matches := false
+            try {
+                matches = ColumnarAnalyzerCallSelection.IsSameDeclaration(method, candidate)
+            } catch ex: NotSupportedException {
+                matches = false
+            } catch ex: InvalidOperationException {
+                matches = false
+            }
+            if matches {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether some written argument is a lambda that `TryGetArgumentTypes` typed as the delegate the
+    // analyzer converted it to (rather than the contextual `Delegate` placeholder).
+    static func HasAnalyzerConvertedLambdaArgument(nodes: ColumnarNodeTable, callNode: int, argumentTypes: Type[]): bool {
+        index := 0
+        while index < argumentTypes.Length && index + 1 < nodes.ChildCount(callNode) {
+            argumentNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, ColumnarNamedArgumentBinder.ArgumentValueNode(nodes, nodes.Child(callNode, index + 1)))
+            argumentType := argumentTypes[index]
+            if argumentNode >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(argumentNode)) && argumentType != null && argumentType != typeof(Delegate) && typeof(Delegate).IsAssignableFrom(argumentType) {
+                return true
+            }
+            index += 1
+        }
+        return false
     }
 
     static func HasBuilderBoundTypeArgument(typeArguments: Type[], bindings: ColumnarFragmentBindings): bool {
@@ -3775,6 +3857,11 @@ class ColumnarDirectCallPlanner {
             // complete applicable set. An ambiguous generic family can still contain members that
             // a non-generic overload beats, and vice versa.
             normalStatic := ordinary
+            allStaticCandidates := runtimeCandidates.Length
+            runtimeCandidates = AnalyzerSelectedRuntimeCandidates(nodes, source, callNode, bindings, argumentTypes, runtimeCandidates)
+            if runtimeCandidates.Length != allStaticCandidates && !IsAmongCandidates(ordinary.Method, runtimeCandidates) {
+                normalStatic = ColumnarOrdinaryRuntimeDirectCallResolver.Empty(ColumnarOrdinaryRuntimeDirectCallStatus.Excluded, lookupType, true)
+            }
             if runtimeCandidates.Length > 0 {
                 combinedStatic := ColumnarRuntimeGenericMethodResolver.ResolveCombinedWithMethodCandidates(lookupType, memberName, argumentTypes, argumentFacts, true, runtimeCandidates)
                 if combinedStatic.IsSelected || combinedStatic.IsAmbiguous {
@@ -4049,6 +4136,11 @@ class ColumnarDirectCallPlanner {
         // extension of the same name exactly as a non-generic instance member does. Generic and
         // non-generic methods are ranked together after each applicable declaration has been closed.
         normalInstance := ordinaryInstance
+        allInstanceCandidates := runtimeCandidates.Length
+        runtimeCandidates = AnalyzerSelectedRuntimeCandidates(nodes, source, callNode, bindings, argumentTypes, runtimeCandidates)
+        if runtimeCandidates.Length != allInstanceCandidates && !IsAmongCandidates(ordinaryInstance.Method, runtimeCandidates) {
+            normalInstance = ColumnarOrdinaryRuntimeDirectCallResolver.Empty(ColumnarOrdinaryRuntimeDirectCallStatus.Excluded, receiverType, false)
+        }
         if runtimeCandidates.Length > 0 {
             combinedInstance := ColumnarRuntimeGenericMethodResolver.ResolveCombinedWithMethodCandidates(receiverType, memberName, argumentTypes, argumentFacts, false, runtimeCandidates)
             if combinedInstance.IsSelected || combinedInstance.IsAmbiguous {
@@ -5605,14 +5697,14 @@ class ColumnarDirectCallPlanner {
 
     // The runtime delegate type the analyzer converted written argument `argumentIndex` to, when it
     // has one and this compilation can name it.
-    static func TryResolveAnalyzerConvertedLambdaType(bindings: ColumnarFragmentBindings, binding: AnalyzerInvocationBinding?, argumentIndex: int, out runtimeType: Type): bool {
+    static func TryResolveAnalyzerConvertedLambdaType(bindings: ColumnarFragmentBindings, scope: ColumnarBindingScopeFacts?, binding: AnalyzerInvocationBinding?, argumentIndex: int, out runtimeType: Type): bool {
         runtimeType = typeof(int)
         converted := ColumnarAnalyzerCallSelection.ArgumentParameterType(binding, argumentIndex)
         if converted == null {
             return false
         }
         resolved: Type = null
-        if !TryResolveAnalyzerRuntimeType(bindings, converted, out resolved) || resolved == null || !IsDelegateValueType(resolved) || resolved.ContainsGenericParameters {
+        if !TryResolveAnalyzerRuntimeType(bindings, scope, converted, out resolved) || resolved == null || !IsDelegateValueType(resolved) || resolved.ContainsGenericParameters {
             return false
         }
         runtimeType = resolved
@@ -5625,7 +5717,7 @@ class ColumnarDirectCallPlanner {
     // type by assembly-qualified identity before anything is constructed over it, because a generic
     // definition from one universe cannot be closed over arguments from another. Everything else —
     // built-in, source and type-parameter types — resolves exactly as a contextual parameter does.
-    static func TryResolveAnalyzerRuntimeType(bindings: ColumnarFragmentBindings, typeInfo: TypeInfo, out runtimeType: Type): bool {
+    static func TryResolveAnalyzerRuntimeType(bindings: ColumnarFragmentBindings, scope: ColumnarBindingScopeFacts?, typeInfo: TypeInfo, out runtimeType: Type): bool {
         runtimeType = null
         if typeInfo == null {
             return false
@@ -5636,7 +5728,7 @@ class ColumnarDirectCallPlanner {
             if metadataType == null {
                 return false
             }
-            mapped := ColumnarAnalyzerCallSelection.RuntimeTypeOf(metadataType)
+            mapped := ColumnarAnalyzerCallSelection.RuntimeTypeOf(metadataType, scope)
             if mapped == null {
                 return false
             }
@@ -5648,7 +5740,7 @@ class ColumnarDirectCallPlanner {
         nullable := typeInfo as NullableTypeInfo
         if nullable != null {
             inner: Type = null
-            innerFound := TryResolveAnalyzerRuntimeType(bindings, nullable.InnerType, out inner)
+            innerFound := TryResolveAnalyzerRuntimeType(bindings, scope, nullable.InnerType, out inner)
             if !innerFound || inner == null {
                 return false
             }
@@ -5664,7 +5756,7 @@ class ColumnarDirectCallPlanner {
         generic := typeInfo as GenericTypeInfo
         if generic != null && generic.GenericDefinition != null {
             definition: Type = null
-            definitionFound := TryResolveAnalyzerRuntimeType(bindings, generic.GenericDefinition, out definition)
+            definitionFound := TryResolveAnalyzerRuntimeType(bindings, scope, generic.GenericDefinition, out definition)
             if !definitionFound || definition == null {
                 return false
             }
@@ -5678,7 +5770,7 @@ class ColumnarDirectCallPlanner {
             index := 0
             while index < arguments.Length {
                 argument: Type = null
-                argumentFound := TryResolveAnalyzerRuntimeType(bindings, generic.TypeArguments[index], out argument)
+                argumentFound := TryResolveAnalyzerRuntimeType(bindings, scope, generic.TypeArguments[index], out argument)
                 if !argumentFound || argument == null {
                     return false
                 }
@@ -5727,7 +5819,7 @@ class ColumnarDirectCallPlanner {
                     TryGetAnalyzerInvocationBinding(nodes, source, callNode, bindings, out analyzerBinding)
                 }
                 convertedType := typeof(int)
-                if TryResolveAnalyzerConvertedLambdaType(bindings, analyzerBinding, index, out convertedType) {
+                if TryResolveAnalyzerConvertedLambdaType(bindings, ColumnarBindingScopeFacts.Of(nodes), analyzerBinding, index, out convertedType) {
                     argumentTypes[index] = convertedType
                     index += 1
                     continue

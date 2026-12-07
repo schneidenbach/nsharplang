@@ -1,7 +1,6 @@
 namespace NSharpLang.Compiler.Columnar
 
 import System
-import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
 import System.Text
@@ -54,6 +53,67 @@ class ColumnarAnalyzerCallSelection {
             return true
         }
         return false
+    }
+
+    // The analyzer's binding for the `new` expression whose columnar node is `newNode`, keyed by the
+    // `new` keyword, which is where the node's span starts.
+    static func TryGetConstructionBinding(semanticModel: SemanticModel?, nodes: ColumnarNodeTable, sourceOffset: int, fileSource: string, newNode: int, out binding: AnalyzerConstructionBinding?): bool {
+        binding = null
+        if semanticModel == null || nodes == null || fileSource == null || newNode < 0 || newNode >= nodes.Kinds.Length {
+            return false
+        }
+
+        sourceFile := new ColumnarSourceFile("", fileSource, 0, ColumnarEmissionPlanner.BuildLineStarts(fileSource))
+        position := ColumnarEmissionPlanner.PositionAt(sourceFile, sourceOffset + nodes.SpanStart(newNode))
+        line: int = position.Line
+        column: int = position.Column
+        selected: AnalyzerConstructionBinding? = null
+        if AnalyzerConstructionBindings.TryGetAt(semanticModel, line, column, out selected) {
+            binding = selected
+            return true
+        }
+        return false
+    }
+
+    // Whether `candidate` is the constructor the analyzer selected, by declaration: the declaring
+    // type's definition and every parameter as the definition spells it.
+    static func IsSameConstructorDeclaration(candidate: ConstructorInfo?, selected: ConstructorInfo?): bool {
+        if candidate == null || selected == null {
+            return false
+        }
+
+        return ConstructorDeclarationKey(candidate) == ConstructorDeclarationKey(selected)
+    }
+
+    static func ConstructorDeclarationKey(constructor: ConstructorInfo): string {
+        definition := constructor
+        declaringType := constructor.DeclaringType
+        if declaringType != null && declaringType.IsGenericType && !declaringType.IsGenericTypeDefinition {
+            openType := declaringType.GetGenericTypeDefinition()
+            for openConstructor in openType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) {
+                if openConstructor.MetadataToken == constructor.MetadataToken {
+                    definition = openConstructor
+                }
+            }
+        }
+
+        builder := new StringBuilder()
+        definitionType := definition.DeclaringType
+        if definitionType != null {
+            builder.Append(TypeKey(GenericDefinitionOf(definitionType)))
+        }
+        builder.Append("::.ctor(")
+        parameters := definition.GetParameters()
+        index := 0
+        while index < parameters.Length {
+            if index > 0 {
+                builder.Append(",")
+            }
+            builder.Append(TypeKey(parameters[index].ParameterType))
+            index += 1
+        }
+        builder.Append(")")
+        return builder.ToString()
     }
 
     // The `(` that opens a call's argument list, scanning from the end of its callee. Only
@@ -169,18 +229,21 @@ class ColumnarAnalyzerCallSelection {
             }
             return "!" + type.GenericParameterPosition.ToString()
         }
-        if type.IsByRef {
-            return TypeKey(type.GetElementType()) + "&"
-        }
-        if type.IsPointer {
-            return TypeKey(type.GetElementType()) + "*"
-        }
-        if type.IsArray {
-            rank := type.GetArrayRank()
-            if rank == 1 && type.Name.EndsWith("[]") {
-                return TypeKey(type.GetElementType()) + "[]"
+        element := type.GetElementType()
+        if element != null {
+            if type.IsByRef {
+                return TypeKey(element) + "&"
             }
-            return TypeKey(type.GetElementType()) + "[" + rank.ToString() + "]"
+            if type.IsPointer {
+                return TypeKey(element) + "*"
+            }
+            if type.IsArray {
+                rank := type.GetArrayRank()
+                if rank == 1 && type.Name.EndsWith("[]") {
+                    return TypeKey(element) + "[]"
+                }
+                return TypeKey(element) + "[" + rank.ToString() + "]"
+            }
         }
         if type.IsGenericType && !type.IsGenericTypeDefinition {
             builder := new StringBuilder()
@@ -202,12 +265,62 @@ class ColumnarAnalyzerCallSelection {
         return type.FullName ?? (type.Namespace + "." + type.Name)
     }
 
-    // The runtime's own copy of a type the analyzer read through its `MetadataLoadContext`, found by
-    // assembly-qualified identity (or, for an assembly loaded under another version, by simple
-    // assembly name and full type name). A type already in the runtime or being built is itself.
+    // The runtime's own copy of a type the analyzer read through its `MetadataLoadContext`. A named
+    // type is first looked up in THIS compilation's reference scan (`scope`), because the process can
+    // hold the same assembly in several load contexts (other workspace members, the compiler's own
+    // dependencies) and only the scan's copy is the one emission binds against. Without a scope, or on
+    // a miss, it is found by assembly-qualified identity, then by simple assembly name and full type
+    // name. A constructed generic, an array and a by-ref are mapped part by part. A type already in the
+    // runtime or being built is itself.
     static func RuntimeTypeOf(metadataType: Type): Type? {
+        return RuntimeTypeOf(metadataType, null)
+    }
+
+    static func RuntimeTypeOf(metadataType: Type, scope: ColumnarBindingScopeFacts?): Type? {
         if metadataType is TypeBuilder || metadataType.Assembly.IsDynamic {
             return metadataType
+        }
+        element := metadataType.GetElementType()
+        if element != null && (metadataType.IsArray || metadataType.IsByRef) {
+            mappedElement := RuntimeTypeOf(element, scope)
+            if mappedElement == null {
+                return null
+            }
+            if metadataType.IsByRef {
+                return mappedElement.MakeByRefType()
+            }
+            if metadataType.Name.EndsWith("[]") {
+                return mappedElement.MakeArrayType()
+            }
+            return mappedElement.MakeArrayType(metadataType.GetArrayRank())
+        }
+        if metadataType.IsGenericType && !metadataType.IsGenericTypeDefinition {
+            mappedDefinition := RuntimeTypeOf(metadataType.GetGenericTypeDefinition(), scope)
+            if mappedDefinition == null {
+                return null
+            }
+            metadataArguments := metadataType.GetGenericArguments()
+            arguments := new Type[](metadataArguments.Length)
+            index := 0
+            while index < metadataArguments.Length {
+                mappedArgument := RuntimeTypeOf(metadataArguments[index], scope)
+                if mappedArgument == null {
+                    return null
+                }
+                arguments[index] = mappedArgument
+                index += 1
+            }
+            try {
+                return mappedDefinition.MakeGenericType(arguments)
+            } catch failure: ArgumentException {
+                return null
+            }
+        }
+        if scope != null {
+            scanned := typeof(object)
+            if scope.TryResolveScannedRuntimeType(metadataType, out scanned) {
+                return scanned
+            }
         }
         qualifiedName := metadataType.AssemblyQualifiedName
         if qualifiedName != null {
@@ -231,6 +344,85 @@ class ColumnarAnalyzerCallSelection {
             }
         }
         return null
+    }
+
+    // An analyzer type as a runtime type, for the shapes that need no lowering context: a reflected
+    // type (mapped out of the metadata load context), a built-in, `T?`, and a construction over a
+    // definition of those shapes. Anything else (a source type, a type parameter) answers false.
+    static func TryResolveRuntimeType(typeInfo: TypeInfo?, scope: ColumnarBindingScopeFacts?, out runtimeType: Type?): bool {
+        runtimeType = null
+        if typeInfo == null {
+            return false
+        }
+
+        reflected := typeInfo as ReflectionTypeInfo
+        if reflected != null {
+            metadataType := reflected.Type
+            if metadataType == null {
+                return false
+            }
+            mapped := RuntimeTypeOf(metadataType, scope)
+            runtimeType = mapped
+            return mapped != null
+        }
+
+        builtIn := AnalyzerWellKnownTypeFacts.BuiltInRuntimeClrType(typeInfo)
+        if builtIn != null {
+            runtimeType = builtIn
+            return true
+        }
+
+        nullable := typeInfo as NullableTypeInfo
+        if nullable != null {
+            inner: Type? = null
+            innerFound := TryResolveRuntimeType(nullable.InnerType, scope, out inner)
+            if !innerFound || inner == null {
+                return false
+            }
+            if !inner.IsValueType {
+                runtimeType = inner
+                return true
+            }
+            nullableArguments := new Type[](1)
+            nullableArguments[0] = inner
+            runtimeType = ColumnarTypeOfPlanner.RequiredNullableDefinition().MakeGenericType(nullableArguments)
+            return true
+        }
+
+        generic := typeInfo as GenericTypeInfo
+        if generic == null || generic.GenericDefinition == null {
+            return false
+        }
+        definition: Type? = null
+        definitionFound := TryResolveRuntimeType(generic.GenericDefinition, scope, out definition)
+        if !definitionFound || definition == null {
+            return false
+        }
+        openDefinition: Type = definition
+        if definition.IsGenericType && !definition.IsGenericTypeDefinition {
+            openDefinition = definition.GetGenericTypeDefinition()
+        }
+        if !openDefinition.IsGenericTypeDefinition || openDefinition.GetGenericArguments().Length != generic.TypeArguments.Count {
+            return false
+        }
+        arguments := new Type[](generic.TypeArguments.Count)
+        index := 0
+        while index < arguments.Length {
+            argument: Type? = null
+            argumentFound := TryResolveRuntimeType(generic.TypeArguments[index], scope, out argument)
+            if !argumentFound || argument == null {
+                return false
+            }
+            arguments[index] = argument
+            index += 1
+        }
+        try {
+            closed := openDefinition.MakeGenericType(arguments)
+            runtimeType = closed
+            return closed != null
+        } catch failure: ArgumentException {
+            return false
+        }
     }
 
     // The type the analyzer converted written argument `argumentIndex` to, or null.

@@ -4141,6 +4141,7 @@ sealed class ColumnarIlEmitter {
         if (ColumnarLambdaNodeFacts.ArgumentsCarryLambda(_nodes, callIdx, argCount)) {
             applicable := 0
             let chosen: NSharpLang.Compiler.Columnar.ColumnarExplicitGenericCallSelection? = null
+            fitting := new List<NSharpLang.Compiler.Columnar.ColumnarExplicitGenericCallSelection>()
             for closed in ColumnarExplicitRuntimeGenericMethodResolver.Candidates(lookupType, memberName, typeArguments, argCount, expectedStatic, _structRegistry.Values) {
                 fits := true
                 for a := 0; a < argCount; a++ {
@@ -4152,10 +4153,30 @@ sealed class ColumnarIlEmitter {
                 if (fits) {
                     applicable = applicable + 1
                     chosen = closed
+                    fitting.Add(closed)
                 }
             }
             if (applicable == 1 && chosen != null) {
                 return chosen
+            }
+
+            // MORE THAN ONE FITS BY ARITY, so the lambda's BODY decides — and the analyzer already
+            // decided it: `Task.Run<int>(() => { return 7 })` fits `Func<int>` and `Func<Task<int>>`
+            // alike by shape, and only the analyzer knows the body returns an `int`. Its selection is
+            // followed by declaration; without one the choice is still refused, never guessed.
+            let analyzerBinding: AnalyzerInvocationBinding? = null
+            if (applicable > 1 && TryGetAnalyzerInvocationBinding(callIdx, out analyzerBinding) && analyzerBinding != null && analyzerBinding.ReflectedMethod != null) {
+                let analyzerChosen: NSharpLang.Compiler.Columnar.ColumnarExplicitGenericCallSelection? = null
+                selectedCount := 0
+                for candidate in fitting {
+                    if (IsAnalyzerSelectedDeclaration(candidate.Method, analyzerBinding.ReflectedMethod)) {
+                        selectedCount = selectedCount + 1
+                        analyzerChosen = candidate
+                    }
+                }
+                if (selectedCount == 1 && analyzerChosen != null) {
+                    return analyzerChosen
+                }
             }
 
             // A contextual lambda has no independent type for the scored fallback below. In
@@ -26940,6 +26961,16 @@ sealed class ColumnarIlEmitter {
         }
     }
 
+    private static func IsAnalyzerSelectedConstructor(candidate: System.Reflection.ConstructorInfo?, selected: System.Reflection.ConstructorInfo?): bool {
+        try {
+            return ColumnarAnalyzerCallSelection.IsSameConstructorDeclaration(candidate, selected)
+        } catch ex: NotSupportedException {
+            return false
+        } catch ex: InvalidOperationException {
+            return false
+        }
+    }
+
     private func TryGetAnalyzerInvocationBinding(callIdx: int, out binding: AnalyzerInvocationBinding?): bool {
         binding = null
         return ColumnarAnalyzerCallSelection.TryGetInvocationBinding(_context.SemanticModelForCurrentFile(), _nodes, _source, 0, _source, callIdx, out binding)
@@ -27002,9 +27033,22 @@ sealed class ColumnarIlEmitter {
     // lambda's inputs depend on.
     private func TryRunContextualInference(callIdx: int, binding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding, argCount: int): bool {
         resolved := new bool[argCount]
+        // A LAMBDA THE ANALYZER CONVERTED IS AN ARGUMENT OF THAT DELEGATE TYPE, but only for the
+        // declaration the analyzer selected: its converted delegate (`Func<Task<int>>` for
+        // `async () => await Task.FromResult(3)`) answers the inference the lambda's body would
+        // otherwise have to be preflighted for, and preflight cannot type every body (an `await`).
+        let analyzerBinding: AnalyzerInvocationBinding? = null
+        analyzerConverted := TryGetAnalyzerInvocationBinding(callIdx, out analyzerBinding) && analyzerBinding != null && analyzerBinding.ReflectedMethod != null && IsAnalyzerSelectedDeclaration(binding.Candidate.Method, analyzerBinding.ReflectedMethod)
         for a := 0; a < argCount; a++ {
             argNode := UnwrapParenthesizedNode(Child(callIdx, 1 + a))
             if (ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(argNode))) {
+                let convertedType: System.Type? = null
+                if (analyzerConverted && ColumnarAnalyzerCallSelection.TryResolveRuntimeType(ColumnarAnalyzerCallSelection.ArgumentParameterType(analyzerBinding, a), ColumnarBindingScopeFacts.Of(_nodes), out convertedType) && convertedType != null && typeof(Delegate).IsAssignableFrom(convertedType) && !convertedType.ContainsGenericParameters) {
+                    if (!ColumnarContextualExtensionInference.TryUnifyArgument(binding, a, convertedType)) {
+                        return false
+                    }
+                    resolved[a] = true
+                }
                 continue
             }
             let groupParameterTypes: System.Type[]? = null
@@ -27350,6 +27394,18 @@ sealed class ColumnarIlEmitter {
             return false
         }
 
+        // A DELEGATE CREATION EXPRESSION (`new Predicate<int>(x => x < 0)`, `new Func<int>(MakeInt)`)
+        // is its one argument converted to the delegate type, exactly as the analyzer typed it. The
+        // delegate's metadata constructor is the runtime's `(object, IntPtr)` pair and is never a
+        // candidate for a written argument, so the argument is emitted AS the delegate instead.
+        if (argCount == 1 && constructedType != typeof(MulticastDelegate) && typeof(MulticastDelegate).IsAssignableFrom(constructedType)) {
+            if (!EmitDeclaredCallArgument(Child(callIdx, 1), constructedType, true)) {
+                return false
+            }
+            columnarResolvedType = constructedType
+            return true
+        }
+
         lookupType := constructedType
         closedTypeArguments := System.Array.Empty<Type>()
         rebindOntoClosedType := false
@@ -27633,6 +27689,27 @@ sealed class ColumnarIlEmitter {
         if (applicable.Count == 1) {
             chosenParameterTypes = applicableParameterTypes[0]
             return true
+        }
+
+        // TWO OR MORE CONSTRUCTORS ACCEPT THE WRITTEN SHAPE, and the analyzer already chose among
+        // them with every argument typed — including a lambda, which preflight cannot type at all:
+        // `new Timer(_ => done.Set(), null, 10, -1)` fits the `int`, `long`, `uint` and `TimeSpan`
+        // period pairs by shape alone. Its selection is followed by declaration.
+        let analyzerBinding: AnalyzerConstructionBinding? = null
+        if (ColumnarAnalyzerCallSelection.TryGetConstructionBinding(_context.SemanticModelForCurrentFile(), _nodes, 0, _source, callIdx, out analyzerBinding) && analyzerBinding != null && analyzerBinding.ReflectedConstructor != null) {
+            analyzerIndex := -1
+            matches := 0
+            for c := 0; c < applicable.Count; c++ {
+                if (IsAnalyzerSelectedConstructor(applicable[c], analyzerBinding.ReflectedConstructor)) {
+                    analyzerIndex = c
+                    matches = matches + 1
+                }
+            }
+            if (matches == 1 && analyzerIndex >= 0) {
+                chosen = applicable[analyzerIndex]
+                chosenParameterTypes = applicableParameterTypes[analyzerIndex]
+                return true
+            }
         }
 
         argumentTypes := new Type[argCount]
