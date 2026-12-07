@@ -95,21 +95,12 @@ sealed class ColumnarIlEmitter {
     private readonly _il: ILGenerator
     private readonly _modifiedMemberReferences: ColumnarModifiedMemberReferenceLedger
     private readonly _codePlan: ColumnarCodePlan
-    // Successful string-concatenation nodes have a context-independent raw result. Memoize them
-    // within one outer query so a left-associated chain is walked once instead of re-expanded at
-    // every parent. Other raw queries can depend on scoped flow or receiver facts and stay uncached.
-    private readonly _preflightRawTypeCache: Dictionary<int, Type>
-    private readonly _preflightRawTypeInProgress: HashSet<int>
-    private _preflightRawTypeDepth: int
-    // THE TWO OPERANDS OF THE BINARY WHOSE RAW TYPE IS BEING ANSWERED. The lifted-operator probe and
-    // the ordinary binary probe each ask both operand types, and nothing between the two asks changes
-    // the facts an operand is typed from, so the second ask takes the first answer. Entries live only
-    // while their parent's question is open: outside it an operand may be asked under other scoped
-    // facts, which is why the general memo above stays limited to string concatenation. Without this
-    // a left-associated `a + a + ... + a` that the planner declines re-typed its left spine twice per
-    // level, doubling preflight time per operand (#439).
-    private readonly _preflightOperandScope: HashSet<int>
-    private readonly _preflightOperandTypes: Dictionary<int, (Success: bool, Type: Type?)>
+    // Preflight repeatedly reads the same operands before the emitter writes any IL. Reuse both
+    // types and refusals within that emission state. A nested query may parse an interpolation
+    // into a different node table or open a null-conditional chain and ask for its unlifted type.
+    private readonly _preflightStableTypes: Dictionary<(Nodes: ColumnarNodeTable, Revision: int, Root: int, Node: int), (Success: bool, Type: Type?)>
+    private readonly _preflightInProgress: HashSet<(Nodes: ColumnarNodeTable, Revision: int, Root: int, Node: int)>
+    private readonly _preflightStamp: ColumnarPreflightStamp
     private readonly _siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>
     private _siblingCallFacts: Dictionary<string, ColumnarSiblingCallFacts>?
     // The null-conditional chains in flight: the node whose wrapper is open, and the stack of labels the
@@ -573,11 +564,9 @@ sealed class ColumnarIlEmitter {
         _preserveNullableNode = -1
         _neverReturningCallStatements = new HashSet<int>()
         _codePlan = new ColumnarCodePlan()
-        _preflightRawTypeCache = new Dictionary<int, Type>()
-        _preflightRawTypeInProgress = new HashSet<int>()
-        _preflightRawTypeDepth = 0
-        _preflightOperandScope = new HashSet<int>()
-        _preflightOperandTypes = new Dictionary<int, (Success: bool, Type: Type?)>()
+        _preflightStableTypes = new Dictionary<(Nodes: ColumnarNodeTable, Revision: int, Root: int, Node: int), (Success: bool, Type: Type?)>()
+        _preflightInProgress = new HashSet<(Nodes: ColumnarNodeTable, Revision: int, Root: int, Node: int)>()
+        _preflightStamp = new ColumnarPreflightStamp()
         _locals = new Dictionary<string, LocalBuilder>(StringComparer.Ordinal)
         _loopLabels = new Stack<(Break: Label, Continue: Label, ProtectedDepth: int, FinallyDepth: int)>()
         _bodyRoot = -1
@@ -24368,67 +24357,80 @@ sealed class ColumnarIlEmitter {
     private func TryGetPreflightExpressionTypeRaw(node: int, out columnarResolvedType: Type): bool {
         node = UnwrapParenthesizedNode(node)
         columnarResolvedType = null
-        memoizeStringConcat := _nodes.Kind(node) == ColumnarExpressionNodeKind.BinaryExpression && ColumnarNodeTextFacts.Text(_nodes, _source, node) == "+"
-        isRootWalk := _preflightRawTypeDepth == 0
-        if (isRootWalk) {
-            _preflightRawTypeCache.Clear()
-            _preflightRawTypeInProgress.Clear()
-            _preflightOperandScope.Clear()
-            _preflightOperandTypes.Clear()
+        if (_preflightInProgress.Count == 0) {
+            ScopeStablePreflightAnswers()
         }
 
-        let cachedType: System.Type? = null
-        if (memoizeStringConcat && _preflightRawTypeCache.TryGetValue(node, out cachedType) && cachedType != null) {
-            columnarResolvedType = cachedType
-            return true
+        key := (Nodes: _nodes, Revision: _nodes.ChildRevision, Root: _nullConditionalRoot, Node: node)
+        let cached: (Success: bool, Type: Type?) = (Success: false, Type: null)
+        if (_preflightStableTypes.TryGetValue(key, out cached)) {
+            columnarResolvedType = cached.Type
+            return cached.Success
         }
-        let operandAnswer: (Success: bool, Type: Type?) = (Success: false, Type: null)
-        if (_preflightOperandTypes.TryGetValue(node, out operandAnswer)) {
-            columnarResolvedType = operandAnswer.Type
-            return operandAnswer.Success
-        }
-        if (memoizeStringConcat && !_preflightRawTypeInProgress.Add(node)) {
+        if (!_preflightInProgress.Add(key)) {
             return false
         }
 
-        leftOperand := -1
-        rightOperand := -1
-        if (_nodes.Kind(node) == ColumnarExpressionNodeKind.BinaryExpression && _nodes.ChildCount(node) == 2) {
-            leftOperand = UnwrapParenthesizedNode(Child(node, 0))
-            rightOperand = UnwrapParenthesizedNode(Child(node, 1))
-            _preflightOperandScope.Add(leftOperand)
-            _preflightOperandScope.Add(rightOperand)
-        }
-        _preflightRawTypeDepth++
         let resolvedType: System.Type? = null
         let success: bool = false
         try {
             success = TryGetPreflightExpressionTypeRawUncached(node, out resolvedType)
         } finally {
-            _preflightRawTypeDepth--
-            if (leftOperand >= 0) {
-                _preflightOperandScope.Remove(leftOperand)
-                _preflightOperandScope.Remove(rightOperand)
-                _preflightOperandTypes.Remove(leftOperand)
-                _preflightOperandTypes.Remove(rightOperand)
-            }
+            _preflightInProgress.Remove(key)
         }
-        if (_preflightOperandScope.Contains(node)) {
-            _preflightOperandTypes[node] = (Success: success, Type: resolvedType)
-        }
-        if (memoizeStringConcat && success && resolvedType == typeof(string)) {
-            _preflightRawTypeCache[node] = resolvedType
-        }
-        if (memoizeStringConcat) {
-            _preflightRawTypeInProgress.Remove(node)
-        }
+        _preflightStableTypes[key] = (Success: success, Type: resolvedType)
         columnarResolvedType = resolvedType
-
-        if (isRootWalk) {
-            _preflightRawTypeCache.Clear()
-            _preflightRawTypeInProgress.Clear()
-        }
         return success
+    }
+
+    // Drops the stable raw answers when any of the emission state they were taken under has moved.
+    private func ScopeStablePreflightAnswers() {
+        maps := new object?[](16)
+        counts := new int[](16)
+        maps[0] = _locals
+        counts[0] = _locals.Count
+        maps[1] = _liftedLocals
+        counts[1] = _liftedLocals.Count
+        maps[2] = _boxedCaptures
+        counts[2] = _boxedCaptures == null ? 0 : _boxedCaptures.Count
+        maps[3] = _paramOrdinals
+        counts[3] = _paramOrdinals.Count
+        maps[4] = _paramTypes
+        counts[4] = _paramTypes.Count
+        maps[5] = _narrowedNonNull
+        counts[5] = _narrowedNonNull.Count
+        maps[6] = _tupleNamesByVariable
+        counts[6] = _tupleNamesByVariable.Count
+        maps[7] = _labeledTypeByVariable
+        counts[7] = _labeledTypeByVariable.Count
+        maps[8] = _labeledContextByVariable
+        counts[8] = _labeledContextByVariable.Count
+        maps[9] = _visibleLocalFuncs
+        counts[9] = _visibleLocalFuncs.Count
+        maps[10] = _localFuncs
+        counts[10] = _localFuncs == null ? 0 : _localFuncs.Count
+        maps[11] = _genericLocalFuncs
+        counts[11] = _genericLocalFuncs == null ? 0 : _genericLocalFuncs.Count
+        maps[12] = _enclosingBindingNames
+        counts[12] = _enclosingBindingNames.Count
+        maps[13] = _siblingCallFacts
+        counts[13] = _siblingCallFacts == null ? 0 : _siblingCallFacts.Count
+        maps[14] = _liftedCandidates
+        counts[14] = _liftedCandidates == null ? 0 : _liftedCandidates.Count
+        maps[15] = _typeParameters
+        counts[15] = _typeParameters.Count
+        scalars := new int[](6)
+        scalars[0] = _il.ILOffset
+        scalars[1] = _nullConditionalRoot
+        scalars[2] = _preserveNullableNode
+        scalars[3] = _overflowCheckingEnabled ? 1 : 0
+        scalars[4] = _bodyRoot
+        scalars[5] = _nodes.ChildRevision
+        if (_preflightStamp.Matches(_nodes, _source, scalars, maps, counts)) {
+            return
+        }
+        _preflightStableTypes.Clear()
+        _preflightStamp.Capture(_nodes, _source, scalars, maps, counts)
     }
 
     // A target-typed zero or throw arm can still have a natural conditional type when its other arm
@@ -34152,5 +34154,54 @@ sealed class ColumnarIlEmitter {
             chosenDefaultTexts = ctor.DefaultTexts
         }
         return chosenCtor != null
+    }
+}
+
+// THE EMISSION STATE A STABLE RAW PREFLIGHT ANSWER HOLDS FOR (see `_preflightStableTypes`). The IL
+// offset is the emitter's progress; the binding, flow and callable maps are held by reference identity,
+// because a scope may swap one for a saved copy, and by size, because a declaration or a retired
+// binding changes it; the open `?.` root, the preserved-nullable node and the checked context are held
+// as they are.
+sealed class ColumnarPreflightStamp {
+    private _captured: bool
+    private _nodes: ColumnarNodeTable?
+    private _source: string?
+    private _scalars: int[]
+    private _maps: object?[]
+    private _counts: int[]
+
+    constructor() {
+        _captured = false
+        _nodes = null
+        _source = null
+        _scalars = new int[](0)
+        _maps = new object?[](0)
+        _counts = new int[](0)
+    }
+
+    func Matches(nodes: ColumnarNodeTable, source: string, scalars: int[], maps: object?[], counts: int[]): bool {
+        if (!_captured || !Object.ReferenceEquals(_nodes, nodes) || !Object.ReferenceEquals(_source, source) || _scalars.Length != scalars.Length || _maps.Length != maps.Length || _counts.Length != counts.Length) {
+            return false
+        }
+        for i := 0; i < scalars.Length; i++ {
+            if (_scalars[i] != scalars[i]) {
+                return false
+            }
+        }
+        for i := 0; i < maps.Length; i++ {
+            if (!Object.ReferenceEquals(_maps[i], maps[i]) || _counts[i] != counts[i]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func Capture(nodes: ColumnarNodeTable, source: string, scalars: int[], maps: object?[], counts: int[]) {
+        _captured = true
+        _nodes = nodes
+        _source = source
+        _scalars = scalars
+        _maps = maps
+        _counts = counts
     }
 }

@@ -60,3 +60,23 @@ test "a 300-operand lifted nullable addition lifts null through the chain" {
 test "a 400-operand subtraction chain as a call argument is typed for overload selection" {
     assert ArgumentChain400(2) == 796
 }
+
+test "a 300-link chain on a source generic class keeps the value through every link" {
+    assert GenericSourceChain300(42) == 42
+    assert GenericSourceChainInGenericFunction200<string>("kept") == "kept"
+    assert GenericSourceChainInGenericFunction200<int>(7) == 7
+}
+
+test "a 500-operand chain of coalesce operands takes each fallback or value" {
+    assert CoalesceSum500(null) == 1000
+    assert CoalesceSum500(3) == 1500
+}
+
+test "a 400-operand chain of interpolated string lengths sums every length" {
+    assert InterpolationLengthSum400(7) == 400
+    assert InterpolationLengthSum400(-12) == 1200
+}
+
+test "an await at the head of a 400-operand chain adds every operand after it" {
+    assert AwaitHeadSum400(2).Result == 801
+}
