@@ -11,7 +11,7 @@ import NSharpLang.Compiler.Ast
 // than five spellings of one. An ANONYMOUS UNION is covered arm-by-arm through ASSIGNABILITY (a
 // `string` pattern covers a `string` arm), a DECLARED UNION case-by-case through NAMES, an ENUM
 // member-by-member through names AND literal values, a NULLABLE by the two-element set
-// {null, present}, and everything else by the mere presence of a catch-all. The order of the five
+// {null, present}, and everything else by its VALUES (`AnalyzerMatchValueSpace`). The order of the five
 // tests is behaviour: an anonymous union is asked FIRST, and a declared union is asked before the
 // generic instantiation of one, because a closed `Result<int>` is a `GenericTypeInfo` that only
 // becomes a union once its definition is resolved.
@@ -117,8 +117,11 @@ class AnalyzerMatchExhaustiveness {
             return
         }
 
-        // Everything else has no closed set of alternatives to enumerate, so the only thing that can
-        // make it exhaustive is an unguarded catch-all. The FIRST one wins and the walk stops.
+        // Everything else has no declared cases, so its alternatives are its VALUES: `true`/`false`,
+        // an integer range, the literals a `string` arm spells and the rest. An unguarded catch-all
+        // settles it at once; otherwise the value-space walk looks for a value no unguarded arm
+        // matches, and one it finds is NL501 — a `match` that can fall through would throw at run
+        // time, which is exactly what the construct promises never happens.
         for matchCase in matchExpression.Cases {
             if matchCase.Guard != null {
                 continue
@@ -130,6 +133,39 @@ class AnalyzerMatchExhaustiveness {
                 return
             }
         }
+
+        CheckValueSpace(matchExpression, valueType)
+    }
+
+    // A scrutinee whose type the analysis could not settle is already reported elsewhere, so it
+    // gets no second, guessed diagnostic here.
+    func CheckValueSpace(matchExpression: MatchExpression, valueType: TypeInfo) {
+        if BuiltInTypes.IsUnknown(valueType) || BuiltInTypes.Is(valueType, BuiltInTypes.Never) {
+            return
+        }
+
+        valueSpace := new AnalyzerMatchValueSpace(typeResolverValue, assignabilityValue)
+        uncovered := valueSpace.FindUncoveredValue(matchExpression, valueType)
+        if uncovered == null {
+            matchExpression.IsExhaustive = true
+            return
+        }
+
+        typeText := TypeText(valueType)
+        if uncovered == "_" {
+            // A FLOATING-POINT SCRUTINEE HAS ONE VALUE NO RELATIONAL ARM CAN NAME: `NaN` compares
+            // false with everything, so `< 1.0` and `>= 1.0` between them still leave it unmatched —
+            // the same gap C# reports as CS8509 ("e.g. 'double.NaN'").
+            floatingHint := ""
+            if typeText == "double" || typeText == "float" {
+                floatingHint = " (relational arms never match NaN)"
+            }
+
+            diagnosticsValue.Report(ErrorCode.NonExhaustiveMatch, "This match on '" + typeText + "' doesn't cover every value — a value none of its arms names is not matched" + floatingHint, matchExpression.Line, matchExpression.Column, "Add a wildcard `_` arm (or a binding such as `other => ...`) for the values the other arms do not name.", MatchKeywordLength())
+            return
+        }
+
+        diagnosticsValue.Report(ErrorCode.NonExhaustiveMatch, "This match on '" + typeText + "' doesn't cover every value — missing: " + uncovered, matchExpression.Line, matchExpression.Column, "Add an arm for `" + uncovered + "`, or a wildcard `_` arm. A `when` guard never counts toward coverage, because it can be false.", MatchKeywordLength())
     }
 
     // AN ARM WRITTEN AFTER A CATCH-ALL IS DEAD CODE, AND THE COMPILER NEVER MENTIONED IT.

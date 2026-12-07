@@ -724,9 +724,10 @@ test "an anonymous union's catch-all binding covers it, and a guarded type test 
     assert harness.Errors.Count == 1
 }
 
-test "a scrutinee with no closed alternative set is exhaustive only through a catch-all" {
-    // The fifth question. There is nothing to enumerate, so the walk looks for a catch-all and
-    // NEVER reports — an `int` match with no wildcard is simply not marked exhaustive.
+test "a scalar scrutinee is exhaustive through a catch-all, and REPORTS a value no arm covers" {
+    // The fifth question. A catch-all settles it; without one, the value space is measured and a
+    // value no unguarded arm matches is named. This was silent before (GitHub #305): an `int` or
+    // `bool` match with a gap compiled and threw "No matching case" at run time.
     harness := MatchExhaustivenessDefault()
 
     withCatchAll := MatchOf(MatchArms2(
@@ -735,18 +736,83 @@ test "a scrutinee with no closed alternative set is exhaustive only through a ca
     ))
     harness.Exhaustiveness.Check(withCatchAll, BuiltInTypes.Int)
     assert withCatchAll.IsExhaustive
+    assert harness.Errors.Count == 0
 
     without := MatchOf(MatchArms1(
         MatchArm(new LiteralPattern(new IntLiteralExpression("1", 1, 1), 1, 1))
     ))
     harness.Exhaustiveness.Check(without, BuiltInTypes.Int)
     assert !without.IsExhaustive
+    assert harness.Errors.Count == 1
+    assert harness.Errors[0].Code == ErrorCode.NonExhaustiveMatch
+    assert harness.Errors[0].Message.Contains("missing: 0")
+}
 
+test "a GUARDED catch-all never covers a scalar, so the match is reported" {
+    harness := MatchExhaustivenessDefault()
     guardedOnly := MatchOf(MatchArms1(MatchGuardedArm(MatchIdent("_"))))
     harness.Exhaustiveness.Check(guardedOnly, BuiltInTypes.Int)
     assert !guardedOnly.IsExhaustive
+    assert harness.Errors.Count == 1
+    assert harness.Errors[0].Code == ErrorCode.NonExhaustiveMatch
+    assert harness.Errors[0].Suggestion != null
+    suggestion: string = harness.Errors[0].Suggestion ?? ""
+    assert suggestion.Contains("never counts toward coverage")
+}
 
+test "a bool is covered by `true` and `false`, and a missing one is NAMED" {
+    harness := MatchExhaustivenessDefault()
+    both := MatchOf(MatchArms2(
+        MatchArm(new LiteralPattern(new BoolLiteralExpression(true, 1, 1), 1, 1)),
+        MatchArm(new LiteralPattern(new BoolLiteralExpression(false, 1, 1), 1, 1))
+    ))
+    harness.Exhaustiveness.Check(both, BuiltInTypes.Bool)
+    assert both.IsExhaustive
     assert harness.Errors.Count == 0
+
+    onlyTrue := MatchOf(MatchArms1(MatchArm(new LiteralPattern(new BoolLiteralExpression(true, 1, 1), 1, 1))))
+    harness.Exhaustiveness.Check(onlyTrue, BuiltInTypes.Bool)
+    assert !onlyTrue.IsExhaustive
+    assert MatchOnlyMessage(harness.Errors).Contains("missing: false")
+}
+
+test "relational arms that tile an int's range ARE exhaustive, and a gap between them is named" {
+    harness := MatchExhaustivenessDefault()
+    tiled := MatchOf(MatchArms3(
+        MatchArm(new RelationalPattern("<", new IntLiteralExpression("0", 1, 1), 1, 1)),
+        MatchArm(new LiteralPattern(new IntLiteralExpression("0", 1, 1), 1, 1)),
+        MatchArm(new RelationalPattern(">", new IntLiteralExpression("0", 1, 1), 1, 1))
+    ))
+    harness.Exhaustiveness.Check(tiled, BuiltInTypes.Int)
+    assert tiled.IsExhaustive
+    assert harness.Errors.Count == 0
+
+    gap := MatchOf(MatchArms2(
+        MatchArm(new RelationalPattern("<", new IntLiteralExpression("0", 1, 1), 1, 1)),
+        MatchArm(new RelationalPattern(">", new IntLiteralExpression("0", 1, 1), 1, 1))
+    ))
+    harness.Exhaustiveness.Check(gap, BuiltInTypes.Int)
+    assert !gap.IsExhaustive
+    assert MatchOnlyMessage(harness.Errors).Contains("missing: 0")
+}
+
+test "`not 0` and `0` cover an int between them" {
+    harness := MatchExhaustivenessDefault()
+    complement := MatchOf(MatchArms2(
+        MatchArm(new NotPattern(new LiteralPattern(new IntLiteralExpression("0", 1, 1), 1, 1), 1, 1)),
+        MatchArm(new LiteralPattern(new IntLiteralExpression("0", 1, 1), 1, 1))
+    ))
+    harness.Exhaustiveness.Check(complement, BuiltInTypes.Int)
+    assert complement.IsExhaustive
+    assert harness.Errors.Count == 0
+}
+
+test "a string has no enumerable value space, so only a catch-all covers it" {
+    harness := MatchExhaustivenessDefault()
+    literalOnly := MatchOf(MatchArms1(MatchArm(new LiteralPattern(new StringLiteralExpression("a", 1, 1), 1, 1))))
+    harness.Exhaustiveness.Check(literalOnly, BuiltInTypes.String)
+    assert !literalOnly.IsExhaustive
+    assert MatchOnlyMessage(harness.Errors).Contains("a value none of its arms names")
 }
 
 test "the declared-union resolution answers a bare union under NO substitution" {
@@ -897,14 +963,19 @@ test "the legal orders stay SILENT" {
     assert last.Errors.Count == 0
 
     // A GUARD makes an arm conditional, so a guarded catch-all dominates nothing.
+    // The match is not exhaustive (no unguarded arm covers anything but `1`), so NL501 is the only
+    // report — never NL502 for the literal below the guarded binding.
     guarded := MatchExhaustivenessDefault()
     guarded.Exhaustiveness.Check(MatchOf(MatchArms2(MatchGuardedArmAt(MatchIdentAt("big", 3, 9)), MatchArmAt(MatchLiteralAt("1", 4, 9)))), BuiltInTypes.Int)
-    assert guarded.Errors.Count == 0
+    assert guarded.Errors.Count == 1
+    assert guarded.Errors[0].Code == ErrorCode.NonExhaustiveMatch
 
-    // A DOTTED name is a union case, not a binding, and covers only itself.
+    // A DOTTED name is a union case, not a binding, and covers only itself — again a gap, never a
+    // dominated arm.
     dotted := MatchExhaustivenessDefault()
     dotted.Exhaustiveness.Check(MatchOf(MatchArms2(MatchArmAt(MatchIdentAt("Result.Success", 3, 9)), MatchArmAt(MatchLiteralAt("1", 4, 9)))), BuiltInTypes.Int)
-    assert dotted.Errors.Count == 0
+    assert dotted.Errors.Count == 1
+    assert dotted.Errors[0].Code == ErrorCode.NonExhaustiveMatch
 
     // A single arm has nothing below it.
     single := MatchExhaustivenessDefault()

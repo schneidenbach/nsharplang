@@ -5,7 +5,7 @@ title: Pattern Matching
 
 # Pattern Matching in N#
 
-N# provides powerful pattern matching with compile-time exhaustiveness checking for discriminated unions.
+N# provides powerful pattern matching with compile-time exhaustiveness checking for every `match` — unions, enums, nullables, `bool`, integers and tuples of them.
 
 ## Table of Contents
 
@@ -395,6 +395,31 @@ value := match response {
 }
 ```
 
+### Scalars and tuples
+
+The same rule holds for a `bool`, an integer type, a `char` and a tuple of them: the unguarded arms
+have to cover every value the type can hold. Relational patterns that tile the range count, so no
+wildcard is needed here:
+
+```n#
+bracket := match age {
+    < 13 => "child",
+    < 20 => "teen",
+    < 65 => "adult",
+    >= 65 => "senior"
+}
+
+both := match (a, b) {
+    (true, true) => 1,
+    (true, false) => 2,
+    (false, _) => 3
+}
+```
+
+A gap is a compile-time error that names a value no arm matches — `match n { < 0 => …, > 0 => … }`
+reports `missing: 0`. A `when` guard never counts toward coverage, and a `string`, `double` or
+class scrutinee needs a catch-all. See [NL501](./errors/NL501.md).
+
 ### Using Wildcard to Opt-Out
 
 ```n#
@@ -691,7 +716,7 @@ switch (value) {
 ```
 
 Use `match` for:
-- Discriminated unions (exhaustiveness checking)
+- Discriminated unions, enums and scalars (exhaustiveness checking)
 - Complex pattern matching
 - Expression-based flow
 
