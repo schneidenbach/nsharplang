@@ -178,6 +178,10 @@ test "an unhandled expression throws" {
 }
 
 test "a for-initializer that is neither a declaration nor an expression throws InvalidCastException" {
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-hard-cast-user-type); this spelling waits only
+    // on the pinned seed and can be collapsed to `(B)o` to a user reference type, throwing
+    // `InvalidCastException` on mismatch at the next reseed.
+    //
     // The C# spelled this as a hard cast, so the observable type is `InvalidCastException` and not
     // the `InvalidOperationException` the other unhandled arms raise. The type is reproduced; the
     // message is this owner's own, because a hard cast to a user-declared reference type declines

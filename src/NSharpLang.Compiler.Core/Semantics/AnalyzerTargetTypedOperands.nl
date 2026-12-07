@@ -183,6 +183,10 @@ class AnalyzerTargetTypedOperands {
     // operand has been walked, so `Begin` names the form and stops. A node that is none of the four
     // answers `unknown` and takes no steps.
     //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-omit-default-free-instance-static); this
+    // spelling waits only on the pinned seed and can be collapsed to call omitting a defaulted parameter
+    // (free, instance, static; constructor: S-omit-default-ctor-local) at the next reseed.
+    //
     // THE THREE ARITIES ARE WRITTEN OUT rather than defaulted, which is the columnar backend's
     // standing rule for a call that omits a defaulted parameter: the estate's own contracts call
     // this with one argument and with two, and a defaulted third would decline their emission.

@@ -2,6 +2,10 @@ namespace NSharpLang.Cli.Commands
 
 // THE `nlc env` OPTION AND TEXT-LINE KERNELS.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage T-console-setout); this spelling waits only on the
+// pinned seed and can be collapsed to `Console.SetOut(writer)` in a `.tests.nl` (and S-bcl-Console.SetOut) at
+// the next reseed.
+//
 // The kernel half of `EnvCommandKernels_SummarizesOptions`, deleted from `tests/CliCommandTests.cs`.
 // The three rows that body made about the SHIPPED command — exit code 0, a silent stderr and
 // `Usage: nlc env [options]` on stdout — are not spellable here, because `Console.SetOut` declines

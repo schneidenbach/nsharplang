@@ -3216,6 +3216,10 @@ class ColumnarParserRecovery {
         return types
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-null-list-argument); this spelling waits only
+    // on the pinned seed and can be collapsed to nullable-list local `props: List<string>? = null` passed to
+    // a constructor at the next reseed.
+    //
     // Parser.cs ParseUnionDeclaration body (:1179): the union-case loop. Each case is a bare name with an
     // optional `{ prop: type, … }` payload; the loop resets panic after EnsureProgress and reports the
     // union-specific missing-'}' (NL106) on the union diagnostic span. Assumes the '{' is next.
@@ -3883,6 +3887,9 @@ class ColumnarParserRecovery {
         rightParen := ConsumeToken(TokenType.RightParen, "Expected ')'", ")")
         // Parser.cs :1986
         tupleSpan := SpanFromTokensSingleLine(leftParen, rightParen)
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-set-index-prop-prop); this spelling waits
+        // only on the pinned seed and can be collapsed to `elements[0].Type.Span = s` at the next reseed.
+        //
         // Parser.cs :1988-1992: a single UNNAMED element unwraps to the inner type (its span reset to the
         // whole parenthesized extent), NOT a TupleTypeReference. The inner type is bound to a LOCAL before the
         // span set — the columnar backend declines a property assignment through a list-index + property chain
@@ -5162,6 +5169,10 @@ class ColumnarParserRecovery {
             return new ForStatement(null, null, null, new ForeachStatement(loopVariable, collection, body, line, column), line, column)
         }
 
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-member-ceiling-heavy); this spelling waits
+        // only on the pinned seed and can be collapsed to add a member function to a class at the "per-class
+        // member ceiling" at the next reseed.
+        //
         // `for <name>: <Type> in <collection>` — the ANNOTATED loop variable. The decision is a pure
         // bounded lookahead (the same scan the cast disambiguation uses) rather than a commit on
         // `Identifier :`, so a C-style header whose initializer happens to be annotated still reaches
@@ -9586,6 +9597,10 @@ class ColumnarParserRecovery {
     // than a tuple / parenthesized expression. N# has no first-class Func values, so Parser.cs's nested
     // scan closures are lowered to methods over two explicit scan-state fields (ScanPosition, ScanSplit).
     // No cursor mutation, no diagnostics.
+    //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-member-ceiling-heavy); this spelling waits
+    // only on the pinned seed and can be collapsed to add a member function to a class at the "per-class
+    // member ceiling" at the next reseed.
     //
     // THE CAST OPERAND MUST BEGIN ON THE CLOSING PAREN'S OWN LINE. N# has NO statement terminator
     // ("no semicolons" is a documented promise), so a newline between the `)` and the next token is a

@@ -257,6 +257,9 @@ func AttrEnum(name: string, memberName: string): EnumTypeInfo {
     return new EnumTypeInfo(declaration)
 }
 
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-set-peek-index); this spelling waits only on the
+// pinned seed and can be collapsed to `harness.Scopes.Peek().Types[k] = v` at the next reseed.
+//
 // A type the scope stack can find by name. The scope is bound to a local first: the recorded
 // chained-write gotcha refuses `stack.Peek().Types[k] = v`.
 func AttrDeclare(harness: AttributeHarness, name: string, declared: TypeInfo) {

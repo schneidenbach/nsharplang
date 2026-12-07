@@ -342,6 +342,10 @@ test "a closed generic keeps its stripped name, its converted arguments and its 
 }
 
 func NullabilityStringComparisonType(): Type {
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-StringComparison); this spelling waits
+    // only on the pinned seed and can be collapsed to `typeof(StringComparison)` (external enum) at the next
+    // reseed.
+    //
     // `typeof` over an external enum is off the columnar surface; the canonical identity is.
     resolved := Type.GetType("System.StringComparison, System.Private.CoreLib")
     if resolved == null {

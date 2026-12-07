@@ -281,6 +281,9 @@ test "capture set does not capture a name absent from the enclosing scope" {
 
 // WHERE A LAMBDA'S SYNTHESIZED METHOD GOES WHEN ITS OWN BODY DECIDES ITS RETURN TYPE.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage C-lambda-inferred-this); this spelling waits only on
+// the pinned seed and can be collapsed to `f := () => this.Value` at the next reseed.
+//
 // `f := () => this.Value` names no delegate target, so the method is defined SIGNATURE-LESS and gets
 // its return type after the body is emitted. That is the only thing that differs from a targeted
 // lambda: the PLACEMENT question is the same one, and asking it only on the targeted path is why the

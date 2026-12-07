@@ -1349,6 +1349,10 @@ class AnalyzerFunctionBodies {
         return definition == readOnlyListDefinition
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-IEnumerable); this spelling waits only
+    // on the pinned seed and can be collapsed to `typeof(IEnumerable)`, `typeof(IEnumerator)`,
+    // `typeof(IAsyncEnumerable<int>)` at the next reseed.
+    //
     // A SEQUENCE TYPE'S RUNTIME IDENTITY BY NAME. The spelling is forced rather than chosen, exactly
     // as `AnalyzerLoopSequence` records: the pinned toolset DECLINES `typeof` on several of these in
     // every spelling tried, so all of them are named through `Type.GetType` — one door for the whole

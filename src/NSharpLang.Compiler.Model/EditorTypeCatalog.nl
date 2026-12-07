@@ -287,6 +287,10 @@ class EditorTypeCatalog {
         results.Add(offerable)
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-Comparer.Create-lambda); this spelling
+    // waits only on the pinned seed and can be collapsed to `Comparer<int>.Create((x, y) => …)`,
+    // `Array.Sort(arr, comparer)`, `l.Sort((a, b) => a - b)` at the next reseed.
+    //
     // ORDERED BY THE POLICY OWNER'S COMPARATOR, by insertion. `Comparer<T>.Create` takes a lambda and
     // a lambda over an external delegate is off the columnar surface, so the sort is spelled out —
     // the same route `AnalyzerReferenceLoadReport` took before the ranged `Array.Sort` overload

@@ -41,6 +41,10 @@ class DocumentSymbolHandler: DocumentSymbolHandlerBase {
 
         logger.LogDebug("Document symbol request for {Uri}", uri)
 
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-lsflip2-nullcond-call-arg); this spelling
+        // waits only on the pinned seed and can be collapsed to `F(doc.X, doc.Text?.Split('\n'))` inline
+        // (analog) at the next reseed.
+        //
         // COMPILER: lsflip-2. Written inline the call declines at
         // `emit.call.static-member-unmodeled`.
         sourceLines := doc.Text?.Split('\n')
@@ -84,6 +88,9 @@ class DocumentSymbolHandler: DocumentSymbolHandlerBase {
         }
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-lsflip3-external-enum-simple-name); this
+    // spelling waits only on the pinned seed and can be collapsed to the natural spelling at the next reseed.
+    //
     // COMPILER: lsflip-3. The returned enum is named IN FULL although `SymbolKind` is unambiguous
     // in this file: the simple name declines at `emit.return.expression` here.
     static func toSymbolKind(kind: NSharpLang.Compiler.CodeIntelligence.EditorSymbolKind): OmniSharp.Extensions.LanguageServer.Protocol.Models.SymbolKind {

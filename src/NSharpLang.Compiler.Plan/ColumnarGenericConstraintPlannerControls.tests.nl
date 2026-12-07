@@ -451,6 +451,10 @@ class ConstraintControlsHostileMapState {
 // planner out local without relying on an unmodelled Stind_Ref opcode in the fixture itself.
 class ConstraintControlsHostileMapRuntime {
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-ref-param-wrapped-line); this spelling waits
+    // only on the pinned seed and can be collapsed to `ref value: T` starting its own line of a wrapped
+    // parameter list at the next reseed.
+    //
     // `ref`, not `out`: the row reads what the planner's own out local held on the way IN
     // (`InitialOut`), which an `out` parameter may not. Both are the same `Type[]&` in metadata.
     // COMPILER: a `ref` parameter that starts its own line of a wrapped parameter list does not

@@ -111,6 +111,9 @@ class ColumnarInstanceMethodDef {
     DoesNotReturn: bool
     // The `[DoesNotReturnIf(bool)]` each parameter carries, in declaration order — see DoesNotReturn.
     ParameterDoesNotReturnIf: int[]
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-method-returning-named-tuple-member); this
+    // spelling waits only on the pinned seed and can be collapsed to `T.Pair().Min` at the next reseed.
+    //
     // The return type AS WRITTEN, tuple element labels and all, or null. A `ValueTuple` erases the
     // labels at the IL level, so a caller that writes `pair.Min` needs the declaration's spelling to
     // rewrite the access onto `Item1`. Free functions have carried this since named tuples landed; a

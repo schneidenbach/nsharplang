@@ -17,6 +17,10 @@ import System.Collections.Generic
 // `TokenType`. A `tests/native` project is bounded to PRIMITIVE-argument subject calls, so none of
 // that can cross; `Lexer.nl` is a file of THIS project, and the estate reaches it directly.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-omit-default-free-instance-static); this spelling
+// waits only on the pinned seed and can be collapsed to call omitting a defaulted parameter (free, instance,
+// static; constructor: S-omit-default-ctor-local) at the next reseed.
+//
 // WHAT THE PROBE MEASURED. Every risky shape in the deleted file was carried by one probe file
 // before a line of contract was written -- the `List<Token>` indexer, every `Token` member, string
 // data holding escaped quotes / backslashes / `$`-interpolations / triple quotes / char literals,

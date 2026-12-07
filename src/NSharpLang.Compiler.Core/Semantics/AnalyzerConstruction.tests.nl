@@ -1080,6 +1080,10 @@ func ConstructionInterface(name: string): InterfaceTypeInfo {
     return new InterfaceTypeInfo(name, 1, 1, false, ConstructionEmptyTypeReferences(), ConstructionEmptyTypeParameters(), ConstructionEmptyMembers(), ConstructionEmptyNestedTypes())
 }
 
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage C-static-class-typeof-in-reflection); this spelling
+// waits only on the pinned seed and can be collapsed to `typeof(Math).GetMethod("Abs", …)` at the next
+// reseed.
+//
 // `typeof` of a STATIC class does not emit in this toolset — it is the `abstract sealed` SHAPE, not
 // the assembly — so the CLR type arrives through `Type.GetType`, which is the estate's door. The
 // names must be CORE-LIBRARY names: `System.Console` lives in its own assembly and `Type.GetType`

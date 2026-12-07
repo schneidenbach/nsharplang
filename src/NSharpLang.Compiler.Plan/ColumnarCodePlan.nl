@@ -132,6 +132,10 @@ class ColumnarCodePlanContract {
         return 13
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-null-into-type-array-cell); this spelling
+    // waits only on the pinned seed and can be collapsed to `arr[0] = null` into a `Type?[]` at the next
+    // reseed.
+    //
     // A private runtime type is the unsealed fragment sentinel because stage-0 cannot lower a
     // null assignment into a Type[] cell. It can never be a language expression result.
     static func UnsealedFragmentResultType(): Type {

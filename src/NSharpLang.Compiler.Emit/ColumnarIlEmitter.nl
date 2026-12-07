@@ -22,6 +22,10 @@ type ColumnarTypeParameterDictionary = Dictionary<string, Type>
 /// the columnar statement/expression tables with no object AST. Grown from the original stage-4 spike into the
 /// production columnar backend; unsupported shapes return false (a precise decline — never a silent fallback).
 /// </summary>
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage M-out-flow-nonnull-and); this spelling waits only on
+// the pinned seed and can be collapsed to `field: T? = null; if owner != null && TryFind(d, out field) {
+// field.Length }` (callee `out found: string`) at the next reseed.
+//
 // COMPILER: a local declared with an `out` parameter's own non-null type (`let owner: T = null`) is a
 // front-door fix, not a spelling of intent: the flow analysis does not yet carry an `out` write made by
 // the RIGHT operand of `&&`/`||` past a narrowing left operand (`owner != null && TryFind(name, out
@@ -15338,6 +15342,10 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = typeof(JsonValueKind)
                 return true
             }
+            // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-nameof-nested-bcl-type); this spelling
+            // waits only on the pinned seed and can be collapsed to
+            // `nameof(JsonElement.ArrayEnumerator.Current)` at the next reseed.
+            //
             // COMPILER: `nameof(JsonElement.ArrayEnumerator.Current)` is refused (NL303: the analyzer does not
             // resolve a member through a nested BCL type inside `nameof`), so the enumerators' member names
             // here and in the `MoveNext` arm are written as their literal names.
@@ -20921,6 +20929,10 @@ sealed class ColumnarIlEmitter {
         if (fallbackType == null || leftType != typeof(object)) {
             return false
         }
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-void); this spelling waits only on
+        // the pinned seed and can be collapsed to `typeof(void)`, `typeof(IDisposable)`
+        // (S-typeof-IDisposable) at the next reseed.
+        //
         // `System.Void` is spelled by name because `typeof(void)` is not a backend type shape.
         if (fallbackType.FullName == "System.Void") {
             return false
@@ -30896,6 +30908,9 @@ sealed class ColumnarIlEmitter {
     // receiver reaches an instance body through a temp copy, so an address into its field would be an
     // address into the copy. A reference type shares its storage, and a constructor body has the real
     // thing.
+    //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-OpCodes.Ldsflda); this spelling waits only
+    // on the pinned seed and can be collapsed to `OpCodes.Ldsflda` at the next reseed.
     //
     // A STATIC field is deliberately not answered here. Its address is `ldsflda`, and this compiler's
     // own source cannot yet spell `OpCodes.Ldsflda`: the pinned stage-0 SDK that builds Compiler.Core

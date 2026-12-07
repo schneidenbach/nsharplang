@@ -555,6 +555,10 @@ static class ProgramCommands {
         return result.Text
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-yield-iterator); this spelling waits only on
+    // the pinned seed and can be collapsed to `func* Files(): IEnumerable<string> { yield … }` at the next
+    // reseed.
+    //
     // The C# was an iterator (`yield return`), and its one caller consumed it with `.ToArray()`
     // immediately. An iterator body of this shape declines at emit.iterator.unsupported-shape
     // (census-briefs/CLI2-COMPILER-BLOCKERS.md, cli4), so the same walk fills a list in the same

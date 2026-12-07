@@ -12,6 +12,9 @@ import NSharpLang.Compiler.Ast
 // `AnalyzerWriteTargets`, `AnalyzerAttributeValidator`, `FormatterWalk`), and no C# owner reaches it
 // at all.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage T-with-table); this spelling waits only on the
+// pinned seed and can be collapsed to `test "…" with (value: int, expected: int) [ … ]` at the next reseed.
+//
 // WHY THIS ESTATE AND NOT A `tests/native` PROJECT. A `tests/native/*` project reaches its subject
 // through a `dll:` dependency, and a dependency-assembly ENUM MEMBER is not emittable from there:
 // `op: UnaryOperator = UnaryOperator.Negate` declines at `emit.typed-local.initializer`, the same

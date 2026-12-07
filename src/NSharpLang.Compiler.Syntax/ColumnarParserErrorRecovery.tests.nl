@@ -57,6 +57,10 @@ import NSharpLang.Compiler.Ast
 // are reported with a span INSIDE the hole; `ParseFileAst` order is recording order, not position
 // order; and the reserved-keyword-after-dot hint contains a DOUBLE SPACE.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-Task.Run); this spelling waits only on the
+// pinned seed and can be collapsed to `Task.Run(() => 42)`, `Stopwatch.StartNew()`, `Environment.TickCount64`
+// at the next reseed.
+//
 // THE ONE THING THE DELETED FILE STATED THAT THIS FILE DOES NOT, MEASURED AND NAMED.
 // `Parser_MalformedTableDrivenTest_TerminatesWithErrors` wrapped the parse in
 // `Task.Run(...)` + `Wait(TimeSpan.FromSeconds(10))`, so a lost no-progress guard failed FAST
