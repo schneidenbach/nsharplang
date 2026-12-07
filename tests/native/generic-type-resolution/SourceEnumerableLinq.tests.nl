@@ -1,5 +1,6 @@
 namespace NSharpLang.GenericTypeResolution.SourceEnumerable
 
+import System.Collections
 import System.Collections.Generic
 import System.Linq
 
@@ -50,4 +51,15 @@ test "a value-type element closes the slot as well" {
     assert numbers.Sum() == 10
     assert numbers.Max() == 6
     assert numbers.Where(n => n > 5).Count() == 1
+}
+
+test "a constructed generic class fulfills both sequence interfaces with its own element type" {
+    bag := new GenericBag<BagItem>()
+    bag.Add(new BagItem())
+    typed: IEnumerable<BagItem> = bag
+    assert typed.First().Value == 7
+    untyped: IEnumerable = bag
+    e := untyped.GetEnumerator()
+    assert e.MoveNext()
+    assert ((BagItem)e.Current).Value == 7
 }

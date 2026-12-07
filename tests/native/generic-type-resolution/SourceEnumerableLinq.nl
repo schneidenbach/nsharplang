@@ -52,3 +52,25 @@ func MakeBag(): Bag {
     bag.Add("bb")
     return bag
 }
+
+class GenericBag<T>: IEnumerable<T> {
+    items: List<T> = new List<T>()
+
+    func Add(value: T) {
+        items.Add(value)
+    }
+
+    func GetEnumerator(): IEnumerator<T> {
+        generic: IEnumerable<T> = items
+        return generic.GetEnumerator()
+    }
+
+    func IEnumerable.GetEnumerator(): IEnumerator {
+        untyped: IEnumerable = items
+        return untyped.GetEnumerator()
+    }
+}
+
+class BagItem {
+    Value: int = 7
+}
