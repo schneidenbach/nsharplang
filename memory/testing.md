@@ -1134,7 +1134,9 @@ with `dotnet-stack`):
 3. **The columnar parse was O(declarations x file tokens)**: every per-declaration kernel sized its
    scratch by the WHOLE FILE. `ColumnarIlEmitter.nl` (585 functions, 191,000 tokens) allocated 57 GB to
    parse, mostly large-object-heap arrays. Scratch is now sized by the declaration's own extent
-   (`ColumnarDeclarationScratchCapacity`): 1.1 GB.
+   (`ColumnarDeclarationScratchCapacity`): 1.1 GB. That extent is an ESTIMATE, not a bound (a parse
+   writes more rows than tokens: #444), so every scratch write is checked (`ColumnarScratch.Write`)
+   and a short estimate is grown by the parse's owner -- see `memory/components/parser.md`.
 4. **Type-name misses asked every reference**: `ExternalAssemblyScan.FindExactType` asked each of ~180
    catalog entries in turn, and a `MetadataLoadContext` miss costs ~6 us (it builds and discards a
    `TypeLoadException`), so a name no reference declares cost ~1 ms -- ~60% of the remaining emit. Each

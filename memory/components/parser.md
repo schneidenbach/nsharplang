@@ -235,6 +235,25 @@ call, assignment target, `?.`, index). It is a LEAF in `AstChildrenCore` — its
 `TypeReference`, not an `Expression` — which is why `LinterWalk` tracks its type reference
 explicitly, exactly as it does for `typeof`.
 
+**Columnar parse scratch is estimated, checked and grown -- never trusted (#444, #462).** Every
+columnar kernel writes rows into preallocated scratch columns. No token count bounds those rows: a
+parse writes MORE rows than tokens (`x = x + 1` is five tokens and six nodes) and a rewound speculative
+parse leaves rows behind, so `min(4 * (extent + 1) + 64, count + 1)`, written unchecked as if it
+were a bound, let nine reassignments in a small file's `main` write past the node table. That sizing
+stays as the first-try ESTIMATE (dropping the whole-file term cost Compiler.Model's emit parse 12%
+more allocation), and `ColumnarDeclarationScratch.nl` now owns the discipline that makes it safe: every write is `ColumnarScratch.Write(column, row, value)` and every up-front
+room check `ColumnarScratch.Require(column, rows)`, both throwing `ColumnarScratchExhaustedException`
+past the end; every capacity is `ColumnarScratch.Capacity(estimate)`, scaled by a thread-local growth
+scale. The owners of a parse -- `ColumnarProgramInputBuilder.TryBuild` (one file),
+`TryBuildExpressionNodeTable`, and the emitter's `TryParseInterpolationExpressionHole` -- open a growth
+scope, catch the exhaustion, roll back the decline trace (`ColumnarDeclineTrace.Mark`/`RollbackTo`),
+double the scale and parse again. Every column grows with the one scale, so each retry makes progress;
+a capacity that would overflow `int` is an InvalidOperation, never a wrap. The lexer's token columns
+are the one place sized by a PROOF instead (raw tokens <= L + 1, expanded stream <= 3(L + 1)), checked
+once by `Require` at the tokenizer entry. A new kernel must write only through `ColumnarScratch.Write`
+and size only through `ColumnarScratch.Capacity`; a raw `column[i] = v` or `new T[](count + 1)` in a
+`ColumnarParser*Kernels.nl` file is a bug.
+
 **The columnar backend re-parses source with its own kernels, so the rule exists twice.**
 `CompilerServices/ColumnarParserKernels.nl` carries `ScanTypeArgsClose` and the same two two-line
 predicates over it — `IsGenericTypeReceiverArgs`, the `.`-closed twin of `IsGenericCallTypeArgs` —
