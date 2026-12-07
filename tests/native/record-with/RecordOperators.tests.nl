@@ -45,6 +45,14 @@ record OperatorBox<T> {
     Value: T
 }
 
+record OperatorAnimal {
+    Legs: int = 4
+}
+
+record OperatorDog : OperatorAnimal {
+    Age: int
+}
+
 class OperatorOuter {
     record Inner {
         V: int
@@ -72,6 +80,21 @@ test "reference record equality operators handle null on either side" {
     assert n == null
     assert !(a == null)
     assert a != null
+}
+
+test "a base and a derived record are never equal under == in either order" {
+    animal: OperatorAnimal = new OperatorAnimal { }
+    dog: OperatorAnimal = new OperatorDog { Age: 3 }
+    assert !(animal == dog)
+    assert !(dog == animal)
+    assert animal != dog
+    assert dog != animal
+
+    sameDog: OperatorAnimal = new OperatorDog { Age: 3 }
+    olderDog: OperatorAnimal = new OperatorDog { Age: 4 }
+    assert dog == sameDog
+    assert !(dog == olderDog)
+    assert animal == new OperatorAnimal { }
 }
 
 test "record struct equality operators compare values" {

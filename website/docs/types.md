@@ -1184,7 +1184,8 @@ older := person with { Age: 31 }
 
 Records compare by value. `==` and `!=` call the record's `Equals`, so two records with the same
 member values are equal even when they are different objects, and `null` compares equal only to
-`null`. A record prints its type name and its public members, in declaration order, the way C#
+`null`. A record and an instance of a record derived from it are never `==`, in either order, even
+when every member they share is equal. A record prints its type name and its public members, in declaration order, the way C#
 does:
 
 ```n#

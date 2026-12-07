@@ -132,10 +132,16 @@ class ColumnarRecordValueMemberPlanner {
     // selects them, and another assembly's C# sees the same operators a C# record has. A record that
     // declares its own `==` keeps it.
     //
-    // A record CLASS calls `object.Equals(object, object)`, which is exactly the rule above over the
-    // record's virtual `Equals(object)`. A record STRUCT calls its own `Equals(object)` through a
-    // constrained call on the left operand's address with the right operand boxed — the synthesized
-    // `Equals` when the record has one, and the user's when it declares its own.
+    // A record CLASS is `left` and `right` the same reference (True), either one null (False), then —
+    // unless the record declares its own `Equals` — the two runtime types the same (C#'s
+    // `EqualityContract`), then the left operand's virtual `Equals(object)`. The runtime-type test keeps
+    // `==` symmetric across record inheritance: a base and a derived record held as the base type are
+    // never equal, in either order, whatever the left operand's `Equals` would say about a subclass.
+    // A record that declares its own `Equals` gets exactly `object.Equals(left, right)` over it, as C#
+    // calls a user-declared `Equals` without the contract test. A record STRUCT has no subclasses; it
+    // calls its own `Equals(object)` through a constrained call on the left operand's address with the
+    // right operand boxed — the synthesized `Equals` when the record has one, and the user's when it
+    // declares its own.
     static func EmitRecordEqualityOperators(def: ColumnarStructDef) {
         if def.StaticMethods.ContainsKey("op_Equality") || def.StaticMethods.ContainsKey("op_Inequality") {
             return
@@ -160,9 +166,13 @@ class ColumnarRecordValueMemberPlanner {
         method.DefineParameter(2, ParameterAttributes.None, "right")
         il := method.GetILGenerator()
         if def.IsReference {
-            il.Emit(OpCodes.Ldarg_0)
-            il.Emit(OpCodes.Ldarg_1)
-            il.Emit(OpCodes.Call, StaticObjectEqualsMethod())
+            if UserDeclaresEquals(def) {
+                il.Emit(OpCodes.Ldarg_0)
+                il.Emit(OpCodes.Ldarg_1)
+                il.Emit(OpCodes.Call, StaticObjectEqualsMethod())
+            } else {
+                EmitRecordClassEqualityBody(il)
+            }
         } else {
             il.Emit(OpCodes.Ldarga_S, (byte)0)
             il.Emit(OpCodes.Ldarg_1)
@@ -180,6 +190,57 @@ class ColumnarRecordValueMemberPlanner {
         overloads := new List<ColumnarStaticMethodDef>()
         overloads.Add(definition)
         def.StaticMethods[name] = overloads
+    }
+
+    static func UserDeclaresEquals(def: ColumnarStructDef): bool {
+        if def.RecordEquals != null {
+            return false
+        }
+        return def.Methods.ContainsKey("Equals") || def.MethodOverloads.ContainsKey("Equals")
+    }
+
+    // `ldarg.0; ldarg.1; beq T; ldarg.0; brfalse F; ldarg.1; brfalse F; ldarg.0; callvirt GetType;
+    //  ldarg.1; callvirt GetType; call Type.op_Equality; brfalse F; ldarg.0; ldarg.1;
+    //  callvirt Equals(object); br D; T: ldc.i4.1; br D; F: ldc.i4.0; D:` — leaves the bool on the stack.
+    static func EmitRecordClassEqualityBody(il: ILGenerator) {
+        returnTrue := il.DefineLabel()
+        returnFalse := il.DefineLabel()
+        done := il.DefineLabel()
+        getType := InstanceObjectMethod("GetType", 0)
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Beq, returnTrue)
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Brfalse, returnFalse)
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Brfalse, returnFalse)
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Callvirt, getType)
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Callvirt, getType)
+        il.Emit(OpCodes.Call, TypeEqualityOperator())
+        il.Emit(OpCodes.Brfalse, returnFalse)
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Callvirt, InstanceObjectMethod("Equals", 1))
+        il.Emit(OpCodes.Br, done)
+        il.MarkLabel(returnTrue)
+        il.Emit(OpCodes.Ldc_I4_1)
+        il.Emit(OpCodes.Br, done)
+        il.MarkLabel(returnFalse)
+        il.Emit(OpCodes.Ldc_I4_0)
+        il.MarkLabel(done)
+    }
+
+    static func TypeEqualityOperator(): MethodInfo {
+        parameterTypes := new Type[](2)
+        parameterTypes[0] = typeof(Type)
+        parameterTypes[1] = typeof(Type)
+        method := typeof(Type).GetMethod("op_Equality", parameterTypes)
+        if method == null {
+            throw new InvalidOperationException("System.Type.op_Equality(Type, Type) was not found.")
+        }
+        return method
     }
 
     // A RECORD PRINTS ITS MEMBERS: `Point { X = 1, Y = 2 }`, and `Point { }` with none to print — the
