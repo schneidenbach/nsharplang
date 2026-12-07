@@ -24,3 +24,7 @@ test "an array literal of awaited elements in an async body (#429)" {
     assert await mixedAwaitedArraySum() == 24
     assert await awaitedStringArray() == "abc"
 }
+
+test "a comment before an argument list preserves the selected overload (#321)" {
+    assert await taskRunWithComment() == 7
+}

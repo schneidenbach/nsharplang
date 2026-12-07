@@ -27,7 +27,7 @@ class ColumnarAnalyzerCallSelection {
 
     // The analyzer's binding for the call whose columnar node is `callNode`. The analyzer keys a call
     // by its `(` token, and the columnar call node's span is its callee's, so the parenthesis is
-    // found by scanning forward from the callee over whitespace and a balanced type-argument list.
+    // found by scanning forward from the callee over trivia and a balanced type-argument list.
     // `sourceOffset` is where `nodes`' spans start in the file `source` belongs to: zero for a
     // whole-file table.
     static func TryGetInvocationBinding(semanticModel: SemanticModel?, nodes: ColumnarNodeTable, source: string, sourceOffset: int, fileSource: string, callNode: int, out binding: AnalyzerInvocationBinding?): bool {
@@ -117,7 +117,7 @@ class ColumnarAnalyzerCallSelection {
     }
 
     // The `(` that opens a call's argument list, scanning from the end of its callee. Only
-    // whitespace and one `<...>` type-argument list may stand between them; anything else means the
+    // trivia and one `<...>` type-argument list may stand between them; anything else means the
     // node is not a parenthesised call and there is no position to ask about.
     static func FindArgumentListStart(source: string, start: int): int {
         if start < 0 {
@@ -128,6 +128,23 @@ class ColumnarAnalyzerCallSelection {
         index := start
         while index < source.Length {
             character := source[index]
+            if character == '/' && index + 1 < source.Length {
+                if source[index + 1] == '*' {
+                    end := source.IndexOf("*/", index + 2, StringComparison.Ordinal)
+                    if end < 0 {
+                        return -1
+                    }
+                    index = end + 2
+                    continue
+                }
+                if source[index + 1] == '/' {
+                    index += 2
+                    while index < source.Length && source[index] != '\n' && source[index] != '\r' {
+                        index += 1
+                    }
+                    continue
+                }
+            }
             if character == '<' {
                 depth += 1
             } else if character == '>' {

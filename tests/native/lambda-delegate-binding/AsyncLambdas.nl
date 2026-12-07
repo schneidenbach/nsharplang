@@ -75,3 +75,9 @@ async func awaitedStringArray(): string {
     ws := [await word("a"), "b", await word("c")]
     return ws[0] + ws[1] + ws[2]
 }
+
+// Trivia between the generic argument list and the call is legal and does not change binding.
+async func taskRunWithComment(): int {
+    t := Task.Run<int> /* (not the argument list) */ (() => { return 7 })
+    return await t
+}
