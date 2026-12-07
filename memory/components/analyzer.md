@@ -5420,20 +5420,22 @@ indexed receivers and async-iterator expressions now have runtime coverage in `a
   (a parameterless `GetAsyncEnumerator` from `ColumnarForeachLoopPlanner.FindSourceParameterlessMethod`,
   else a declared `IAsyncEnumerable<T>` in `ExternalInterfaces`) and `TryBindEnumerator` (declared
   `MoveNextAsync`/`Current`/optional `DisposeAsync`). The analyzer's `GetDeclaredAsyncPatternElementType`
-  answers the same question. With no `DisposeAsync` the release must still MARK the resume label the
-  walk reserved for it, or the plan fails "label is never marked".
+  answers the same question. For a generic source declaration, the emitted calls use its closed
+  member handles and the member signature is substituted against that declaration's type arguments.
+  Hoisted generic signatures resolve in the machine's parameter scope. With no `DisposeAsync`,
+  the release still marks the resume label the walk reserved for it.
 - **`x != null` on `Nullable<T>`** in the plan path is a `HasValue` test
   (`ColumnarPrimitiveBinaryPlanner.TryAppendNullableHasValueTest`), not a reference compare.
 - **`checked(e)` opens no fragment** in `TryAppendPlannableValueCore`: like parentheses it adds no rows,
   and a fragment spanning exactly its child's rows is an invalid v3 payload ("cannot seal").
+  Call receiver discovery and emission accept the same computed values as call arguments,
+  including `checked(n + 1).ToString()`.
 - **A bare `return`** ends a generator through the same exit as `yield break`, including any
   pending cleanup. A lambda's own `return` exits the delegate method. Block lambdas can branch
   and print, using the same print call and boxing rules as ordinary and state-machine bodies.
 - **Still declined in state-machine bodies** (NL103 naming the function, no line yet): `is` patterns,
   `match`, `?.`, untyped lambda locals, lambdas returning lambdas, local-function calls,
-  error capture, deconstruction assignment, a call on a computed value-type receiver
-  (`(n + 1).ToString()`), and a hoisted `IAsyncEnumerable<T>` over a method type parameter
-  (`emit.async.field-type`).
+  error capture and deconstruction assignment.
 - **NL354 `ByRefParameterOnStateMachine`** (`AnalyzerFunctionBodies.ReportStateMachineByRefParametersIfNeeded`)
   reports one diagnostic at each `ref`/`out`/`in`/`&T` parameter of a `func*`, `async func*` or
   `async func` (C# CS1623/CS1988), before any lowering can decline, and at each ref-like parameter

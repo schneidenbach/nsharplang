@@ -57,14 +57,13 @@ async func* CompoundStoresAsync(box: StoreFormBox): IAsyncEnumerable<int> {
 }
 
 // An interpolated string as a declared local (typed without the async machine's emitter), a
-// `checked(...)` local initializer, a member of a parenthesized `??`, a `??` operand of `+`, and a collection
+// `checked(...)` call receiver, a member of a parenthesized `??`, a `??` operand of `+`, and a collection
 // literal at a `List<T>` local.
 func* ValueForms(name: string?): IEnumerable<string> {
     n := 3
     label := $"v{n}"
     yield label
-    bumped := checked(n + 1)
-    yield bumped.ToString()
+    yield checked(n + 1).ToString()
     yield (name ?? "abc").Length.ToString()
     yield "x" + (name ?? "y")
     numbers: List<int> = [1, 2, 3]
@@ -83,4 +82,20 @@ async func* DeconstructsAsync(): IAsyncEnumerable<int> {
     (a, b) := (3, 4)
     await Task.Delay(1)
     yield a * b
+}
+
+async func StoreReceiver(box: StoreFormBox, log: List<int>): Task<StoreFormBox> {
+    log.Add(1)
+    await Task.Yield()
+    return box
+}
+
+async func StoreValue(log: List<int>): Task<int> {
+    log.Add(2)
+    await Task.Yield()
+    return 4
+}
+
+async func StoreWithAwaitingReceiver(box: StoreFormBox, log: List<int>): Task {
+    (await StoreReceiver(box, log)).Total += await StoreValue(log)
 }

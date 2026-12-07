@@ -3888,20 +3888,10 @@ class ColumnarDirectCallPlanner {
         scope := ColumnarBindingScopeFacts.Of(nodes)
         receiverType := typeof(int)
         receiverOwnership := ColumnarDirectCallOwnership.NotOwned
-        // The RECEIVER surface stays the plain one: its append side (`AppendReceiver`) is the plain
-        // dispatcher, and a type side that admitted more than the append side would only manufacture
-        // declines one step later. What it DOES gain from `015-B9` is the enclosing frame, so a receiver
-        // types in the position it is appended into exactly as an argument does.
-        //
-        // ⚠ 015-B13 — THIS LINE IS THE PAIR-HALF OF **TWO** APPEND SITES, AND THEY ARE PINNED TOGETHER
-        // RATHER THAN LEFT AS UNEXPLAINED PLAIN CALLS. `AppendExtensionReceiver` and
-        // `AppendExplicitReceiver` are the two append sides this `false` is matched with; a slice that
-        // widens either one must widen this reading in the SAME slice, or it recreates on the receiver
-        // side exactly the type-side/append-side disagreement `015-B13` removed from the delegate-invoke
-        // argument loop above. `015-B12`'s census listed all three as one family of "hard-coded PLAIN
-        // inner positions"; they are two families — an argument site that had no matching decision, and
-        // a receiver PAIR that has one and states it here.
-        if !TryGetPlannableValueType(nodes, source, receiverNode, bindings, handles, depth + 1, false, plan.IsMethodBodySchema(), out receiverType, out receiverOwnership) || IsVoidType(receiverType) {
+        // Method-body plans own the entire receiver expression. Standalone expression plans keep
+        // their narrower claim so the host still owns their computed receivers.
+        methodBody := plan.IsMethodBodySchema()
+        if !TryGetPlannableValueType(nodes, source, receiverNode, bindings, handles, depth + 1, methodBody, methodBody, out receiverType, out receiverOwnership) || IsVoidType(receiverType) {
             if receiverOwnership == ColumnarDirectCallOwnership.OwnedRejected {
                 ownership = ColumnarDirectCallOwnership.OwnedRejected
             } else {
@@ -4339,7 +4329,7 @@ class ColumnarDirectCallPlanner {
     // argument is emitted. Only reference receivers reach this owner, so no receiver address is taken.
     static func AppendExtensionReceiver(nodes: ColumnarNodeTable, source: string, receiverNode: int, expectedType: Type, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int): bool {
         emittedType := typeof(int)
-        if !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, receiverNode, bindings, handles, plan, callFragment, depth, out emittedType) {
+        if !TryAppendReceiverValue(nodes, source, receiverNode, bindings, handles, plan, callFragment, depth, out emittedType) {
             return false
         }
 
@@ -4703,7 +4693,7 @@ class ColumnarDirectCallPlanner {
             return true
         }
 
-        if !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, receiverNode, bindings, handles, plan, parentFragment, depth, out receiverType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(receiverType, expectedType) {
+        if !TryAppendReceiverValue(nodes, source, receiverNode, bindings, handles, plan, parentFragment, depth, out receiverType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(receiverType, expectedType) {
             return false
         }
 
@@ -4712,6 +4702,11 @@ class ColumnarDirectCallPlanner {
         }
 
         return true
+    }
+
+    static func TryAppendReceiverValue(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, out resultType: Type): bool {
+        nestedOwnership := ColumnarDirectCallOwnership.NotOwned
+        return ColumnarRangeIndexPlanner.TryAppendPlannableValueCore(nodes, source, node, bindings, handles, plan, parentFragment, depth, plan.IsMethodBodySchema(), out resultType, out nestedOwnership)
     }
 
     // THE ARGUMENT VALUE SURFACE, DECIDED ONCE (015-B9).

@@ -623,7 +623,20 @@ class ColumnarRangeIndexPlanner {
             return false
         }
         selected := ColumnarIteratorBodyPlanner.SelectedAwaitablePatternForNode(emitter, awaitNode)
-        if selected == null || !ColumnarIteratorBodyPlanner.TryResolveAwaitPatternType(emitter, selected.ResultType, out resultType) || resultType == null || resultType.IsByRef || resultType.IsPointer {
+        if selected == null {
+            return false
+        }
+        if !ColumnarIteratorBodyPlanner.TryResolveAwaitPatternType(emitter, selected.ResultType, out resultType) {
+            // A source result's short name may not identify its emitted type. The selected
+            // GetResult handle carries that identity without looking up the short name again.
+            found := false
+            binding: AwaitablePatternBinding? = null
+            if !ColumnarIteratorBodyPlanner.TryBindSharedAwaitablePatternForEmit(emitter, awaitNode, awaitableType, out found, out binding) || binding == null {
+                return false
+            }
+            resultType = ColumnarIteratorBodyPlanner.AwaitPatternReturnType(binding.AwaiterType, binding.GetResult)
+        }
+        if resultType == null || resultType.IsByRef || resultType.IsPointer {
             return false
         }
         awaitableLocal := plan.DeclarePlanLocal(plan.AddType(awaitableType))

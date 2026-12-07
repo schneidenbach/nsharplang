@@ -717,6 +717,7 @@ class ColumnarStoreTargetPlanner {
         scratch := new ColumnarCodePlan()
         scratch.EnablePlanLocalMirror(bindings.PlanLocalMirrorTypes())
         scratch.PrepareMethodBody()
+        scratch.IteratorTypeDiscovery = true
         addressType := typeof(int)
         return TryAppendReceiverAddress(nodes, source, node, bindings, scratch, out addressType) && RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(addressType, receiverType)
     }
@@ -880,6 +881,7 @@ class ColumnarStoreTargetPlanner {
         scratch := new ColumnarCodePlan()
         scratch.EnablePlanLocalMirror(bindings.PlanLocalMirrorTypes())
         scratch.PrepareMethodBody()
+        scratch.IteratorTypeDiscovery = true
         return TryAppendValue(nodes, source, node, bindings, scratch, out resultType) && !ColumnarCodePlanExecutor.IsVoidType(resultType)
     }
 

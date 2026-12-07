@@ -58,3 +58,11 @@ test "a declaring deconstruction in a generator and an async iterator" {
     }
     assert product == 12
 }
+
+test "an awaiting compound member store evaluates the awaiting receiver once before its value" {
+    box := new StoreFormBox()
+    log := new List<int>()
+    await StoreWithAwaitingReceiver(box, log)
+    assert box.Total == 5
+    assert String.Join(",", log) == "1,2"
+}

@@ -2006,11 +2006,7 @@ with [NL103](./errors/NL103.md), which names the function (it does not yet point
   statements, assignments, local declarations, `print`, `if` and `return`;
 - a call to a local function;
 - the error capture `v, err := call()` and a deconstruction that assigns existing bindings
-  (`a, b = pair`); a declaring deconstruction (`a, b := pair`) is supported;
-- a method call on a computed value-type result, such as `(n + 1).ToString()`; put the value in a
-  local first;
-- a hoisted local or parameter whose type is a generic sequence over the function's own type
-  parameter (`src: IAsyncEnumerable<T>` in `async func collect<T>`).
+  (`a, b = pair`); a declaring deconstruction (`a, b := pair`) is supported.
 
 ### Async generators
 
