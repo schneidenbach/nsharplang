@@ -5106,6 +5106,13 @@ class ColumnarParserRecovery {
         Advance()
         // consume 'if'
         condition := ParseRequiredExpressionAfter(ifToken, "a condition expression", "This if statement", null)
+        // An operator that cannot start a statement belongs to an invalid header here. Recover
+        // through its operand so the following body and else stay attached to this if.
+        while condition != null && ParserTokenFacts.IsOperator(Current().Type) && !ParserTokenFacts.IsExpressionStart(Current().Type) && !CheckInfixOperator(Current().Type) && ParserTokenFacts.IsExpressionStart(LookAhead(1).Type) {
+            ReportUnexpectedExpressionToken()
+            Advance()
+            ParseExprValue()
+        }
         thenStatement := ParseStatement(SpanFromToken(ifToken))
         // then-branch, with the missing-body owner span
         elseStatement: Statement? = null
@@ -8667,15 +8674,7 @@ class ColumnarParserRecovery {
             return ParseReservedWordAsName()
         }
 
-        // Terminal: an unexpected token where an expression was required (Parser.cs :4813). An operator
-        // that opens its line here is almost always a binary operator written as a continuation (`* b` under
-        // `c := a`): a line break ends the statement unless the line before ends with the operator, so
-        // the hint says where to move it.
-        unexpectedHint := "Expressions can be literals (numbers, strings), identifiers, or operators. Check your syntax."
-        if Position > 0 && ParserTokenFacts.IsOperator(Current().Type) && Current().Line > TokenEndLine(Previous()) {
-            unexpectedHint = "A line that starts with an operator begins a new statement. To continue the expression from the line above, end that line with the operator instead."
-        }
-        Report(ErrorCode.UnexpectedToken, "Unexpected token '" + Current().Value + "' in expression", line, column, "I was parsing an expression and found '" + Current().Value + "', which I don't know how to handle here.", unexpectedHint, null, Current().Value.Length)
+        ReportUnexpectedExpressionToken()
 
         if ShouldSkipUnexpectedExpressionToken() {
             Advance()
@@ -8687,6 +8686,17 @@ class ColumnarParserRecovery {
         terminalResult := new ExprResult(new RecoverySpan(line, column, 1), true)
         terminalResult.Node = new IdentifierExpression("<error>", line, column)
         return terminalResult
+    }
+
+    func ReportUnexpectedExpressionToken() {
+        // An unexpected operator at the start of a line often belongs at the end of the preceding
+        // line. Keep the normal expression hint for failures elsewhere.
+        unexpectedHint := "Expressions can be literals (numbers, strings), identifiers, or operators. Check your syntax."
+        if Position > 0 && ParserTokenFacts.IsOperator(Current().Type) && Current().Line > TokenEndLine(Previous()) {
+            unexpectedHint = "A line that starts with an operator begins a new statement. To continue the expression from the line above, end that line with the operator instead."
+        }
+        token := Current()
+        Report(ErrorCode.UnexpectedToken, "Unexpected token '" + token.Value + "' in expression", token.Line, token.Column, "I was parsing an expression and found '" + token.Value + "', which I don't know how to handle here.", unexpectedHint, null, token.Value.Length)
     }
 
     // Parser.cs ParseLeadingMemberAccessWithoutReceiver (:6407). Reports "Expected expression before '.'"

@@ -922,3 +922,9 @@ test "#431: the columnar statement kernel stops at an operator that opens a line
     assert KernelHasBinaryNode("c := a -\n    b")
     assert KernelHasBinaryNode("c := a - b")
 }
+
+test "#431: an invalid continuation of an if condition keeps its else attached" {
+    source := "func f(a: int, b: int) {\n    if a > 0\n        && b > 10 {\n        print a\n    } else {\n        print b\n    }\n}\n"
+    assert PsCensus(source) == "NL101@3:9+2;", PsCensus(source)
+    assert PsStatementShapes(source) == "IfStatement", PsStatementShapes(source)
+}
