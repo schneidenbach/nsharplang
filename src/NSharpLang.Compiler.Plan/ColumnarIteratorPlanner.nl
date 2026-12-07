@@ -5805,8 +5805,13 @@ class ColumnarIteratorBodyPlanner {
             emit.ThisArg = plan.AddArgument(0, lambdaThisType, scope.StateMachineType.IsValueType)
         }
         try {
+            fallsThrough := true
             if context.Nodes.Kind(bodyNode) == ColumnarStatementNodeKind.BlockStatement {
-                if !AppendLambdaBlockBody(emit, scope, bodyNode, plan, bodyReturnType) {
+                if !AppendLambdaBlockStatement(emit, scope, bodyNode, plan, bodyReturnType, out fallsThrough) {
+                    return false
+                }
+                if fallsThrough && !ColumnarCodePlanExecutor.IsVoidType(bodyReturnType) {
+                    context.Decline("emit.iterator.lambda-unsupported", "every path through this lambda must return a value")
                     return false
                 }
             } else if ColumnarCodePlanExecutor.IsVoidType(bodyReturnType) && ColumnarExpressionSyntaxFacts.IsStatementExpression(context.Nodes, context.Source, bodyNode) {
@@ -5822,7 +5827,9 @@ class ColumnarIteratorBodyPlanner {
                 context.Decline("emit.iterator.lambda-unsupported", "the body of a lambda in an iterator body could not be lowered as '" + bodyReturnType.Name + "'")
                 return false
             }
-            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ret())
+            if fallsThrough {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ret())
+            }
             plan.CompleteMethodBody(methodReturnType)
             ColumnarCodePlanExecutor.Execute(plan, lambdaMethod.GetILGenerator(), context.RequiredScope().Facts.ModifiedMemberReferences)
             return true
@@ -5848,56 +5855,10 @@ class ColumnarIteratorBodyPlanner {
         return true
     }
 
-    // A BLOCK-BODIED LAMBDA'S STATEMENTS, PLANNED INTO ITS OWN METHOD.
-    //
-    // `on list.CollectionChanged (sender, args) => { seen = seen + 1 }` is the shape every event
-    // handler is written in, and a generator that could not lower it could not subscribe to anything
-    // with more than one expression in the handler.
-    //
-    // THE THREE STATEMENT FORMS A HANDLER IS MADE OF, and nothing else is guessed at:
-    //
-    //   * an EXPRESSION statement — a call, almost always — whose value is discarded when it has one;
-    //   * an ASSIGNMENT, which writes through the selected machine field, captured machine reference,
-    //     or per-iteration StrongBox. A member or indexer target goes to the ordinary store owner, and
-    //     a name that is neither is declined rather than silently written somewhere else;
-    //   * a LOCAL DECLARATION, which lands in the plan's own local pool — a lambda's local is the
-    //     lambda's, not the machine's, so it must not be hoisted.
-    //
-    // A `return` is admitted only as the LAST statement, because anything earlier needs a branch to a
-    // shared exit this straight-line plan does not build; a handler returning `void` needs none at all.
-    static func AppendLambdaBlockBody(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, blockNode: int, plan: ColumnarCodePlan, returnType: Type): bool {
-        context := emit.Context
-        nodes := context.Nodes
-        source := context.Source
-        statementCount := nodes.ChildCount(blockNode)
-        index := 0
-        while index < statementCount {
-            statement := nodes.Child(blockNode, index)
-            isLast := index == statementCount - 1
-            if !AppendLambdaBlockStatement(emit, scope, statement, plan, returnType, isLast) {
-                return false
-            }
-            index = index + 1
-        }
-
-        // A body that produced no value for a value-returning delegate cannot be completed here: the
-        // `ret` the caller appends would run on an empty stack.
-        if !ColumnarCodePlanExecutor.IsVoidType(returnType) && !LambdaBlockEndsWithReturn(nodes, blockNode) {
-            context.Decline("emit.iterator.lambda-unsupported", "a block-bodied lambda in an iterator body must end with `return` when its delegate returns '" + returnType.Name + "'")
-            return false
-        }
-        return true
-    }
-
-    static func LambdaBlockEndsWithReturn(nodes: ColumnarNodeTable, blockNode: int): bool {
-        statementCount := nodes.ChildCount(blockNode)
-        if statementCount == 0 {
-            return false
-        }
-        return nodes.Kind(nodes.Child(blockNode, statementCount - 1)) == 20
-    }
-
-    static func AppendLambdaBlockStatement(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, statement: int, plan: ColumnarCodePlan, returnType: Type, isLast: bool): bool {
+    // Lambda locals use the method's local pool. Return terminates the delegate method, even when
+    // that method reads its captures from the iterator.
+    static func AppendLambdaBlockStatement(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, statement: int, plan: ColumnarCodePlan, returnType: Type, out fallsThrough: bool): bool {
+        fallsThrough = true
         context := emit.Context
         nodes := context.Nodes
         source := context.Source
@@ -5905,8 +5866,9 @@ class ColumnarIteratorBodyPlanner {
         if kind == ColumnarStatementNodeKind.BlockStatement {
             blockMark := scope.EnterBindingScope()
             inner := 0
-            while inner < nodes.ChildCount(statement) {
-                if !AppendLambdaBlockStatement(emit, scope, nodes.Child(statement, inner), plan, returnType, isLast && inner == nodes.ChildCount(statement) - 1) {
+            while fallsThrough && inner < nodes.ChildCount(statement) {
+                if !AppendLambdaBlockStatement(emit, scope, nodes.Child(statement, inner), plan, returnType, out fallsThrough) {
+                    scope.ExitBindingScope(blockMark)
                     return false
                 }
                 inner = inner + 1
@@ -5915,16 +5877,26 @@ class ColumnarIteratorBodyPlanner {
             return true
         }
         if kind == ColumnarStatementNodeKind.ReturnStatement {
-            if !isLast {
-                context.Decline("emit.iterator.lambda-unsupported", "a `return` before the end of a block-bodied lambda in an iterator body is not yet lowered")
+            returnsValue := !ColumnarCodePlanExecutor.IsVoidType(returnType)
+            if returnsValue && (nodes.ChildCount(statement) != 1 || !scope.TryAppendTargetTypedValue(nodes, source, nodes.Child(statement, 0), plan, returnType)) {
+                context.Decline("emit.iterator.lambda-unsupported", "the returned value of a lambda in an iterator body could not be lowered as '" + returnType.Name + "'")
                 return false
             }
-            if nodes.ChildCount(statement) == 0 {
-                return true
+            if !returnsValue && nodes.ChildCount(statement) != 0 {
+                context.Decline("emit.iterator.lambda-unsupported", "a void-returning lambda cannot return a value")
+                return false
             }
-            appendedReturn := scope.TryAppendTargetTypedValue(nodes, source, nodes.Child(statement, 0), plan, returnType)
-            if !appendedReturn {
-                context.Decline("emit.iterator.lambda-unsupported", "the returned value of a lambda in an iterator body could not be lowered as '" + returnType.Name + "'")
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ret())
+            fallsThrough = false
+            return true
+        }
+        if kind == ColumnarStatementNodeKind.IfStatement {
+            return AppendLambdaIf(emit, scope, statement, plan, returnType, out fallsThrough)
+        }
+        if kind == ColumnarStatementNodeKind.PrintStatement {
+            printedType := typeof(int)
+            if nodes.ChildCount(statement) != 1 || !scope.TryAppendValue(nodes, source, nodes.Child(statement, 0), plan, out printedType) || !ColumnarMethodBodyPlanner.TryAppendPrintCall(printedType, plan, context.StructuralTypeReferences) {
+                context.Decline("emit.print.type", "print expression could not be lowered to a printable value")
                 return false
             }
             return true
@@ -5963,6 +5935,41 @@ class ColumnarIteratorBodyPlanner {
         if !ColumnarCodePlanExecutor.IsVoidType(discardedType) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Pop())
         }
+        return true
+    }
+
+    static func AppendLambdaIf(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, statement: int, plan: ColumnarCodePlan, returnType: Type, out fallsThrough: bool): bool {
+        fallsThrough = true
+        context := emit.Context
+        nodes := context.Nodes
+        if !scope.TryAppendTargetTypedValue(nodes, context.Source, nodes.Child(statement, 0), plan, typeof(bool)) {
+            context.Decline("emit.iterator.lambda-unsupported", "an if condition in a lambda could not be lowered")
+            return false
+        }
+        elseLabel := plan.DefineLabel()
+        plan.AppendLabelInstruction(ColumnarCodePlanContract.Brfalse(), elseLabel)
+        thenFalls := true
+        if !AppendLambdaBlockStatement(emit, scope, nodes.Child(statement, 1), plan, returnType, out thenFalls) {
+            return false
+        }
+        if nodes.ChildCount(statement) == 2 {
+            plan.AppendMarkLabel(elseLabel)
+            return true
+        }
+        joinLabel := -1
+        if thenFalls {
+            joinLabel = plan.DefineLabel()
+            plan.AppendLabelInstruction(ColumnarCodePlanContract.Br(), joinLabel)
+        }
+        plan.AppendMarkLabel(elseLabel)
+        elseFalls := true
+        if !AppendLambdaBlockStatement(emit, scope, nodes.Child(statement, 2), plan, returnType, out elseFalls) {
+            return false
+        }
+        if thenFalls {
+            plan.AppendMarkLabel(joinLabel)
+        }
+        fallsThrough = thenFalls || elseFalls
         return true
     }
 
@@ -6481,19 +6488,10 @@ class ColumnarIteratorBodyPlanner {
             if !AppendValue(emit, nodes.Child(node, 0), out valueType) {
                 return false
             }
-            if ColumnarCodePlanExecutor.IsVoidType(valueType) || valueType.IsByRef || valueType.IsPointer {
+            if !ColumnarMethodBodyPlanner.TryAppendPrintCall(valueType, emit.Plan, emit.Context.StructuralTypeReferences) {
                 emit.Context.Decline("emit.print.type", "print expression type is not printable")
                 return false
             }
-            if valueType.IsValueType {
-                emit.Plan.AppendTypeInstruction(ColumnarCodePlanContract.Box(), emit.Plan.AddType(emit.Context.StructuralTypeReferences.SelectRuntimeType(valueType), emit.Context.StructuralTypeReferences))
-            }
-            writeLine := typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(object)])
-            if writeLine == null {
-                emit.Context.Decline("emit.print.method", "the CLR Console.WriteLine(object) method could not be resolved")
-                return false
-            }
-            emit.Plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), emit.Plan.AddMethod(writeLine))
             return true
         }
         if kind == ColumnarStatementNodeKind.ReturnStatement {

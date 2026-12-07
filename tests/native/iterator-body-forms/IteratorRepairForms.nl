@@ -197,3 +197,32 @@ async func* ReturnsEarlyAsync(log: List<int>): IAsyncEnumerable<int> {
         log.Add(await RepairValue(3))
     }
 }
+
+func* PrintsInLambda<T>(value: T): IEnumerable<int> {
+    choose: Func<int, int> = x => {
+        if x < 0 {
+            print value
+            return 1
+        } else {
+            print x
+        }
+        return x * 2
+    }
+    yield choose(-1)
+    yield choose(5)
+}
+
+async func* PrintsInLambdaAsync(value: int): IAsyncEnumerable<int> {
+    await Task.Yield()
+    choose: Func<int, int> = x => {
+        if x < 0 {
+            print value
+            return 2
+        } else {
+            print x
+            return x * 3
+        }
+    }
+    yield choose(-1)
+    yield choose(5)
+}

@@ -5426,10 +5426,11 @@ indexed receivers and async-iterator expressions now have runtime coverage in `a
   (`ColumnarPrimitiveBinaryPlanner.TryAppendNullableHasValueTest`), not a reference compare.
 - **`checked(e)` opens no fragment** in `TryAppendPlannableValueCore`: like parentheses it adds no rows,
   and a fragment spanning exactly its child's rows is an invalid v3 payload ("cannot seal").
+- **A bare `return`** ends a generator through the same exit as `yield break`, including any
+  pending cleanup. A lambda's own `return` exits the delegate method. Block lambdas can branch
+  and print, using the same print call and boxing rules as ordinary and state-machine bodies.
 - **Still declined in state-machine bodies** (NL103 naming the function, no line yet): `is` patterns,
-  `match`, `?.`, untyped lambda locals, lambdas returning lambdas, block lambdas with `print`/`if`
-  (the iterator's own `AppendLambdaBlockBody` covers only expression statements, assignments, locals
-  and a final return — it is a separate lowering, not the host body emitter), local-function calls,
+  `match`, `?.`, untyped lambda locals, lambdas returning lambdas, local-function calls,
   error capture, deconstruction assignment, a call on a computed value-type receiver
   (`(n + 1).ToString()`), and a hoisted `IAsyncEnumerable<T>` over a method type parameter
   (`emit.async.field-type`).

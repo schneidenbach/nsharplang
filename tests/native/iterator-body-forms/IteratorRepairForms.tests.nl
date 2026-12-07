@@ -94,3 +94,19 @@ test "bare return ends an async iterator and awaits its finally" {
     assert String.Join(",", seen) == "1"
     assert String.Join(",", log) == "3"
 }
+
+test "#353 a lambda in an iterator prints a captured generic value and can return early" {
+    seen := new List<int>()
+    for v in PrintsInLambda(7) {
+        seen.Add(v)
+    }
+    assert String.Join(",", seen) == "1,10"
+}
+
+test "#353 a lambda in an async iterator can print and return in either branch" {
+    seen := new List<int>()
+    await foreach v in PrintsInLambdaAsync(8) {
+        seen.Add(v)
+    }
+    assert String.Join(",", seen) == "2,15"
+}

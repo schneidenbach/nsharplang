@@ -2002,8 +2002,8 @@ with [NL103](./errors/NL103.md), which names the function (it does not yet point
 
 - an `is` pattern test, a `match` expression (including over a union or a string), and `?.`;
 - an untyped lambda local (`f := (x: int) => x * 2`; give the local its delegate type), a lambda
-  that returns a lambda, and a block-bodied lambda containing anything but expression statements,
-  assignments, local declarations and a final `return` (so no `print` or `if` inside it);
+  that returns a lambda, and block-lambda statements outside the supported set of expression
+  statements, assignments, local declarations, `print`, `if` and `return`;
 - a call to a local function;
 - the error capture `v, err := call()` and a deconstruction that assigns existing bindings
   (`a, b = pair`); a declaring deconstruction (`a, b := pair`) is supported;
