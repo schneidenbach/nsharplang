@@ -912,12 +912,12 @@ class ColumnarAttributeBlobWriter {
             return false
         }
 
-        field := enumType.GetField("value__", BindingFlags.Public | BindingFlags.Instance | BindingFlags.NonPublic)
-        if field == null {
+        storage := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(enumType)
+        if storage == null {
             return false
         }
 
-        underlyingType = field.FieldType
+        underlyingType = storage
         return true
     }
 

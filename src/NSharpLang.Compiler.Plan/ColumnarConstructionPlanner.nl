@@ -2939,9 +2939,10 @@ class ColumnarConstructionPlanner {
         if TryResolveStringEnumDefault(nodes, expectedType, defaultText, bindings, out stringValue) {
             return new ColumnarParameterDefaultValue(ColumnarParameterDefaultValue.ConstantForm, expectedType, stringValue)
         }
-        intValue := 0
-        if TryResolveNumericEnumDefault(nodes, expectedType, defaultText, bindings, out intValue) {
-            return new ColumnarParameterDefaultValue(ColumnarParameterDefaultValue.ConstantForm, expectedType, intValue)
+        enumType := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(expectedType) ?? expectedType
+        enumValue: object? = null
+        if TryResolveNumericEnumDefault(nodes, enumType, defaultText, bindings, out enumValue) {
+            return new ColumnarParameterDefaultValue(ColumnarParameterDefaultValue.ConstantForm, expectedType, enumValue)
         }
         return null
     }
@@ -2991,8 +2992,9 @@ class ColumnarConstructionPlanner {
         return true
     }
 
-    static func TryResolveNumericEnumDefault(nodes: ColumnarNodeTable, expectedType: Type, defaultText: string, bindings: ColumnarFragmentBindings, out value: int): bool {
-        value = 0
+    static func TryResolveNumericEnumDefault(nodes: ColumnarNodeTable, expectedType: Type, defaultText: string, bindings: ColumnarFragmentBindings, out value: object?): bool {
+        value = null
+        sourceValue := 0
         ownerName := ""
         memberName := ""
         if !TrySplitDefaultMember(defaultText, out ownerName, out memberName) {
@@ -3000,7 +3002,8 @@ class ColumnarConstructionPlanner {
         }
 
         exactClaimed := false
-        if TryResolveDeclaredNumericEnumMember(expectedType, ownerName, memberName, bindings, out value, out exactClaimed) {
+        if TryResolveDeclaredNumericEnumMember(expectedType, ownerName, memberName, bindings, out sourceValue, out exactClaimed) {
+            value = sourceValue
             return true
         }
         if exactClaimed {
@@ -3016,7 +3019,8 @@ class ColumnarConstructionPlanner {
             return false
         }
         if resolvedByScope {
-            if TryResolveBoundNumericEnumMember(nodes, ownerName, ownerType, memberName, bindings, out value) {
+            if TryResolveBoundNumericEnumMember(nodes, ownerName, ownerType, memberName, bindings, out sourceValue) {
+                value = sourceValue
                 return true
             }
             return TryResolveRuntimeEnumMember(ownerType, memberName, out value)
@@ -3171,13 +3175,12 @@ class ColumnarConstructionPlanner {
         return !scope.TryResolveExactExplicitType(ownerName, emptyBindings, out typeWithoutCandidate, out claimedWithoutCandidate) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(typeWithoutCandidate, candidateType)
     }
 
-    static func TryResolveRuntimeEnumMember(enumType: Type, memberName: string, out value: int): bool {
-        value = 0
-        if enumType is TypeBuilder || enumType.GetType().FullName == "System.Reflection.Emit.EnumBuilder" || !enumType.IsEnum || Enum.GetUnderlyingType(enumType).FullName != "System.Int32" || !Enum.IsDefined(enumType, memberName) {
+    static func TryResolveRuntimeEnumMember(enumType: Type, memberName: string, out value: object?): bool {
+        value = null
+        if ColumnarAttributeBlobWriter.IsUnbakedBuilderType(enumType) {
             return false
         }
-        value = Convert.ToInt32(Enum.Parse(enumType, memberName), CultureInfo.InvariantCulture)
-        return true
+        return TypeInfoIdentityFacts.TryGetRuntimeEnumConstant(enumType, memberName, out value)
     }
 
     static func TrySplitDefaultMember(text: string, out ownerName: string, out memberName: string): bool {

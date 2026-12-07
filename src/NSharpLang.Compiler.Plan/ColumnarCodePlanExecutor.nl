@@ -3129,7 +3129,11 @@ class ColumnarCodePlanExecutor {
     }
 
     static func IsI8Destination(expectedType: Type): bool {
-        return expectedType == typeof(long) || expectedType == typeof(ulong)
+        if ColumnarAttributeBlobWriter.IsUnbakedBuilderType(expectedType) {
+            return false
+        }
+        storage := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(expectedType) ?? expectedType
+        return storage.FullName == "System.Int64" || storage.FullName == "System.UInt64"
     }
 
     // Reflection.Emit creates fresh SymbolType and TypeBuilderInstantiation wrappers

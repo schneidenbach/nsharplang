@@ -604,9 +604,11 @@ class ColumnarConstructorDefaultBinder {
             sourceParameter: ColumnarEnumDef? = null
             enumRegistry.TryGetValue(ownerName, out sourceOwner)
             enumRegistry.TryGetValue(parameterCanonicals[index], out sourceParameter)
+            parameterType := parameterTypes[index]
+            enumType := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(parameterType) ?? parameterType
             sourceCanonical := ""
             sourceClaimed := false
-            if TryCanonicalizeSourceEnumMember(parameterTypes[index], defaultText, sourceOwner, sourceParameter, out sourceCanonical, out sourceClaimed) {
+            if TryCanonicalizeSourceEnumMember(enumType, defaultText, sourceOwner, sourceParameter, out sourceCanonical, out sourceClaimed) {
                 canonicalDefaultTexts[index] = sourceCanonical
                 index += 1
                 continue
@@ -617,7 +619,7 @@ class ColumnarConstructorDefaultBinder {
 
             runtimeEnum := typeof(object)
             runtimeClaimed := false
-            if !enumRegistry.Resolver.TryResolve(ownerName, out runtimeEnum, out runtimeClaimed) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(runtimeEnum, parameterTypes[index]) || runtimeEnum is TypeBuilder || runtimeEnum is EnumBuilder || !runtimeEnum.IsEnum || Enum.GetUnderlyingType(runtimeEnum).FullName != "System.Int32" || !Enum.IsDefined(runtimeEnum, memberName) {
+            if !enumRegistry.Resolver.TryResolve(ownerName, out runtimeEnum, out runtimeClaimed) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(runtimeEnum, enumType) || ColumnarAttributeBlobWriter.IsUnbakedBuilderType(runtimeEnum) || !TypeInfoIdentityFacts.HasRuntimeEnumMember(runtimeEnum, memberName) {
                 return false
             }
             fullName := runtimeEnum.FullName

@@ -399,12 +399,8 @@ class TypeInfoIdentityFacts {
     }
 
     static func IsInt32BackedRuntimeEnum(valueType: Type): bool {
-        isRuntimeEnum := valueType.IsEnum
-        if !isRuntimeEnum {
-            baseType := valueType.BaseType
-            isRuntimeEnum = baseType != null && baseType.FullName == "System.Enum"
-        }
-        return isRuntimeEnum && Enum.GetUnderlyingType(valueType).FullName == "System.Int32"
+        underlying := RuntimeEnumUnderlyingType(valueType)
+        return underlying != null && underlying.FullName == "System.Int32"
     }
 
     // WHETHER AN ENUM DECLARES A MEMBER, asked of the two enum worlds the analyzer knows. Both are
@@ -421,11 +417,40 @@ class TypeInfoIdentityFacts {
         return false
     }
 
-    // PUBLIC STATIC ONLY: an enum's members are exactly its public static fields, and the backing
-    // `value__` instance field is not one of them.
+    static func RuntimeEnumUnderlyingType(enumType: Type): Type? {
+        if !enumType.IsEnum {
+            baseType := enumType.BaseType
+            if baseType == null || baseType.FullName != "System.Enum" {
+                return null
+            }
+        }
+
+        field := enumType.GetField("value__", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+        if field == null {
+            return null
+        }
+        return field.FieldType
+    }
+
+    // Read the Constant row directly. Enum.Parse and Enum.IsDefined require runtime types,
+    // whereas GetRawConstantValue works for a type opened in a MetadataLoadContext as well.
+    static func TryGetRuntimeEnumConstant(enumType: Type, memberName: string, out value: object?): bool {
+        value = null
+        if !enumType.IsEnum {
+            return false
+        }
+
+        field := enumType.GetField(memberName, BindingFlags.Public | BindingFlags.Static)
+        if field == null || !field.IsLiteral {
+            return false
+        }
+        value = field.GetRawConstantValue()
+        return value != null
+    }
+
     static func HasRuntimeEnumMember(enumType: Type, memberName: string): bool {
-        memberFlags := BindingFlags.Public | BindingFlags.Static
-        return enumType.GetField(memberName, memberFlags) != null
+        value: object? = null
+        return TryGetRuntimeEnumConstant(enumType, memberName, out value)
     }
 
     static func FunctionModifiersWellFormed(function: FunctionTypeInfo, parameterCount: int): bool {

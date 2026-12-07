@@ -98,7 +98,7 @@ class ColumnarParameterDefaultEmitter {
             return false
         }
 
-        parameter.SetCustomAttribute(new CustomAttributeBuilder(readOnlyCtor, new object[](0)))
+        parameter.SetCustomAttribute(readOnlyCtor, ColumnarAttributeBlobs.NoArgument())
         return true
     }
 
@@ -111,7 +111,7 @@ class ColumnarParameterDefaultEmitter {
             return false
         }
 
-        parameter.SetCustomAttribute(new CustomAttributeBuilder(constructor, new object[](0)))
+        parameter.SetCustomAttribute(constructor, ColumnarAttributeBlobs.NoArgument())
         return true
     }
 
@@ -243,7 +243,7 @@ class ColumnarParameterDefaultEmitter {
         if TryResolveStringEnumParameterDefault(parameterType, defaultText, enumRegistry, out stringEnumDefault) {
             return new ColumnarParameterDefaultValue(ColumnarParameterDefaultValue.ConstantForm, parameterType, stringEnumDefault)
         }
-        enumDefault := 0
+        enumDefault: object? = null
         if TryResolveEnumParameterDefault(parameterType, defaultText, enumRegistry, out enumDefault) {
             return new ColumnarParameterDefaultValue(ColumnarParameterDefaultValue.ConstantForm, parameterType, enumDefault)
         }
@@ -283,9 +283,9 @@ class ColumnarParameterDefaultEmitter {
         parameterType: Type,
         defaultText: string?,
         enumRegistry: ColumnarSemanticRegistry<ColumnarEnumDef>,
-        out value: int
+        out value: object?
     ): bool {
-        value = 0
+        value = null
         if string.IsNullOrWhiteSpace(defaultText) {
             return false
         }
@@ -296,24 +296,19 @@ class ColumnarParameterDefaultEmitter {
         }
 
         enumTypeName := defaultText.Substring(0, lastDot)
-        memberText := defaultText
-        memberStart := lastDot + 1
-        memberName := memberText.Substring(memberStart, memberText.Length - memberStart)
+        memberName := defaultText.Substring(lastDot + 1)
+        enumType := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(parameterType) ?? parameterType
         enumDefinition: ColumnarEnumDef = null
-        if enumRegistry.TryGetValue(enumTypeName, out enumDefinition) && ColumnarTypeEquivalenceFacts.TypesEquivalent(enumDefinition.EnumType, parameterType) && enumDefinition.Constants.TryGetValue(memberName, out value) {
+        sourceValue := 0
+        if enumRegistry.TryGetValue(enumTypeName, out enumDefinition) && ColumnarTypeEquivalenceFacts.TypesEquivalent(enumDefinition.EnumType, enumType) && enumDefinition.Constants.TryGetValue(memberName, out sourceValue) {
+            value = sourceValue
             return true
         }
 
-        if !(parameterType is TypeBuilder) && !(parameterType is EnumBuilder) && parameterType.IsEnum && string.Equals(Enum.GetUnderlyingType(parameterType).FullName, "System.Int32", StringComparison.Ordinal) && string.Equals(parameterType.Name, enumTypeName, StringComparison.Ordinal) && Enum.IsDefined(parameterType, memberName) {
-            value = Convert.ToInt32(Enum.Parse(parameterType, memberName), CultureInfo.InvariantCulture)
-            return true
+        if ColumnarAttributeBlobWriter.IsUnbakedBuilderType(enumType) || (enumType.Name != enumTypeName && enumType.FullName != enumTypeName) {
+            return false
         }
-
-        if !(parameterType is TypeBuilder) && !(parameterType is EnumBuilder) && parameterType.IsEnum && string.Equals(Enum.GetUnderlyingType(parameterType).FullName, "System.Int32", StringComparison.Ordinal) && string.Equals(parameterType.FullName, enumTypeName, StringComparison.Ordinal) && Enum.IsDefined(parameterType, memberName) {
-            value = Convert.ToInt32(Enum.Parse(parameterType, memberName), CultureInfo.InvariantCulture)
-            return true
-        }
-        return false
+        return TypeInfoIdentityFacts.TryGetRuntimeEnumConstant(enumType, memberName, out value)
     }
 
     static func CanUseConstructorDefaultAs(

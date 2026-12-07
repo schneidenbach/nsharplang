@@ -2275,7 +2275,7 @@ class AnalyzerAttributeValidator {
                 return true
             }
 
-            return Nullable.GetUnderlyingType(parameterType) != null
+            return ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(parameterType) != null
         }
 
         if parameterType == argumentType || parameterType.IsAssignableFrom(argumentType) {
@@ -2319,11 +2319,7 @@ class AnalyzerAttributeValidator {
     }
 
     static func TryGetRuntimeEnumUnderlyingType(clrType: Type): Type? {
-        if !clrType.IsEnum {
-            return null
-        }
-
-        return Enum.GetUnderlyingType(clrType)
+        return TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(clrType)
     }
 
     func ReportUnknownAttributeNamedArgument(attributeType: Type, argumentInfo: AttributeArgumentValidationInfo) {

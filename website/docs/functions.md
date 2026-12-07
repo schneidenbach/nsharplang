@@ -289,7 +289,9 @@ func main() {
 A literal follows the same rule as any other assignment, so `size: byte = 50` is a `byte` and
 `size: byte = 300` is a type mismatch ([NL202](./errors/NL202.md)) on the default; so are
 `n: int = null` (write `n: int? = null`, or `= default` for `0`) and `ratio: float = 2.5` (write
-`2.5f`). The literal `0` is also every enum's zero (`flags: Options = 0`). A value read at run time
+`2.5f`). An enum parameter accepts a named member of the same enum, including enums from
+referenced assemblies with any CLR integer backing type. The literal `0` is every enum's zero
+(`flags: Options = 0`). A value read at run time
 — `DateTime.MinValue`, `TimeSpan.Zero`, a call — is not a constant and is
 [NL410](./errors/NL410.md); `= default` is the constant spelling of a struct's zero value.
 
