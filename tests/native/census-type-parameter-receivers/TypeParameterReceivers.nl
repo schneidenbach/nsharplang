@@ -1,5 +1,7 @@
 namespace NSharpLang.CensusTypeParameterReceivers.Tests
 
+import System
+
 // Fixture types for calls whose RECEIVER is typed by a generic type parameter. `stored.ToString()`
 // on a `T` field passed analysis and then declined at emit as "instance call 'T.ToString' is not
 // modeled"; the CLR shape for it is `constrained. !T; callvirt` over the receiver's ADDRESS
@@ -125,4 +127,36 @@ func BumpLocal<T>(value: T): int where T: ICounter {
 func BumpFirst<T>(values: T[]): int where T: ICounter {
     FirstOf<T>(values).Bump()
     return FirstOf<T>(values).Bump()
+}
+
+// A CONSTRAINED CALL THROUGH A GENERIC BCL INTERFACE, WRITTEN WHERE CONTROL FLOW BRANCHES. While `T` is
+// still a builder, reflection cannot say whether `T` provides `IComparable<T>`; the planner reads the
+// declared constraint and records it, and the plan validator checks the call against that record. It
+// used to refuse the call as an internal error ("constrained receiver for 'CompareTo' must be an exact
+// managed address …") whenever the call sat in an `if` condition or a local before a branch.
+class Larger<T> where T: IComparable<T> {
+    func Pick(a: T, b: T): T {
+        if a.CompareTo(b) > 0 {
+            return a
+        }
+        return b
+    }
+}
+
+func PickLarger<T>(a: T, b: T): T where T: IComparable<T> {
+    order := a.CompareTo(b)
+    if order > 0 {
+        return a
+    }
+    return b
+}
+
+func DescribeOrder<T>(a: T, b: T): string where T: IComparable<T>, IEquatable<T> {
+    if a.Equals(b) {
+        return "same"
+    }
+    if a.CompareTo(b) < 0 {
+        return "less"
+    }
+    return "more"
 }

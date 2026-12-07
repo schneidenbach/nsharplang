@@ -146,3 +146,21 @@ test "a mutable T field is bumped through ldflda, and a readonly one through a c
     assert readonlyIl[9] == 254
     assert readonlyIl[10] == 22
 }
+
+// ---- A GENERIC BCL INTERFACE CONSTRAINT IN A BRANCH (#468) ---------------------------------------
+test "a class type parameter constrained to IComparable<T> compares in an if condition" {
+    assert new Larger<int>().Pick(1, 2) == 2
+    assert new Larger<int>().Pick(9, 2) == 9
+    assert new Larger<string>().Pick("b", "a") == "b"
+}
+
+test "a function type parameter constrained to IComparable<T> compares through a local before a branch" {
+    assert PickLarger(3, 8) == 8
+    assert PickLarger("z", "y") == "z"
+}
+
+test "two generic BCL interface constraints each provide their own member in branches" {
+    assert DescribeOrder(4, 4) == "same"
+    assert DescribeOrder(1, 4) == "less"
+    assert DescribeOrder("b", "a") == "more"
+}
