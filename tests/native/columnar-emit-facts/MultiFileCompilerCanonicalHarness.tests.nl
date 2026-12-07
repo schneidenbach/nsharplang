@@ -744,9 +744,13 @@ func GenericDeclineTrace(name: string, source: string): string {
     }
 }
 
-test "a zero-argument lambda stays declined when overloads need body-type inference" {
-    trace := GenericDeclineTrace(
+// `Task.Run<int>` closes `Func<int>` and `Func<Task<int>>` alike, and only the lambda's BODY tells
+// them apart. The analyzer types the body; the emitter follows the analyzer's selection rather than
+// declining (#321, #429). The runtime value is asserted in `tests/native/lambda-delegate-binding`.
+test "a zero-argument lambda between overloads that need body-type inference follows the analyzer" {
+    captured := EmitterCanonicalCompileWithDeclineLog(
         "AmbiguousLambdaReturn",
+        "library",
         """
 import System.Threading.Tasks
 
@@ -756,7 +760,11 @@ func Start(): int {
 }
 """
     )
-    assert trace.Contains("decline site=emit.", StringComparison.Ordinal), trace
+    try {
+        assert captured.Compilation.Succeeded, EmitterCanonicalDiagnostics(captured.Compilation)
+    } finally {
+        EmitterCanonicalCleanup(captured.Compilation)
+    }
 }
 
 test "Action and Func overloads with the same lambda arity stay declined" {
