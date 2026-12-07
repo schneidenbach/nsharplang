@@ -639,6 +639,9 @@ class ColumnarSourceAttributeQueue {
     func Flush() {
         for application in applications {
             for attribute in application.Attributes {
+                if application.MethodTarget != null && NativeImportAttributeNames.Kind(attribute.Name) != 0 {
+                    continue
+                }
                 plan: ColumnarSourceAttributePlan = null
                 if !ColumnarSourceAttributeBinder.TryPlan(attribute, application.Resolution, out plan) {
                     continue

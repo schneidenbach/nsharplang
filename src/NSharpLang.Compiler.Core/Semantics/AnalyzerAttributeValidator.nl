@@ -522,7 +522,19 @@ class AnalyzerAttributeValidator {
     // and no resolution failure can turn this into a wrong report. Everything the spelling does not
     // settle is left alone.
     func ValidateNativeImportSignature(declaration: FunctionDeclaration) {
+        hasBody := declaration.Body != null || declaration.ExpressionBody != null
+        modifiers := (int)declaration.Modifiers
+        isStatic := (modifiers & (int)Modifiers.Static) != 0
+        isAbstract := (modifiers & (int)Modifiers.Abstract) != 0
         if !NativeImportSignatureFacts.HasNativeImportAttribute(declaration.Attributes) {
+            if !hasBody && isStatic && !isAbstract {
+                diagnostics.Report(ErrorCode.InvalidSyntax, "Static function '" + declaration.Name + "' requires a body or a native import attribute", declaration.Line, declaration.Column, "Add a body, or identify the native library with '[LibraryImport]' or '[DllImport]'.", Math.Max(1, declaration.Name.Length))
+            }
+            return
+        }
+
+        if hasBody {
+            diagnostics.Report(ErrorCode.InvalidSyntax, "Native import '" + declaration.Name + "' cannot have a body", declaration.Line, declaration.Column, "Remove the body so the CLR can provide the native entry point.", Math.Max(1, declaration.Name.Length))
             return
         }
 

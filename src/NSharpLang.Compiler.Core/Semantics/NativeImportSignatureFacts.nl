@@ -33,17 +33,7 @@ class NativeImportSignatureFacts {
     // attribute, exactly as everywhere else in the analyzer. `DllImport` is admitted by the same
     // door: it is the same P/Invoke stub with an older spelling and the same marshaller.
     static func IsNativeImportAttribute(attribute: AttributeNode): bool {
-        name := attribute.Name
-        lastDot := name.LastIndexOf('.')
-        if lastDot >= 0 {
-            name = name.Substring(lastDot + 1)
-        }
-
-        if name.EndsWith("Attribute", StringComparison.Ordinal) {
-            name = name.Substring(0, name.Length - 9)
-        }
-
-        return name == "LibraryImport" || name == "DllImport"
+        return NativeImportAttributeNames.Kind(attribute.Name) != 0
     }
 
     static func HasNativeImportAttribute(attributes: List<AttributeNode>?): bool {

@@ -1051,29 +1051,7 @@ class ColumnarDeclarationPlanner {
                 // The native branch exists only in the static-method walk. Do not admit a bodyless
                 // instance method here or impose a new restriction on generic declaring types.
                 if method.IsStatic && method.IsBodylessNativeImport {
-                    valid := IsValidPInvoke(method)
-                    declineCode := ""
-                    declineMessage := ""
-                    if !valid {
-                        declineCode = "emit.declaration.native-import"
-                        declineMessage = "native import metadata was invalid for '" + owner.Name + "." + method.Name + "'"
-                    }
-                    // MethodAttributes.PinvokeImpl=8192; CallingConventions.Standard=1;
-                    // CallingConvention.Cdecl=2; CharSet.Ansi=2; MethodImplAttributes.PreserveSig=128.
-                    declarations[member] = new ColumnarPInvokeDeclaration(
-                        valid,
-                        declineCode,
-                        declineMessage,
-                        owner.Name,
-                        method.Name,
-                        method.NativeImportLibraryName,
-                        method.NativeImportEntryPoint,
-                        methodRows.StructMethodAttributeWords[index][member] | 8192,
-                        1,
-                        2,
-                        2,
-                        128
-                    )
+                    declarations[member] = BuildPInvoke(method, owner.Name, methodRows.StructMethodAttributeWords[index][member])
                 }
                 member = member + 1
             }
@@ -1081,6 +1059,13 @@ class ColumnarDeclarationPlanner {
             index = index + 1
         }
         return new ColumnarPInvokeRows(rows)
+    }
+
+    static func BuildPInvoke(method: ColumnarFunctionInput, ownerName: string, methodAttributes: int): ColumnarPInvokeDeclaration {
+        valid := IsValidPInvoke(method)
+        declineCode := valid ? "" : "emit.declaration.native-import"
+        declineMessage := valid ? "" : "native import metadata was invalid for '" + ownerName + "." + method.Name + "'"
+        return new ColumnarPInvokeDeclaration(valid, declineCode, declineMessage, ownerName, method.Name, method.NativeImportLibraryName, method.NativeImportEntryPoint, methodAttributes | 8192, 1, 2, 2, 128)
     }
 
     static func BuildCustomAttributes(program: ColumnarProgramInput): ColumnarCustomAttributeRows {
@@ -1212,6 +1197,9 @@ class ColumnarDeclarationPlanner {
         bits := BeforeFieldInitTypeAttribute()
         if !isReference || isSealed {
             bits = bits | SealedTypeAttribute()
+        }
+        if !isReference {
+            bits = bits | (int)TypeAttributes.SequentialLayout
         }
 
         // `abstract class C` is `Abstract` in metadata, which is the bit `newobj` consults. A value

@@ -13,7 +13,7 @@ class ColumnarParameterDefaultEmitter {
     static MemberAccessKind: int => 1000
 
     static func DefineMethodParameterMetadata(method: MethodBuilder, parameterTypes: Type[], names: string[], modifierKinds: int[], defaultKinds: int[], defaultTexts: string?[], enumRegistry: ColumnarSemanticRegistry<ColumnarEnumDef>): bool {
-        return DefineMethodParameterMetadataWithAttributes(method, parameterTypes, names, modifierKinds, defaultKinds, defaultTexts, enumRegistry, null, null, null, null)
+        return DefineMethodParameterMetadataWithAttributes(method, parameterTypes, names, modifierKinds, defaultKinds, defaultTexts, enumRegistry, null, null, null, null, false)
     }
 
     // `labeledCanonicals` carries each parameter's type AS WRITTEN, tuple element labels included, so
@@ -32,7 +32,8 @@ class ColumnarParameterDefaultEmitter {
         sourceAttributes: ColumnarSourceAttributeInput[][]?,
         sourceResolution: ColumnarSemanticTypeResolution?,
         labeledCanonicals: string[]?,
-        sourceAttributeQueue: ColumnarSourceAttributeQueue?
+        sourceAttributeQueue: ColumnarSourceAttributeQueue?,
+        utf8NativeStrings: bool = false
     ): bool {
         index := 0
         while index < names.Length {
@@ -63,6 +64,9 @@ class ColumnarParameterDefaultEmitter {
                 }
             }
             parameter := method.DefineParameter(index + 1, attributes, names[index])
+            if utf8NativeStrings && ColumnarNativeMethodEmitter.IsStringPosition(parameterType) {
+                ColumnarNativeMethodEmitter.ApplyUtf8StringMarshalling(parameter)
+            }
             if index < modifierKinds.Length && modifierKinds[index] == 3 && !ApplyParamArrayToParameter(parameter) {
                 return false
             }
