@@ -8744,9 +8744,11 @@ sealed class ColumnarIlEmitter {
     }
 
     // A struct a call or member write can change in place. A primitive or enum has no fields a member
-    // write reaches and no method that writes its own storage.
+    // write reaches and no method that writes its own storage. The enum question goes through the
+    // builder-safe fact: a closed SOURCE generic (`P<string>`, a `TypeBuilderInstantiation`) throws
+    // from `Type.IsEnum`.
     private func IsInPlaceMutableValueType(valueType: Type): bool {
-        return !valueType.IsGenericParameter && !valueType.IsByRef && !IsReferenceWriteLink(valueType) && !valueType.IsPrimitive && !valueType.IsEnum
+        return !valueType.IsGenericParameter && !valueType.IsByRef && !IsReferenceWriteLink(valueType) && !valueType.IsPrimitive && !RuntimeTypeShapeFacts.IsEnumType(valueType)
     }
 
     private func IsLiftableCaptureStorageType(valueType: Type): bool {
@@ -10822,15 +10824,11 @@ sealed class ColumnarIlEmitter {
             if (_boxedCaptures != null && _boxedCaptures.TryGetValue(targetName, out boxedWrite)) {
                 _il.Emit(OpCodes.Ldarg_0)
                 _il.Emit(OpCodes.Ldfld, boxedWrite.BoxField)
+                // THE SAME SEAM A LOCAL'S STORE USES: a lambda, a literal or a target-typed `new` takes
+                // the box's type, and a value converts to it -- a closed source generic
+                // (`Box<string>`) is a fresh instantiation object per mention, so identity is no test.
                 let boxedValueType: System.Type? = null
-                if (IsContextualDelegateValueNode(Child(expr, 1))) {
-                    if (!EmitDeclaredCallArgument(Child(expr, 1), boxedWrite.ValueType, true)) {
-                        return false
-                    }
-                    _il.Emit(OpCodes.Stfld, ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(boxedWrite.ValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage"))
-                    return true
-                }
-                if (!EmitExpression(Child(expr, 1), out boxedValueType) || boxedValueType != boxedWrite.ValueType) {
+                if (!TryEmitAssignableValue(Child(expr, 1), boxedWrite.ValueType, out boxedValueType)) {
                     return false
                 }
                 _il.Emit(OpCodes.Stfld, ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(boxedWrite.ValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage"))
@@ -10842,14 +10840,7 @@ sealed class ColumnarIlEmitter {
             if (_liftedLocals.TryGetValue(targetName, out liftedWrite)) {
                 _il.Emit(OpCodes.Ldloc, liftedWrite.Box)
                 let liftedValueType: System.Type? = null
-                if (IsContextualDelegateValueNode(Child(expr, 1))) {
-                    if (!EmitDeclaredCallArgument(Child(expr, 1), liftedWrite.ValueType, true)) {
-                        return false
-                    }
-                    _il.Emit(OpCodes.Stfld, ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(liftedWrite.ValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage"))
-                    return true
-                }
-                if (!EmitExpression(Child(expr, 1), out liftedValueType) || liftedValueType != liftedWrite.ValueType) {
+                if (!TryEmitAssignableValue(Child(expr, 1), liftedWrite.ValueType, out liftedValueType)) {
                     return false
                 }
                 _il.Emit(OpCodes.Stfld, ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(liftedWrite.ValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage"))

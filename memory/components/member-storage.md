@@ -151,7 +151,12 @@ on it or a member write through it, so `ColumnarClosureBindingPlanner.ComputeVal
 nominates captured names that are call receivers (`IsNameCallReceiver`) or structurally written; the
 emitter lifts them into `StrongBox<T>` only when the declared type is an in-place-mutable struct
 (`ShouldLiftCapture` / `IsInPlaceMutableValueType`: not a class, primitive, enum or generic parameter).
-Source structs are liftable (`IsLiftableValueType` no longer refuses type builders). Calls address the
+Source structs are liftable (`IsLiftableValueType` no longer refuses type builders), closed source
+generics (`P<string>`, a `TypeBuilderInstantiation`) included: every type question on the lift path
+goes through the builder-safe facts (`RuntimeTypeShapeFacts.IsEnumType`), because `Type.IsEnum`
+throws on an instantiation. A store into a box (`p = ...` on either side of the lambda) takes the
+same value seam a local store does (`TryEmitAssignableValue`), so a fresh `Box<string>`
+instantiation object, a struct into its nullable and an `int` into a `long` box all store. Calls address the
 box's `Value` (`ColumnarBoundIdentifierPlanner.TryAppendCapturedValueAddress`; the emitter's
 `EmitAddressOfByRefTarget`), and member writes take a captured root in `TryResolveMemberWriteChain`.
 An unlifted struct that a call changes still declines at capture rather than snapshot.

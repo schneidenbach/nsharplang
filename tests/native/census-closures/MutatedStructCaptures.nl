@@ -153,3 +153,74 @@ func ReadOnlyCaptureStillSnapshots(): int {
     read: Func<int> = () => m.reading
     return read()
 }
+
+// A GENERIC SOURCE struct is shared the same way: `TaggedMeter<string>` is a closed instantiation
+// of a type this compilation is still writing, and its box is `StrongBox<TaggedMeter<string>>`.
+struct TaggedMeter<T> {
+    reading: int
+    tag: T
+
+    func Tick() {
+        reading = reading + 1
+    }
+}
+
+func TickGenericInLambda(): int {
+    m := new TaggedMeter<string> { reading: 1, tag: "a" }
+    tick: Action = () => { m.Tick() }
+    tick()
+    m.Tick()
+    tick()
+    return m.reading
+}
+
+func TickGenericValueTagInLambda(): int {
+    m := new TaggedMeter<int> { reading: 0, tag: 7 }
+    tick: Func<int> = () => {
+        m.Tick()
+        return m.reading + m.tag
+    }
+    tick()
+    return tick() * 100 + m.reading
+}
+
+// A STORE INTO A SHARED BOX takes the same value seam a local's store takes: a closed source
+// generic is a fresh instantiation object per mention, a struct converts into its nullable, and an
+// `int` widens into a `long` box.
+class TaggedBox<T> {
+    value: int
+    tag: T
+}
+
+func ReassignGenericStructInLambda(): int {
+    m := new TaggedMeter<string> { reading: 1, tag: "a" }
+    bump: Action = () => { m = new TaggedMeter<string> { reading: m.reading + 10, tag: "b" } }
+    bump()
+    m = new TaggedMeter<string> { reading: m.reading + 100, tag: "c" }
+    bump()
+    return m.reading
+}
+
+func ReassignGenericClassAfterCapture(): int {
+    b := new TaggedBox<string> { value: 1, tag: "a" }
+    read: Func<int> = () => b.value
+    b = new TaggedBox<string> { value: 5, tag: "b" }
+    return read()
+}
+
+func ReassignNullableStructInLambda(): int {
+    m: Meter? = new Meter { reading: 1 }
+    bump: Action = () => { m = new Meter { reading: (m ?? new Meter()).reading + 1 } }
+    bump()
+    bump()
+    return (m ?? new Meter()).reading
+}
+
+func WidenIntoCapturedLong(): long {
+    total: long = 0
+    add: Action = () => { total = total + 5 }
+    add()
+    total = 7
+    add()
+    return total
+}

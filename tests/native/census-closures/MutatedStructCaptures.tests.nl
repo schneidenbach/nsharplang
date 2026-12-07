@@ -64,3 +64,15 @@ test "an async body shares its captured struct with the lambda" {
 test "a capture nothing changes still reads its value" {
     assert ReadOnlyCaptureStillSnapshots() == 3
 }
+
+test "a captured generic source struct is shared with the lambda" {
+    assert TickGenericInLambda() == 4
+    assert TickGenericValueTagInLambda() == 902
+}
+
+test "a store into a shared box converts the value the way a local store does" {
+    assert ReassignGenericStructInLambda() == 121
+    assert ReassignGenericClassAfterCapture() == 5
+    assert ReassignNullableStructInLambda() == 3
+    assert WidenIntoCapturedLong() == 12L
+}
