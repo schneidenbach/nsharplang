@@ -109,6 +109,8 @@ sealed class ColumnarIlEmitter {
     private readonly _nullConditionalEscapes: Stack<Label>
     private _nullConditionalRoot: int
     private _nullConditionalReceivers: bool[]?
+    // -1 until asked, then 1 when this body's node table holds an `is` expression and 0 when not.
+    private _bodyTypeTestScan: int
     private readonly _genericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]>
     private readonly _enumRegistry: Dictionary<string, ColumnarEnumDef>
     private readonly _typeResolutionEnums: ColumnarSemanticRegistry<ColumnarEnumDef>
@@ -557,6 +559,7 @@ sealed class ColumnarIlEmitter {
         _nullConditionalRoot = -1
         _nullConditionalEscapes = new Stack<Label>()
         _nullConditionalReceivers = null
+        _bodyTypeTestScan = -1
         _tupleNamesByVariable = new Dictionary<string, string[]>(StringComparer.Ordinal)
         _labeledTypeByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
         _labeledContextByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -13171,7 +13174,14 @@ sealed class ColumnarIlEmitter {
         ColumnarFlowNarrowingFacts.CollectAssignedNames(_nodes, _source, body, written)
         surviving := new List<string>()
         for name in proved {
-            if (!written.Contains(name)) {
+            stale := false
+            for path in written {
+                if (ColumnarFlowNarrowingFacts.IsInvalidatedBy(name, path)) {
+                    stale = true
+                    break
+                }
+            }
+            if (!stale) {
                 surviving.Add(name)
             }
         }
@@ -13380,6 +13390,10 @@ sealed class ColumnarIlEmitter {
         if (!EmitExpressionRaw(idx, out columnarResolvedType)) {
             return false
         }
+        let typeNarrowedTarget: System.Type? = null
+        if (TryGetTypeNarrowedTarget(idx, columnarResolvedType, out typeNarrowedTarget)) {
+            return EmitTypeNarrowedConversion(columnarResolvedType, typeNarrowedTarget, out columnarResolvedType)
+        }
         narrowedElement := NarrowedNullableElement(idx, columnarResolvedType)
         if (narrowedElement == null) {
             return true
@@ -13423,6 +13437,212 @@ sealed class ColumnarIlEmitter {
         }
         _il.Emit(OpCodes.Throw)
         return true
+    }
+
+    // A BARE NAME FLOW HAS PROVED TO HOLD A NARROWER TYPE, AND THAT TYPE. `if value is string { ... }`
+    // types `value` as a `string` inside the branch — the analyzer's `x is T` narrowing — so the read
+    // has to produce one: the ordinary read is emitted as it always was and converted after it, the
+    // way the `Nullable<T>` unwrap above is. Only a read whose declared type is WIDER than the tested
+    // one changes: a reference type the target derives from or implements (`unbox.any`, which is
+    // `castclass` for a reference target and the unbox for a value one), or an anonymous union the
+    // target is an arm of (`As<T>`). Every other declared type keeps its own reading, which is the
+    // analyzer's "the more specific type wins" rule. When several tests narrowed the same name, the
+    // most specific one wins too, and tests with no single most specific answer narrow nothing.
+    private func TryGetTypeNarrowedTarget(idx: int, declaredType: Type, out target: Type?): bool {
+        target = null
+        if (_narrowedNonNull.Count == 0 || declaredType == null || idx < 0 || idx >= _nodes.Kinds.Length || _nodes.Kind(idx) != ColumnarExpressionNodeKind.IdentifierExpression || _nodes.ChildCount(idx) != 0) {
+            return false
+        }
+        name := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
+        candidates := new List<Type>()
+        for fact in _narrowedNonNull {
+            let factName: string = ""
+            let isNode: int = -1
+            if (!ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode) || factName != name) {
+                continue
+            }
+            let tested: System.Type? = null
+            if (TryResolveTypeTestTarget(isNode, declaredType, true, out tested) && tested != null && IsTypeNarrowing(declaredType, tested)) {
+                candidates.Add(tested)
+            }
+        }
+        if (candidates.Count == 0) {
+            return false
+        }
+        for candidate in candidates {
+            mostSpecific := true
+            for other in candidates {
+                if (!TypesEquivalent(candidate, other) && !IsTypeNarrowing(other, candidate)) {
+                    mostSpecific = false
+                    break
+                }
+            }
+            if (mostSpecific) {
+                target = candidate
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether reading a `declared` value as `tested` is a NARROWING the emitter can perform: the two
+    // differ, and every `tested` value is also a `declared` one.
+    private func IsTypeNarrowing(declared: Type, tested: Type): bool {
+        if (TypesEquivalent(declared, tested) || tested.IsByRef || tested.IsPointer || tested.IsGenericParameter) {
+            return false
+        }
+        if (ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(declared)) {
+            return CanUseAnonymousUnionConversion(tested, declared)
+        }
+        if (declared.IsValueType || declared.IsGenericParameter) {
+            return false
+        }
+        if (declared == typeof(object)) {
+            return true
+        }
+        return IsAssignableThroughBuilders(declared, tested)
+    }
+
+    // `declared.IsAssignableFrom(tested)` for types this compilation may still be building, where the
+    // reflection query is not available: the source type's declared base chain and interfaces.
+    private func IsAssignableThroughBuilders(declared: Type, tested: Type): bool {
+        if (!RuntimeTypeShapeFacts.ContainsBuilderBoundType(declared) && !RuntimeTypeShapeFacts.ContainsBuilderBoundType(tested)) {
+            return declared.IsAssignableFrom(tested)
+        }
+        current: Type? = tested
+        while (current != null) {
+            if (TypesEquivalent(current, declared)) {
+                return true
+            }
+            if (declared.IsInterface) {
+                for implemented in current.GetInterfaces() {
+                    if (TypesEquivalent(implemented, declared)) {
+                        return true
+                    }
+                }
+            }
+            current = current.BaseType
+        }
+        return false
+    }
+
+    // The read is on the stack at `declared`; leave it as `target`.
+    private func EmitTypeNarrowedConversion(declared: Type, target: Type, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        if (ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(declared)) {
+            let asMethod: System.Reflection.MethodInfo? = null
+            if (!TryGetAnonymousUnionGenericMethod(declared, "As", target, out asMethod)) {
+                return Decline("emit.narrowed-read.union-arm", "a type-narrowed read of an anonymous union has no arm accessor for the tested type", -1)
+            }
+            unionTemp := _il.DeclareLocal(declared)
+            _il.Emit(OpCodes.Stloc, unionTemp)
+            _il.Emit(OpCodes.Ldloca, unionTemp)
+            _il.Emit(OpCodes.Call, asMethod)
+            columnarResolvedType = target
+            return true
+        }
+        _il.Emit(OpCodes.Unbox_Any, target)
+        columnarResolvedType = target
+        return true
+    }
+
+    // WHETHER THE RECURSIVE EXPRESSION DOOR MAY OWN THIS SUBTREE. The door types a name from its
+    // declaration, so a subtree that reads a type-narrowed name — or that narrows one itself, in the
+    // right operand of `&&`/`||` or the arms of a conditional — would be typed against the WIDER
+    // declared type and refused, or bound to a member the analyzer did not choose. Such a subtree is
+    // emitted here, where every read passes through the narrowing in `EmitExpression`. A bare read of
+    // the name is still the door's: the conversion is appended after it either way.
+    private func SubtreeNeedsTypeNarrowing(idx: int): bool {
+        if (idx < 0 || idx >= _nodes.Kinds.Length || !BodyHasTypeTest()) {
+            return false
+        }
+        kind := _nodes.Kind(idx)
+        if (kind == ColumnarExpressionNodeKind.IdentifierExpression) {
+            return false
+        }
+        return SubtreeReadsTypeNarrowedName(idx)
+    }
+
+    private func SubtreeReadsTypeNarrowedName(idx: int): bool {
+        if (idx < 0 || idx >= _nodes.Kinds.Length) {
+            return false
+        }
+        kind := _nodes.Kind(idx)
+        if (kind == ColumnarExpressionNodeKind.IdentifierExpression && _nodes.ChildCount(idx) == 0) {
+            return HasTypeFactFor(ColumnarNodeTextFacts.Text(_nodes, _source, idx))
+        }
+        if (kind == ColumnarExpressionNodeKind.TernaryExpression && _nodes.ChildCount(idx) == 3 && ProvesTypeFact(Child(idx, 0))) {
+            return true
+        }
+        if (kind == ColumnarExpressionNodeKind.BinaryExpression && _nodes.ChildCount(idx) == 2) {
+            op := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
+            if ((op == "&&" || op == "||") && ProvesTypeFact(Child(idx, 0))) {
+                return true
+            }
+        }
+        for c := 0; c < _nodes.ChildCount(idx); c++ {
+            if (SubtreeReadsTypeNarrowedName(Child(idx, c))) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether any `is` expression exists in this body at all — no type fact can be proved without
+    // one, so the subtree walk above is skipped for every body that has none.
+    private func BodyHasTypeTest(): bool {
+        if (_bodyTypeTestScan < 0) {
+            _bodyTypeTestScan = 0
+            for n := 0; n < _nodes.Kinds.Length; n++ {
+                if (_nodes.Kind(n) == ColumnarExpressionNodeKind.IsExpression) {
+                    _bodyTypeTestScan = 1
+                    break
+                }
+            }
+        }
+        return _bodyTypeTestScan == 1
+    }
+
+    private static func TypeFactsOnly(facts: List<string>): List<string> {
+        typeFacts := new List<string>()
+        for fact in facts {
+            let factName: string = ""
+            let isNode: int = -1
+            if (ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode)) {
+                typeFacts.Add(fact)
+            }
+        }
+        return typeFacts
+    }
+
+    private func HasTypeFactFor(name: string): bool {
+        for fact in _narrowedNonNull {
+            let factName: string = ""
+            let isNode: int = -1
+            if (ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode) && factName == name) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func ProvesTypeFact(condition: int): bool {
+        split := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, condition)
+        for fact in split.Then {
+            let factName: string = ""
+            let isNode: int = -1
+            if (ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode)) {
+                return true
+            }
+        }
+        for fact in split.Else {
+            let factName: string = ""
+            let isNode: int = -1
+            if (ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode)) {
+                return true
+            }
+        }
+        return false
     }
 
     // WHEN A READ IS OF A PATH FLOW HAS PROVED PRESENT, AND THE ELEMENT TYPE IT BECOMES. A bare name
@@ -13675,7 +13895,7 @@ sealed class ColumnarIlEmitter {
         // reaches it as a member of `Nullable<…>` and no such member exists. The read belongs to the
         // arm below, which emits its receiver through THIS door's caller — where the unwrap lives — and
         // then reads the element off the tuple the unwrap produced.
-        if (!IsNarrowedNullableMemberRead(idx) && ColumnarRangeIndexPlanner.TryEmitFromFacts(
+        if (!IsNarrowedNullableMemberRead(idx) && !SubtreeNeedsTypeNarrowing(idx) && ColumnarRangeIndexPlanner.TryEmitFromFacts(
             _nodes,
             _source,
             idx,
@@ -13947,8 +14167,14 @@ sealed class ColumnarIlEmitter {
                 shortBranchEmitter := _il
                 shortBranchOpcode := op == "&&" ? OpCodes.Brfalse : OpCodes.Brtrue
                 shortBranchEmitter.Emit(shortBranchOpcode, shortLabel)
+                // The right operand runs only where the left one decided the outcome is still open —
+                // TRUE for `&&`, FALSE for `||` — so it reads what that side of the left proved.
+                shortLeftSplit := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, Child(idx, 0))
+                shortRightNarrowed := PushNarrowedNames(op == "&&" ? shortLeftSplit.Then : shortLeftSplit.Else)
                 let shortRightType: System.Type? = null
-                if (!EmitExpression(Child(idx, 1), out shortRightType) || shortRightType != typeof(bool)) {
+                shortRightEmitted := EmitExpression(Child(idx, 1), out shortRightType)
+                PopNarrowedNames(shortRightNarrowed)
+                if (!shortRightEmitted || shortRightType != typeof(bool)) {
                     return false
                 }
                 _il.Emit(OpCodes.Br, endLabel)
@@ -15084,6 +15310,17 @@ sealed class ColumnarIlEmitter {
             if (_context.AnonymousTypes != null && _context.AnonymousTypes.TryResolveProperty(structReceiverType, member, out anonymousGetter, out anonymousPropertyType) && anonymousGetter != null && anonymousPropertyType != null) {
                 _il.Emit(OpCodes.Callvirt, anonymousGetter)
                 columnarResolvedType = anonymousPropertyType
+                return true
+            }
+            // A UNION CASE'S PAYLOAD FIELD, read off a value typed as that case — the binding of
+            // `s is Shape.Circle c`, or a name narrowed to the case. The case type is no struct
+            // definition, so it is found through the union registry; a case of a generic union is
+            // read through its closed instantiation, the way a `match` arm's field binding reads it.
+            let payloadField: System.Reflection.FieldInfo? = null
+            let payloadFieldType: System.Type? = null
+            if (TryResolveUnionCasePayloadField(structReceiverType, member, out payloadField, out payloadFieldType)) {
+                _il.Emit(OpCodes.Ldfld, payloadField)
+                columnarResolvedType = payloadFieldType
                 return true
             }
             fieldStruct := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, structReceiverType)
@@ -16440,6 +16677,10 @@ sealed class ColumnarIlEmitter {
                 }
             }
 
+            // Each arm reads the TYPE its side of the condition proved, as an `if`'s branches do. The
+            // presence facts stay out: unwrapping one arm's `Nullable<T>` and not the other's would
+            // change the type the two arms join at.
+            ternarySplit := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, Child(idx, 0))
             if (!EmitCondition(Child(idx, 0))) {
                 return false
             }
@@ -16451,7 +16692,10 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Ldnull)
                 ternaryThenType = ternaryNullArmType
             } else {
-                if (!EmitExpression(ternaryThenNode, out ternaryThenType)) {
+                ternaryThenNarrowed := PushNarrowedNames(TypeFactsOnly(ternarySplit.Then))
+                ternaryThenEmitted := EmitExpression(ternaryThenNode, out ternaryThenType)
+                PopNarrowedNames(ternaryThenNarrowed)
+                if (!ternaryThenEmitted) {
                     return false
                 }
             }
@@ -16467,7 +16711,10 @@ sealed class ColumnarIlEmitter {
                 return true
             }
             let ternaryElseType: System.Type? = null
-            if (!EmitExpression(ternaryElseNode, out ternaryElseType) || !TypesEquivalent(ternaryThenType, ternaryElseType)) {
+            ternaryElseNarrowed := PushNarrowedNames(TypeFactsOnly(ternarySplit.Else))
+            ternaryElseEmitted := EmitExpression(ternaryElseNode, out ternaryElseType)
+            PopNarrowedNames(ternaryElseNarrowed)
+            if (!ternaryElseEmitted || !TypesEquivalent(ternaryThenType, ternaryElseType)) {
                 return false
             }
             _il.MarkLabel(ternaryEnd)
@@ -16534,7 +16781,7 @@ sealed class ColumnarIlEmitter {
                         // a `when`-guarded arm does not contribute to coverage.
                         continue
                     }
-                    if (_nodes.Kind(rawP) == ColumnarExpressionNodeKind.IdentifierExpression) {
+                    if (IsCatchAllPatternName(rawP)) {
                         // `_` discard or an unguarded binding -> a catch-all.
                         hasCatchAll = true
                     } else {
@@ -16573,7 +16820,7 @@ sealed class ColumnarIlEmitter {
                         // a `when`-guarded arm does not contribute to coverage.
                         continue
                     }
-                    if (_nodes.Kind(rawP) == ColumnarExpressionNodeKind.IdentifierExpression) {
+                    if (IsCatchAllPatternName(rawP)) {
                         // `_` discard or an unguarded binding -> a catch-all.
                         hasCatchAll = true
                     } else {
@@ -16625,7 +16872,7 @@ sealed class ColumnarIlEmitter {
                         // a `when`-guarded arm does not contribute to coverage.
                         continue
                     }
-                    if (_nodes.Kind(rawP) == ColumnarExpressionNodeKind.IdentifierExpression) {
+                    if (IsCatchAllPatternName(rawP)) {
                         // `_` discard or an unguarded binding -> a catch-all.
                         hasCatchAll = true
                         continue
@@ -16675,18 +16922,32 @@ sealed class ColumnarIlEmitter {
                     guardNode = -1
                 }
 
-                if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.IdentifierExpression) {
-                    // top-level identifier: `_` discard or a binding -> always matches.
+                if (IsCatchAllPatternName(patternNode)) {
+                    // top-level identifier: `_` discard or a binding -> always matches, except that a
+                    // binding over a `Nullable<T>` holds the VALUE: it binds a `T` (the analyzer's
+                    // nullable-scrutinee rule), so it matches only a present one.
                     patName := ColumnarNodeTextFacts.Text(_nodes, _source, patternNode)
                     if (patName != "_") {
                         if (ColumnarClosureBindingPlanner.IsVisibleBindingName(patName, _locals, _paramOrdinals, _liftedLocals, _boxedCaptures, _enclosingBindingNames)) {
                             return false
                         }
                         // a binding that shadows (own OR enclosing, NL316) is not modelled.
-                        bindLocal := _il.DeclareLocal(matchValueType)
-                        _il.Emit(OpCodes.Ldloc, matchLocal)
-                        _il.Emit(OpCodes.Stloc, bindLocal)
-                        _locals[patName] = bindLocal
+                        if (ColumnarTypeOfPlanner.IsSupportedNullable(matchValueType)) {
+                            presentValueType := matchValueType.GetGenericArguments()[0]
+                            _il.Emit(OpCodes.Ldloca, matchLocal)
+                            _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "HasValue"))
+                            _il.Emit(OpCodes.Brfalse, nextCase)
+                            presentLocal := _il.DeclareLocal(presentValueType)
+                            _il.Emit(OpCodes.Ldloca, matchLocal)
+                            _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "Value"))
+                            _il.Emit(OpCodes.Stloc, presentLocal)
+                            _locals[patName] = presentLocal
+                        } else {
+                            bindLocal := _il.DeclareLocal(matchValueType)
+                            _il.Emit(OpCodes.Ldloc, matchLocal)
+                            _il.Emit(OpCodes.Stloc, bindLocal)
+                            _locals[patName] = bindLocal
+                        }
                     }
                 } else {
                     // Always matches -> fall through to the guard / result.
@@ -16719,10 +16980,11 @@ sealed class ColumnarIlEmitter {
                                 }
                                 _il.MarkLabel(armBody)
                             } else {
-                                if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.ObjectPattern) {
-                                    // object/property pattern `{ Field, Field: pat }`.
+                                if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.ObjectPattern || _nodes.Kind(patternNode) == ColumnarExpressionNodeKind.TupleExpression) {
+                                    // object/property pattern `{ Field, Field: pat }`, or a positional
+                                    // pattern `(p0, p1, ...)` over a tuple.
                                     armBody := _il.DefineLabel()
-                                    if (!EmitObjectPattern(patternNode, matchValueType, matchLocal, armBody, nextCase)) {
+                                    if (!EmitNestedPattern(patternNode, matchValueType, matchLocal, armBody, nextCase)) {
                                         return false
                                     }
                                     _il.MarkLabel(armBody)
@@ -16904,8 +17166,14 @@ sealed class ColumnarIlEmitter {
     // an arm, so an identifier inside a combinator declines (returns false) and required columnar emission rejects
     // the program. A `false` return discards the entire emitted assembly, so a partially-emitted test is harmless.
     private func EmitNestedPattern(patternNode: int, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
-        if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.IdentifierExpression) {
+        if (IsCatchAllPatternName(patternNode)) {
             return EmitPatternBinding(ColumnarNodeTextFacts.Text(_nodes, _source, patternNode), matchValueType, matchLocal, successLabel)
+        }
+        if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.TupleExpression) {
+            return EmitPositionalPattern(patternNode, matchValueType, matchLocal, successLabel, failLabel)
+        }
+        if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.TypeBindingPattern) {
+            return EmitTypeBindingPattern(patternNode, matchValueType, matchLocal, successLabel, failLabel)
         }
         if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.SlicePattern) {
             return false
@@ -17375,6 +17643,30 @@ sealed class ColumnarIlEmitter {
         } else {
             // not a registered enum constant or union case -> decline.
 
+            // `null` -> the absence test: a null reference, or a `Nullable<T>` with no value.
+            if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+                if (ColumnarTypeOfPlanner.IsSupportedNullable(matchValueType)) {
+                    _il.Emit(OpCodes.Ldloca, matchLocal)
+                    _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "HasValue"))
+                    _il.Emit(OpCodes.Brfalse, successLabel)
+                    _il.Emit(OpCodes.Br, failLabel)
+                    return true
+                }
+                if (matchValueType.IsValueType || matchValueType.IsGenericParameter) {
+                    return false
+                }
+                _il.Emit(OpCodes.Ldloc, matchLocal)
+                _il.Emit(OpCodes.Brfalse, successLabel)
+                _il.Emit(OpCodes.Br, failLabel)
+                return true
+            }
+
+            // A bare TYPE name -> a type test that binds nothing, safe under `and`/`or`/`not`.
+            let namedType: System.Type? = null
+            if (TryResolveTypeNamePattern(patternNode, out namedType)) {
+                return EmitTypeTestPattern(namedType, "_", matchValueType, matchLocal, successLabel, failLabel)
+            }
+
             // literal pattern (kinds 0-4) -> equality test; any other primary (null/paren/call/index/…) declines.
             if (!ColumnarPatternFacts.IsLiteralPatternKind(_nodes.Kind(patternNode))) {
                 return false
@@ -17387,6 +17679,9 @@ sealed class ColumnarIlEmitter {
             if (matchValueType == typeof(string)) {
                 ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(string).GetMethod("op_Equality", [typeof(string), typeof(string)]), "CLR method op_Equality")
             } else {
+                if (!matchValueType.IsPrimitive && !RuntimeTypeShapeFacts.IsEnumType(matchValueType)) {
+                    return false
+                }
                 _il.Emit(OpCodes.Ceq)
             }
             _il.Emit(OpCodes.Brtrue, successLabel)
@@ -17671,7 +17966,17 @@ sealed class ColumnarIlEmitter {
         if (!TryResolveTypeBindingPattern(patternNode, out targetType, out bindName)) {
             return false
         }
+        return EmitTypeTestPattern(targetType, bindName, matchValueType, matchLocal, successLabel, failLabel)
+    }
 
+    // A TYPE PATTERN — `T name`, `T _`, or a bare `T` (bindName "_") — over any scrutinee, in the
+    // one lowering C# uses for `is T`: the value (boxed first when it is a value type, which is what
+    // makes `int` testable on an `object` and `object` testable on an `int`) is `isinst`-tested, and
+    // on a match converted with `unbox.any`, which unwraps a boxed value type and is `castclass` for a
+    // reference one. A scrutinee already of the tested type only needs its null check, and a
+    // `Nullable<T>` tested for its own `T` is its `HasValue`. A `Nullable<T>` TARGET is not a type
+    // test C# allows, and a value-struct union's tag has no reference identity, so both decline.
+    private func EmitTypeTestPattern(targetType: Type, bindName: string, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
         if (TypesEquivalent(matchValueType, targetType)) {
             if (!targetType.IsValueType) {
                 _il.Emit(OpCodes.Ldloc, matchLocal)
@@ -17680,21 +17985,111 @@ sealed class ColumnarIlEmitter {
             return EmitPatternBinding(bindName, targetType, matchLocal, successLabel)
         }
 
-        if (!targetType.IsValueType && !matchValueType.IsValueType) {
-            typedLocal := _il.DeclareLocal(targetType)
-            typeOk := _il.DefineLabel()
-            _il.Emit(OpCodes.Ldloc, matchLocal)
-            _il.Emit(OpCodes.Isinst, targetType)
-            _il.Emit(OpCodes.Dup)
-            _il.Emit(OpCodes.Brtrue, typeOk)
-            _il.Emit(OpCodes.Pop)
-            _il.Emit(OpCodes.Br, failLabel)
-            _il.MarkLabel(typeOk)
-            _il.Emit(OpCodes.Stloc, typedLocal)
-            return EmitPatternBinding(bindName, targetType, typedLocal, successLabel)
+        if (ColumnarTypeOfPlanner.IsSupportedNullable(targetType) || IsValueStructUnionType(matchValueType) || IsValueStructUnionType(targetType) || !IsSupportedTypeTestTarget(targetType, true)) {
+            return false
         }
 
-        return false
+        if (ColumnarTypeOfPlanner.IsSupportedNullable(matchValueType) && TypesEquivalent(matchValueType.GetGenericArguments()[0], targetType)) {
+            presentLocal := _il.DeclareLocal(targetType)
+            _il.Emit(OpCodes.Ldloca, matchLocal)
+            _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "HasValue"))
+            _il.Emit(OpCodes.Brfalse, failLabel)
+            _il.Emit(OpCodes.Ldloca, matchLocal)
+            _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "Value"))
+            _il.Emit(OpCodes.Stloc, presentLocal)
+            return EmitPatternBinding(bindName, targetType, presentLocal, successLabel)
+        }
+
+        typedLocal := _il.DeclareLocal(targetType)
+        typeOk := _il.DefineLabel()
+        _il.Emit(OpCodes.Ldloc, matchLocal)
+        if (matchValueType.IsValueType || matchValueType.IsGenericParameter) {
+            _il.Emit(OpCodes.Box, matchValueType)
+        }
+        _il.Emit(OpCodes.Isinst, targetType)
+        _il.Emit(OpCodes.Dup)
+        _il.Emit(OpCodes.Brtrue, typeOk)
+        _il.Emit(OpCodes.Pop)
+        _il.Emit(OpCodes.Br, failLabel)
+        _il.MarkLabel(typeOk)
+        _il.Emit(OpCodes.Unbox_Any, targetType)
+        _il.Emit(OpCodes.Stloc, typedLocal)
+        return EmitPatternBinding(bindName, targetType, typedLocal, successLabel)
+    }
+
+    // A positional pattern `(p0, p1, ...)` over a `ValueTuple` of the same arity: each element is
+    // read into a temporary and tested against its own pattern, left to right, so the first element
+    // that fails sends the arm to `failLabel` and every element binding is live on success.
+    private func EmitPositionalPattern(patternNode: int, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
+        if (!ColumnarTypeOfPlanner.IsSupportedValueTuple(matchValueType)) {
+            return false
+        }
+        elementTypes := matchValueType.GetGenericArguments()
+        arity := _nodes.ChildCount(patternNode)
+        if (arity != elementTypes.Length || arity < 2 || arity > 7) {
+            return false
+        }
+        openTuple := matchValueType.GetGenericTypeDefinition()
+        for i := 0; i < arity; i++ {
+            elementPattern := Child(patternNode, i)
+            if (_nodes.Kind(elementPattern) == ColumnarExpressionNodeKind.NamedTupleElement) {
+                return false
+            }
+            itemName := "Item" + (i + 1).ToString()
+            let itemField: System.Reflection.FieldInfo? = null
+            if (RuntimeTypeShapeFacts.ContainsBuilderBoundType(matchValueType)) {
+                openItem := openTuple.GetField(itemName)
+                if (openItem == null) {
+                    return false
+                }
+                itemField = TypeBuilder.GetField(matchValueType, openItem)
+            } else {
+                itemField = matchValueType.GetField(itemName)
+            }
+            if (itemField == null) {
+                return false
+            }
+            elementLocal := _il.DeclareLocal(elementTypes[i])
+            _il.Emit(OpCodes.Ldloc, matchLocal)
+            _il.Emit(OpCodes.Ldfld, itemField)
+            _il.Emit(OpCodes.Stloc, elementLocal)
+            nextElement := _il.DefineLabel()
+            if (!EmitNestedPattern(elementPattern, elementTypes[i], elementLocal, nextElement, failLabel)) {
+                return false
+            }
+            _il.MarkLabel(nextElement)
+        }
+        _il.Emit(OpCodes.Br, successLabel)
+        return true
+    }
+
+    // A PATTERN NAME THAT MATCHES EVERYTHING: `_`, or a plain name that binds the value. A name that
+    // names a TYPE is a type pattern instead (`int => ...`, `Square => ...`) — the analyzer reads it
+    // the same way — so it is neither a binding nor a catch-all.
+    private func IsCatchAllPatternName(patternNode: int): bool {
+        if (_nodes.Kind(patternNode) != ColumnarExpressionNodeKind.IdentifierExpression || _nodes.ChildCount(patternNode) != 0) {
+            return false
+        }
+        let namedType: System.Type? = null
+        return !TryResolveTypeNamePattern(patternNode, out namedType)
+    }
+
+    // The type a bare pattern name names, when it names one.
+    private func TryResolveTypeNamePattern(patternNode: int, out namedType: Type?): bool {
+        namedType = null
+        if (_nodes.Kind(patternNode) != ColumnarExpressionNodeKind.IdentifierExpression || _nodes.ChildCount(patternNode) != 0) {
+            return false
+        }
+        name := ColumnarNodeTextFacts.Text(_nodes, _source, patternNode)
+        if (name.Length == 0 || name == "_") {
+            return false
+        }
+        let resolved: System.Type? = null
+        if (!TryResolveBodyType(name, out resolved) || resolved == null) {
+            return false
+        }
+        namedType = resolved
+        return true
     }
 
     private func EmitAnonymousUnionTypeBindingPattern(patternNode: int, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
@@ -17755,12 +18150,13 @@ sealed class ColumnarIlEmitter {
 
     // Types a `match` value may be tested against in the modelled pattern set: the scalars (Ceq equality), string
     // (op_Equality), a user-defined enum (its underlying-int Ceq, via the MemberAccess pattern case), and a
-    // user-defined UNION base (isinst per union-case pattern). Records/etc. are not modelled, so a match over them
-    // declines to the N# backend path. (Instance — the union base is identified by the union registry.)
+    // user-defined UNION base (isinst per union-case pattern), any supported reference type such as `object`
+    // (type, null and property patterns), a supported Nullable<T> (null and type-binding arms), and a ValueTuple
+    // (positional patterns). (Instance — the union base is identified by the union registry.)
     private func IsSupportedMatchValueType(t: Type): bool {
         let columnarDiscard69: NSharpLang.Compiler.Columnar.ColumnarUnionDef = null
         let columnarDiscard70: System.Type[] = null
-        return t == typeof(int) || t == typeof(long) || t == typeof(ulong) || t == typeof(char) || t == typeof(bool) || t == typeof(double) || t == typeof(float) || t == typeof(string) || (ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(t) && ColumnarTypeOfPlanner.IsSupportedElementType(ColumnarEmitReflectionFacts.RequiredElementType(t.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape"))) || RuntimeTypeShapeFacts.IsEnumType(t) || t is TypeBuilder || ColumnarTypeOfPlanner.IsClosedSourceGeneric(t) || ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(t) || TryGetUnionDefForMatchValue(t, out columnarDiscard69, out columnarDiscard70)
+        return t == typeof(int) || t == typeof(long) || t == typeof(ulong) || t == typeof(char) || t == typeof(bool) || t == typeof(double) || t == typeof(float) || t == typeof(string) || (ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(t) && ColumnarTypeOfPlanner.IsSupportedElementType(ColumnarEmitReflectionFacts.RequiredElementType(t.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape"))) || RuntimeTypeShapeFacts.IsEnumType(t) || t is TypeBuilder || ColumnarTypeOfPlanner.IsClosedSourceGeneric(t) || ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(t) || TryGetUnionDefForMatchValue(t, out columnarDiscard69, out columnarDiscard70) || (!t.IsValueType && !t.IsGenericParameter && ColumnarTypeOfPlanner.IsSupportedType(t)) || ColumnarTypeOfPlanner.IsSupportedNullable(t) || ColumnarTypeOfPlanner.IsSupportedValueTuple(t)
     }
 
     // True when `type` is the struct of a value-struct (payload-free tag) union. Used to decline `is`/`as` whose
@@ -17858,6 +18254,41 @@ sealed class ColumnarIlEmitter {
 
         primaryKey = ""
         caseDef = null
+        return false
+    }
+
+    // The payload field `member` of the union case `caseType` names (open, or closed over a generic
+    // union's arguments), and the field's type at that instantiation.
+    private func TryResolveUnionCasePayloadField(caseType: Type, member: string, out field: FieldInfo, out fieldType: Type): bool {
+        field = null
+        fieldType = null
+        if (caseType == null || caseType.IsValueType) {
+            return false
+        }
+        closed := ColumnarTypeOfPlanner.IsClosedSourceGeneric(caseType)
+        definition := closed ? caseType.GetGenericTypeDefinition() : caseType
+        for unionDef in _unionRegistry.Values {
+            for caseEntry in unionDef.Cases {
+                caseDef := caseEntry.Value
+                caseDefinitionType: Type = caseDef.CaseType
+                if (!Object.ReferenceEquals(caseDefinitionType, definition)) {
+                    continue
+                }
+                let openField: System.Reflection.Emit.FieldBuilder? = null
+                if (caseDef.IsValueStruct || !caseDef.Fields.TryGetValue(member, out openField)) {
+                    return false
+                }
+                if (!closed) {
+                    field = openField
+                    fieldType = openField.FieldType
+                    return true
+                }
+                caseArguments := caseType.GetGenericArguments()
+                field = TypeBuilder.GetField(caseType, openField)
+                fieldType = ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(openField.FieldType, caseArguments)
+                return true
+            }
+        }
         return false
     }
 
@@ -24616,6 +25047,11 @@ sealed class ColumnarIlEmitter {
         if (!TryGetPreflightExpressionTypeRaw(node, out columnarResolvedType)) {
             return false
         }
+        let typeNarrowedTarget: System.Type? = null
+        if (TryGetTypeNarrowedTarget(UnwrapParenthesizedNode(node), columnarResolvedType, out typeNarrowedTarget)) {
+            columnarResolvedType = typeNarrowedTarget
+            return true
+        }
         narrowedElement := NarrowedNullableElement(node, columnarResolvedType)
         if (narrowedElement == null) {
             return true
@@ -26052,6 +26488,12 @@ sealed class ColumnarIlEmitter {
             let anonymousPropertyType: System.Type? = null
             if (_context.AnonymousTypes != null && _context.AnonymousTypes.TryResolveProperty(sourceReceiverType, member, out anonymousGetter, out anonymousPropertyType) && anonymousPropertyType != null) {
                 columnarResolvedType = anonymousPropertyType
+                return true
+            }
+            let payloadField: System.Reflection.FieldInfo? = null
+            let payloadFieldType: System.Type? = null
+            if (TryResolveUnionCasePayloadField(sourceReceiverType, member, out payloadField, out payloadFieldType)) {
+                columnarResolvedType = payloadFieldType
                 return true
             }
             sourceOwner := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, sourceReceiverType)
