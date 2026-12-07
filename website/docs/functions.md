@@ -1969,6 +1969,12 @@ func* ticks(log: List<string>): IEnumerable<int> {
 
 ### What a generator body may not contain
 
+- a `ref`, `out`, `in` or `&T` parameter ([NL354](./errors/NL354.md)) — the parameters move into the
+  generated state machine, which outlives the caller's storage such a parameter points at. The same
+  rule applies to `async func*` and `async func`.
+- a return type other than `IEnumerable<T>` (`IAsyncEnumerable<T>` for `async func*`), reported as
+  NL202; the nullable spelling `IEnumerable<T>?` is the same type. A `func*` is a lazy sequence; a
+  function that hands back a `List<T>` is an ordinary `func` that builds and returns the list.
 - `return <value>` — a generator produces values with `yield` and stops with `yield break`.
 - a `yield` inside a `try` that declares a `catch`, or inside a `catch` or `finally` handler
   ([NL332](./errors/NL332.md)) — a suspension has to be resumable, and only a `finally` can be
@@ -1981,13 +1987,48 @@ func* ticks(log: List<string>): IEnumerable<int> {
 - `await` outside an `async func*`.
 - a `yield` or `await` inside a `lock` statement ([NL351](./errors/NL351.md)); lock blocks without
   suspension are supported.
-- a COMPOUND assignment (`+=`, `-=`, …) whose target is an indexer or a member; write the plain form
-  (`table[key] = table[key] + 1`).
+- a compound assignment on an INDEXER whose value contains an `await` (`counts[key] += await next()`);
+  await into a local first. On a member it is supported in C#'s order — receiver, current value,
+  awaited value, write — for a class receiver and for a struct local or a field chain over one
+  (`p.X = await next()`, `box.Total += await next()`). The same statements without an `await` —
+  `box.Total += n`, `counts[key] += 1`, `p.X++`, `cells[0].X = 7` on a struct array element — are
+  ordinary read-modify-writes that evaluate the receiver and the index once.
+- a `Span<T>`, `ReadOnlySpan<T>` or other `ref struct` parameter ([NL354](./errors/NL354.md)); pass an
+  array or a `Memory<T>`/`ReadOnlyMemory<T>` and take the span inside the body.
+
+The state-machine lowering does not yet cover every expression an ordinary function body accepts.
+These shapes compile in a plain `func` but stop the build of a `func*`, `async func*` or `async func`
+with [NL103](./errors/NL103.md), which names the function (it does not yet point at the line):
+
+- an `is` pattern test, a `match` expression (including over a union or a string), and `?.`;
+- an untyped lambda local (`f := (x: int) => x * 2`; give the local its delegate type), a lambda
+  that returns a lambda, and a block-bodied lambda containing anything but expression statements,
+  assignments, local declarations and a final `return` (so no `print` or `if` inside it);
+- a call to a local function;
+- the error capture `v, err := call()` and a deconstruction that assigns existing bindings
+  (`a, b = pair`); a declaring deconstruction (`a, b := pair`) is supported;
+- a method call on a computed value-type result, such as `(n + 1).ToString()`; put the value in a
+  local first;
+- a hoisted local or parameter whose type is a generic sequence over the function's own type
+  parameter (`src: IAsyncEnumerable<T>` in `async func collect<T>`).
 
 ### Async generators
 
 `async func*` returns `IAsyncEnumerable<T>` and is consumed with `await foreach`. The same
 ordinary-expression surface applies.
+
+`await foreach` binds its collection by pattern, as C# does: a parameterless `GetAsyncEnumerator()`
+whose result has a readable `Current` and a `MoveNextAsync()` that awaits to `bool`, with an optional
+`DisposeAsync()` called when the loop ends. Both a .NET type and a class or struct declared in N#
+qualify, whether or not it implements `IAsyncEnumerable<T>`; an N# class that implements
+`IAsyncEnumerable<T>` with `GetAsyncEnumerator(token)` is bound through the interface. That also
+includes the BCL wrappers, alone or chained:
+
+```n#
+await foreach row in rows().WithCancellation(token).ConfigureAwait(false) {
+    print row
+}
+```
 
 Async iterators may be instance members and may declare method type parameters. Their state machines
 capture `this`, readable enclosing fields, parameters and locals, and carry the enclosing type and
