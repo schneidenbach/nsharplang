@@ -9099,10 +9099,23 @@ class ColumnarIteratorBodyPlanner {
         if typeInfo == null {
             return false
         }
+        // A REFLECTED TYPE IS THE ANALYZER'S METADATA COPY, and emission closes generics over the
+        // runtime's own types (`int` is always the runtime's). `await` of a `ValueTask<List<int>>`
+        // closed `List<>` from the metadata universe over the runtime's `int` and failed, so the
+        // awaited value had no type. The runtime copy is used whenever one is loaded.
         reflected := typeInfo as ReflectionTypeInfo
         if reflected != null {
-            runtimeType = reflected.Type
-            return runtimeType != null
+            metadataType := reflected.Type
+            if metadataType == null {
+                return false
+            }
+            loadedType: Type? = null
+            if TryResolveAwaitPatternRuntimeType(metadataType, out loadedType) && loadedType != null {
+                runtimeType = loadedType
+                return true
+            }
+            runtimeType = metadataType
+            return true
         }
         if typeInfo is SimpleTypeInfo && emit.Context.TypeParameters != null && emit.Context.TypeParameters.TryGetValue(typeInfo.ToString(), out runtimeType) {
             return runtimeType != null
