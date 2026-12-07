@@ -1060,7 +1060,7 @@ class ColumnarTypeOfPlanner {
     }
 
     static func IsSupportedTypeOfTarget(targetType: Type): bool {
-        return IsWellFormedTypeOfTarget(targetType, 0)
+        return IsWellFormedTypeOfTarget(targetType)
     }
 
     // THE TARGET OF A `typeof` IS A METADATA TOKEN, NOT A VALUE, so it is never asked the storable-value
@@ -1077,8 +1077,8 @@ class ColumnarTypeOfPlanner {
     //     `allows ref struct` (`List<Span<int>>`), cannot load either.
     // Those are the shapes C# reports (CS0611, CS0306); the TypeLoadException they would raise at run
     // time is the alternative this refuses. Nothing in the rule consults a NAME.
-    static func IsWellFormedTypeOfTarget(targetType: Type, depth: int): bool {
-        if targetType == null || depth > 64 || targetType.IsByRef {
+    static func IsWellFormedTypeOfTarget(targetType: Type): bool {
+        if targetType == null || targetType.IsByRef {
             return false
         }
 
@@ -1087,7 +1087,7 @@ class ColumnarTypeOfPlanner {
             if element == null || element.IsByRef || RuntimeTypeShapeFacts.IsByRefLike(element) {
                 return false
             }
-            return IsWellFormedTypeOfTarget(element, depth + 1)
+            return IsWellFormedTypeOfTarget(element)
         }
 
         if !targetType.IsGenericType || targetType.IsGenericTypeDefinition {
@@ -1106,30 +1106,15 @@ class ColumnarTypeOfPlanner {
             if argument == null || argument.IsByRef {
                 return false
             }
-            if !argument.IsGenericParameter && RuntimeTypeShapeFacts.IsByRefLike(argument) && !AllowsByRefLikeArgument(parameters[i]) {
+            if !argument.IsGenericParameter && RuntimeTypeShapeFacts.IsByRefLike(argument) && !RuntimeTypeShapeFacts.AllowsByRefLikeArgument(parameters[i]) {
                 return false
             }
-            if !IsWellFormedTypeOfTarget(argument, depth + 1) {
+            if !IsWellFormedTypeOfTarget(argument) {
                 return false
             }
             i += 1
         }
         return true
-    }
-
-    // The `allows ref struct` anti-constraint (`GenericParameterAttributes.AllowByRefLike`, 0x20) on a
-    // definition's own parameter, read defensively for the same reason as the `struct` bit beside it.
-    static func AllowsByRefLikeArgument(parameter: Type): bool {
-        try {
-            attributes := parameter.GenericParameterAttributes
-            return ((int)attributes & 32) != 0
-        } catch ex: NotSupportedException {
-            return false
-        } catch ex: NotImplementedException {
-            return false
-        } catch ex: InvalidOperationException {
-            return false
-        }
     }
 
     // THE COMPILER'S TYPE-ADMISSIBILITY HEAD. Every param, local, field, return, array element,

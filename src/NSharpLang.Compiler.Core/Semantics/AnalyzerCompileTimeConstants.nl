@@ -144,7 +144,7 @@ class AnalyzerCompileTimeConstants {
         // exactly the written arity.
         typeOf := expression as TypeOfExpression
         if typeOf != null {
-            typeResolverValue.ResolveDeclaredType(typeOf.Type)
+            typeResolverValue.ResolveTypeOfOperand(typeOf.Type)
             return new CompileTimeConstantState(0, null, SystemTypeAnswer(wellKnownTypes))
         }
 

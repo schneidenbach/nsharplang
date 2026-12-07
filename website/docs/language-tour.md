@@ -2867,13 +2867,12 @@ func main() {
 source scope, imports, aliases, and referenced assembly catalog, and works for every type that
 resolves: classes, structs, records, unions, interfaces, enums, delegates, static classes,
 `Nullable<T>` and `int?`, tuples, arrays, nested types such as `Environment.SpecialFolder`, and
-closed generic types over any arguments. There is no compiler allow-list; for example,
-`typeof(Guid)`, `typeof(Math)`, `typeof(Regex)` and `typeof(Queue<int>)` use their resolved type
-identities.
+closed generic types. For example, `typeof(Guid)`, `typeof(Math)`, `typeof(Regex)` and
+`typeof(Queue<int>)` use their resolved CLR type identities.
 
 A `typeof` operand is checked like any other written type. A name that does not resolve is
-[NL201](errors/NL201.md) at the operand, and a generic name with the wrong number of arguments is
-NL207.
+[NL201](errors/NL201.md) at the operand. Wrong generic arity, ref-like array elements, and ref-like
+arguments to generic parameters that do not allow them are reported as NL207.
 
 ### Unbound generic names
 

@@ -90,6 +90,21 @@ static class RuntimeTypeShapeFacts {
         }
     }
 
+    // The `allows ref struct` anti-constraint (`GenericParameterAttributes.AllowByRefLike`, 0x20) on a
+    // definition's own parameter, read defensively for the same reason as the `struct` bit beside it.
+    static func AllowsByRefLikeArgument(parameter: Type): bool {
+        try {
+            attributes := parameter.GenericParameterAttributes
+            return ((int)attributes & 32) != 0
+        } catch ex: NotSupportedException {
+            return false
+        } catch ex: NotImplementedException {
+            return false
+        } catch ex: InvalidOperationException {
+            return false
+        }
+    }
+
     // A builder-bound candidate has no assembly-qualified identity to compare, so it is refused
     // rather than asked.
     static func HasExactRuntimeTypeIdentity(candidate: Type, runtimeType: Type): bool {
