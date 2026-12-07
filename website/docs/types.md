@@ -2055,6 +2055,10 @@ class Factory<T> where T : new() {
 }
 ```
 
+`new T()` needs a `new()` (or `struct`) constraint on `T` and takes no arguments; without the
+constraint, or with arguments, it is [NL803](./errors/NL803.md). A class argument runs its
+parameterless constructor and a struct argument is its zero value.
+
 ### Multiple Constraints
 
 ```n#
