@@ -165,7 +165,7 @@ class ColumnarAttributeBlobWriter {
         }
 
         naturalType: Type = typeof(object)
-        if !TryGetNaturalType(node, out naturalType) {
+        if !TryGetNaturalType(node, out naturalType) || IsObjectType(naturalType) {
             return false
         }
 

@@ -99,9 +99,9 @@ class ColumnarReferenceAssemblyWriter {
 
     // A library built by nlc is itself a compiler input for downstream projects. Keep its
     // implementation and use the same framework type ownership map as the reference assembly.
-    static func RescopeImplementation(image: byte[], outputPath: string, referencePaths: IReadOnlyList<string>): byte[] {
+    static func RescopeImplementation(image: byte[], frameworkReferences: IReadOnlyList<string>): byte[] {
         ownerNames: Dictionary<string, AssemblyNameDefinition> = null
-        owners := BuildReferenceTypeOwners(referencePaths, outputPath, outputPath, out ownerNames)
+        owners := BuildReferenceTypeOwners(frameworkReferences, null, null, out ownerNames)
         if owners.IsEmpty {
             return image
         }
@@ -636,8 +636,8 @@ class ColumnarReferenceAssemblyWriter {
 
     private static func BuildReferenceTypeOwners(
         referencePaths: IReadOnlyList<string>?,
-        implementationPath: string,
-        referenceAssemblyPath: string,
+        implementationPath: string?,
+        referenceAssemblyPath: string?,
         out ownerNames: Dictionary<string, AssemblyNameDefinition>
     ): ReferenceTypeOwners {
         owners := new ReferenceTypeOwners()
@@ -646,8 +646,8 @@ class ColumnarReferenceAssemblyWriter {
             return owners
         }
 
-        implementationFullPath := Path.GetFullPath(implementationPath)
-        referenceFullPath := Path.GetFullPath(referenceAssemblyPath)
+        implementationFullPath := implementationPath != null ? Path.GetFullPath(implementationPath) : ""
+        referenceFullPath := referenceAssemblyPath != null ? Path.GetFullPath(referenceAssemblyPath) : ""
         seen := new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         referenceIndex := 0
         while referenceIndex < referencePaths.Count {

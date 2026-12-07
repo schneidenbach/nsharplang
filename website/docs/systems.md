@@ -375,6 +375,12 @@ signature
   Declare it as 'byte[]' — an array marshals as a pinned pointer.
 ```
 
+Validation also checks array elements, by-reference parameters and fields inside value types. A
+position in the signature that resolves to a generic CLR type, such as `(int, int)[]` or `int?`,
+reports `NL405` on the affected parameter or return type. Nullable reference annotations such as
+`string?` do not change the CLR signature. Native imports also have to be declared outside generic
+types and cannot declare type parameters of their own.
+
 A blittable element does **not** rescue a span: the refusal is about the type being generic.
 C# gets away with `[LibraryImport]` over a span only because a *source generator* rewrites the
 declaration into a pinning wrapper around a pointer-taking stub; N# emits the P/Invoke

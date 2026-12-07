@@ -2252,3 +2252,22 @@ test "crossed attribute constructor conversions report ambiguity at the attribut
     assert harness.Errors[0].Line == 3
     assert harness.Errors[0].Column == 1
 }
+
+test "native import diagnostics identify wrapped generic and nullable value parameters" {
+    harness := AttributeHarnessNew()
+    parameters := AttrNativeParameters()
+    pair := AttrTupleOf("int", "int")
+    AttrNativeParameter(parameters, "pairs", new ArrayTypeReference(pair))
+    AttrNativeParameter(parameters, "number", new NullableTypeReference(AttrSimple("int")))
+    AttrNativeParameter(parameters, "text", new NullableTypeReference(AttrSimple("string")))
+
+    harness.Validator.ValidateNativeImportSignature(AttrNativeImportOf("DllImport", parameters, null))
+
+    assert AttrCodes(harness.Errors) == "405,405"
+    assert harness.Errors[0].Line == 12
+    assert harness.Errors[0].Column == 21
+    assert harness.Errors[0].Message.Contains("'pairs'")
+    assert harness.Errors[1].Line == 12
+    assert harness.Errors[1].Column == 21
+    assert harness.Errors[1].Message.Contains("Nullable<T>")
+}

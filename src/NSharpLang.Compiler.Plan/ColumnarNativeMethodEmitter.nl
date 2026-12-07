@@ -56,9 +56,12 @@ class ColumnarNativeMethodEmitter {
 
         writer := new ColumnarAttributeBlobWriter(resolution)
         charset := row.CharacterSet
+        entryPoint := new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.StringLiteral, row.EntryPointName)
         named := new List<ColumnarAttributeNamedArgument>()
         for argument in attribute.ArgumentSyntax {
-            if argument.Name == "SetLastError" && !argument.IsConstructorNamed {
+            if argument.Name == "EntryPoint" && !argument.IsConstructorNamed {
+                entryPoint = argument.Value
+            } else if argument.Name == "SetLastError" && !argument.IsConstructorNamed {
                 named.Add(new ColumnarAttributeNamedArgument("SetLastError", typeof(bool), true, argument.Value))
             } else if argument.Name == "StringMarshalling" && !argument.IsConstructorNamed {
                 bits := 0L
@@ -72,12 +75,12 @@ class ColumnarNativeMethodEmitter {
                 } else {
                     return false
                 }
-            } else if argument.Name != null && argument.Name != "EntryPoint" && !argument.IsConstructorNamed {
+            } else if argument.Name != null && !argument.IsConstructorNamed {
                 return false
             }
         }
 
-        named.Add(new ColumnarAttributeNamedArgument("EntryPoint", typeof(string), true, new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.StringLiteral, row.EntryPointName)))
+        named.Add(new ColumnarAttributeNamedArgument("EntryPoint", typeof(string), true, entryPoint))
         named.Add(NumericOption("CallingConvention", typeof(CallingConvention), row.UnmanagedCallingConvention))
         named.Add(NumericOption("CharSet", typeof(CharSet), charset))
         positional := new List<ColumnarAttributeArgumentNode>()

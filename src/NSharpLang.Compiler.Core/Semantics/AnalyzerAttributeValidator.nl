@@ -149,6 +149,7 @@ class AnalyzerAttributeValidator {
         if functionDecl != null {
             ValidateAttributeArgumentsOn(functionDecl.Attributes, AnalyzerAttributeUsageFacts.MethodTarget)
             ValidateParameterAttributeArguments(functionDecl.Parameters)
+            ValidateStaticFunctionBody(functionDecl)
             ValidateNativeImportSignature(functionDecl)
             ValidateMethodImplCarrier(functionDecl.Attributes, functionDecl.Body != null || functionDecl.ExpressionBody != null)
             return
@@ -517,29 +518,24 @@ class AnalyzerAttributeValidator {
     // cannot start is the worst answer available, so the refusal is stated HERE, where it is cheap and
     // it names the parameter.
     //
-    // THE RULE IS THE SPELLING'S, NOT THE RESOLVER'S, and that is deliberate: a generic name and a
-    // tuple are generic in metadata no matter what they resolve to, so no type resolution is needed
-    // and no resolution failure can turn this into a wrong report. Everything the spelling does not
-    // settle is left alone.
+    // Inspect the written shape first, then resolve aliases and the types of value-type fields.
     func ValidateNativeImportSignature(declaration: FunctionDeclaration) {
-        hasBody := declaration.Body != null || declaration.ExpressionBody != null
-        modifiers := (int)declaration.Modifiers
-        isStatic := (modifiers & (int)Modifiers.Static) != 0
-        isAbstract := (modifiers & (int)Modifiers.Abstract) != 0
         if !NativeImportSignatureFacts.HasNativeImportAttribute(declaration.Attributes) {
-            if !hasBody && isStatic && !isAbstract {
-                diagnostics.Report(ErrorCode.InvalidSyntax, "Static function '" + declaration.Name + "' requires a body or a native import attribute", declaration.Line, declaration.Column, "Add a body, or identify the native library with '[LibraryImport]' or '[DllImport]'.", Math.Max(1, declaration.Name.Length))
-            }
             return
         }
 
-        if hasBody {
+        if declaration.Body != null || declaration.ExpressionBody != null {
             diagnostics.Report(ErrorCode.InvalidSyntax, "Native import '" + declaration.Name + "' cannot have a body", declaration.Line, declaration.Column, "Remove the body so the CLR can provide the native entry point.", Math.Max(1, declaration.Name.Length))
             return
         }
 
+        if NativeImportIsGeneric(declaration) {
+            diagnostics.Report(ErrorCode.InvalidParameter, "Native import '" + declaration.Name + "' cannot be generic or belong to a generic type", declaration.Line, declaration.Column, "Declare the native import outside the generic type or function and call it from there.", Math.Max(1, declaration.Name.Length))
+            return
+        }
+
         for parameter in declaration.Parameters {
-            refusal := NativeImportSignatureFacts.DescribeRefusal(parameter.Type)
+            refusal := DescribeNativeImportTypeRefusal(parameter.Type)
             if refusal != null {
                 span := AnalyzerDiagnosticSpanFacts.GetParameterDiagnosticSpan(parameter, declaration.Line, declaration.Column)
                 diagnostics.Report(ErrorCode.InvalidParameter, "Native import '" + declaration.Name + "' can't marshal parameter '" + parameter.Name + "' — " + refusal, span.Line, span.Column, NativeImportSignatureFacts.DescribeRepair(parameter.Type), span.Length)
@@ -548,7 +544,7 @@ class AnalyzerAttributeValidator {
 
         returnType := declaration.ReturnType
         if returnType != null {
-            returnRefusal := NativeImportSignatureFacts.DescribeRefusal(returnType)
+            returnRefusal := DescribeNativeImportTypeRefusal(returnType)
             if returnRefusal != null {
                 returnSpan := TypeReferenceFacts.GetStartSpan(returnType)
                 line := declaration.Line
@@ -563,6 +559,45 @@ class AnalyzerAttributeValidator {
                 diagnostics.Report(ErrorCode.InvalidParameter, "Native import '" + declaration.Name + "' can't marshal its return type — " + returnRefusal, line, column, NativeImportSignatureFacts.DescribeRepair(returnType), length)
             }
         }
+    }
+
+    func ValidateStaticFunctionBody(declaration: FunctionDeclaration) {
+        if declaration.Body != null || declaration.ExpressionBody != null {
+            return
+        }
+        modifiers := (int)declaration.Modifiers
+        isStatic := (modifiers & (int)Modifiers.Static) != 0
+        isAbstract := (modifiers & (int)Modifiers.Abstract) != 0
+        if isStatic && !isAbstract && !NativeImportSignatureFacts.HasNativeImportAttribute(declaration.Attributes) {
+            diagnostics.Report(ErrorCode.InvalidSyntax, "Static function '" + declaration.Name + "' requires a body or a native import attribute", declaration.Line, declaration.Column, "Add a body, or identify the native library with '[LibraryImport]' or '[DllImport]'.", Math.Max(1, declaration.Name.Length))
+        }
+    }
+
+    func NativeImportIsGeneric(declaration: FunctionDeclaration): bool {
+        parameters := declaration.TypeParameters
+        if parameters != null && parameters.Count > 0 {
+            return true
+        }
+
+        owner := scopes.CurrentTypeScope()
+        visited := new HashSet<object>()
+        while owner != null && visited.Add(owner) {
+            if owner is GenericTypeInfo || AnalyzerDeclarationContext.GenericHeadArity(owner) > 0 {
+                return true
+            }
+            owner = declarationContext.GetContainingType(owner)
+        }
+        return false
+    }
+
+    func DescribeNativeImportTypeRefusal(written: TypeReference): string? {
+        refusal := NativeImportSignatureFacts.DescribeRefusal(written)
+        if refusal != null {
+            return refusal
+        }
+        resolved := typeResolver.ResolveType(written)
+        visited := new HashSet<object>()
+        return NativeImportSignatureFacts.DescribeResolvedRefusal(resolved, declarationContext, visited, false)
     }
 
     // THE WHOLE RULE FOR ONE DECLARATION'S ATTRIBUTES, IN THE ORDER THAT MAKES THE DIAGNOSTICS READ.

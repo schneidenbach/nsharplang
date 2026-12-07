@@ -2394,7 +2394,8 @@ class MultiFileCompiler {
         if dependenciesConfig != null {
             dependencies = dependenciesConfig.Dependencies
         }
-        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies, _emitReferenceAssembly)
+        frameworkReferences: IReadOnlyList<string> = Array.Empty<string>()
+        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies, !isExecutable || _emitReferenceAssembly, out frameworkReferences)
         let assembly: byte[] = null
         codegenMark := CompilerPhaseTimings.Begin(_phaseProject, "emit.codegen")
         if (!ColumnarIlEmitter.TryEmitColumnarAssembly(assemblyName, "Program", program, isExecutable, out assembly, assemblyVersion, referenceAssemblyPaths)) {
@@ -2402,12 +2403,8 @@ class MultiFileCompiler {
             return false
         }
         CompilerPhaseTimings.End(codegenMark)
-        if outputPath != null && !isExecutable {
-            consumerReferencePaths := referenceAssemblyPaths
-            if !_emitReferenceAssembly {
-                consumerReferencePaths = ResolveReferenceAssemblyPaths(dependencies, true)
-            }
-            assembly = ColumnarReferenceAssemblyWriter.RescopeImplementation(assembly, outputPath, consumerReferencePaths)
+        if !isExecutable {
+            assembly = ColumnarReferenceAssemblyWriter.RescopeImplementation(assembly, frameworkReferences)
         }
         _emittedImage = assembly
         if outputPath == null {
@@ -2416,7 +2413,7 @@ class MultiFileCompiler {
         writeMark := CompilerPhaseTimings.Begin(_phaseProject, "emit.write")
         AtomicFile.WriteAllBytes(outputPath, assembly)
         CompilerWorkCounters.Shared.CountAssemblyEmitted()
-        written := TryEmitReferenceAssembly(outputPath, referenceAssemblyPaths)
+        written := TryEmitReferenceAssembly(outputPath, frameworkReferences)
         CompilerPhaseTimings.End(writeMark)
         return written
     }
@@ -2705,7 +2702,8 @@ class MultiFileCompiler {
         if dependenciesConfig != null {
             dependencies = dependenciesConfig.Dependencies
         }
-        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies, _emitReferenceAssembly)
+        frameworkReferences: IReadOnlyList<string> = Array.Empty<string>()
+        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies, !isExecutable || _emitReferenceAssembly, out frameworkReferences)
         let assembly: byte[] = null
         codegenMark := CompilerPhaseTimings.Begin(_phaseProject, "emit.codegen")
         if !ColumnarIlEmitter.TryEmitColumnarAssembly(assemblyName, "Program", program, isExecutable, out assembly, assemblyVersion, referenceAssemblyPaths) {
@@ -2713,6 +2711,9 @@ class MultiFileCompiler {
             return false
         }
         CompilerPhaseTimings.End(codegenMark)
+        if !isExecutable {
+            assembly = ColumnarReferenceAssemblyWriter.RescopeImplementation(assembly, frameworkReferences)
+        }
         _emittedImage = assembly
         return true
     }
@@ -2751,13 +2752,13 @@ class MultiFileCompiler {
         return true
     }
 
-    // CLI builds normally resolve framework types against the installed shared runtime. A
-    // reference assembly is consumed by another compiler, so its framework type owners must come
-    // from the target framework reference packs (the same surface MSBuild passes to the SDK task).
-    // Keep project/package references, drop shared-runtime copies, then add each matching pack.
-    private func ResolveReferenceAssemblyPaths(dependencies: IReadOnlyList<Reference>?, consumerReferences: bool): IReadOnlyList<string> {
+    // Resolve the framework pack separately from project and package references. Only a framework
+    // reference can own a type moved from a shared-runtime assembly. Dependencies can legally
+    // declare a different type with the same full name, including their own custom modifiers.
+    private func ResolveReferenceAssemblyPaths(dependencies: IReadOnlyList<Reference>?, needsFrameworkPack: bool, out frameworkReferences: IReadOnlyList<string>): IReadOnlyList<string> {
+        frameworkReferences = Array.Empty<string>()
         paths := ExternalAssemblyScan.ResolveReferencePaths(_projectRoot, dependencies)
-        if !consumerReferences {
+        if !needsFrameworkPack {
             return paths
         }
 
@@ -2772,6 +2773,11 @@ class MultiFileCompiler {
                     frameworkRuntimeDirectories.Add(normalized)
                 }
             }
+            frameworkReferences = ResolveFrameworkPackPaths(frameworkRuntimeDirectories, config.TargetFramework)
+        }
+
+        if !_emitReferenceAssembly {
+            return paths
         }
 
         referencePaths := new List<string>()
@@ -2789,32 +2795,27 @@ class MultiFileCompiler {
             }
         }
 
-        if config == null {
-            return referencePaths
-        }
+        referencePaths.AddRange(frameworkReferences)
+        return ExternalAssemblyScan.CanonicalizeReferencePaths(referencePaths)
+    }
 
-        for frameworkRuntimeDirectory in frameworkRuntimeDirectories {
-            frameworkList := FrameworkNamespaceIndex.FindReferencePackFrameworkList(frameworkRuntimeDirectory)
+    private static func ResolveFrameworkPackPaths(runtimeDirectories: IReadOnlyList<string>, targetFramework: string): IReadOnlyList<string> {
+        referencePaths := new List<string>()
+        for runtimeDirectory in runtimeDirectories {
+            frameworkList := FrameworkNamespaceIndex.FindReferencePackFrameworkList(runtimeDirectory)
             if frameworkList == null {
                 continue
             }
             dataDirectory := Path.GetDirectoryName(frameworkList)
-            packDirectory: string? = null
-            if dataDirectory != null {
-                packDirectory = Path.GetDirectoryName(dataDirectory)
-            }
+            packDirectory := dataDirectory != null ? Path.GetDirectoryName(dataDirectory) : null
             if packDirectory == null {
                 continue
             }
-            targetReferenceDirectory := Path.Combine(Path.Combine(packDirectory, "ref"), config.TargetFramework)
-            if !Directory.Exists(targetReferenceDirectory) {
-                continue
-            }
-            for referencePath in Directory.GetFiles(targetReferenceDirectory, "*.dll", SearchOption.TopDirectoryOnly) {
-                referencePaths.Add(referencePath)
+            targetReferenceDirectory := Path.Combine(Path.Combine(packDirectory, "ref"), targetFramework)
+            if Directory.Exists(targetReferenceDirectory) {
+                referencePaths.AddRange(Directory.GetFiles(targetReferenceDirectory, "*.dll", SearchOption.TopDirectoryOnly))
             }
         }
-
         return ExternalAssemblyScan.CanonicalizeReferencePaths(referencePaths)
     }
 

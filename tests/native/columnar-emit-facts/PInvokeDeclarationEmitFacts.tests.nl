@@ -89,6 +89,9 @@ static class NativeImportOptions {
 
     [LibraryImport("c", StringMarshalling = StringMarshalling.Utf16, EntryPoint = "strlen", SetLastError = true)]
     static func Utf16Length(value: string): UIntPtr
+
+    [LibraryImport("nsharp-pinvoke-metadata-only", EntryPoint = System.Net.Mime.MediaTypeNames.Text.Plain)]
+    static func ConstantEntryPoint(): int
 }
 
 [LibraryImportAttribute("c", EntryPoint = "abs", SetLastError = true)]
@@ -110,6 +113,12 @@ test "LibraryImport maps UTF16 and SetLastError to the CLR import" {
     importData := method.GetCustomAttribute(typeof(DllImportAttribute), false) as DllImportAttribute
     assert importData.CharSet == CharSet.Unicode
     assert importData.SetLastError
+}
+
+test "LibraryImport preserves a referenced string constant as its entry point" {
+    method := must typeof(NativeImportOptions).GetMethod("ConstantEntryPoint")
+    importData := method.GetCustomAttribute(typeof(DllImportAttribute), false) as DllImportAttribute
+    assert importData.EntryPoint == "text/plain"
 }
 
 test "a top-level LibraryImport is callable on Unix" {

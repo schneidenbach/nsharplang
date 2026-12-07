@@ -399,17 +399,28 @@ class ColumnarSourceAttributeBinder {
             return false
         }
 
-        value := parameter.RawDefaultValue
+        return TryNodeFromConstant(parameter.RawDefaultValue, out node, parameter.ParameterType)
+    }
+
+    static func TryNodeFromConstant(value: object?, out node: ColumnarAttributeArgumentNode, declaredType: Type? = null): bool {
+        node = null
         if value == null {
             node = new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.NullLiteral, "")
-        } else {
-            node = new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.MetadataConstant, "")
-            node.ConstantValue = value
-            node.ConstantType = parameter.ParameterType
-            if parameter.ParameterType.FullName == "System.Object" {
-                node.ConstantType = value.GetType()
-            }
+            return true
         }
+
+        valueType := declaredType ?? value.GetType()
+        if valueType.FullName == "System.Object" {
+            valueType = value.GetType()
+        }
+        if ColumnarAttributeBlobWriter.PrimitiveTypeCode(valueType.FullName) == 0 && !ColumnarAttributeBlobWriter.IsEnumType(valueType) {
+            return false
+        }
+
+        constant := new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.MetadataConstant, "")
+        constant.ConstantValue = value
+        constant.ConstantType = valueType
+        node = constant
         return true
     }
 

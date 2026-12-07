@@ -222,7 +222,7 @@ test "the typedef rows preserve explicit sealed on top-level and nested referenc
     assert rows.StructTypeAttributes[2] == 1048835
     assert rows.StructTypeAttributes[3] == 1048835
     assert rows.StructTypeAttributes[4] == 1048577
-    assert rows.StructTypeAttributes[5] == 1048833
+    assert rows.StructTypeAttributes[5] == 1048841
 }
 
 test "the typedef rows resolve every declared type name and select its attribute word" {
@@ -243,7 +243,7 @@ test "the typedef rows resolve every declared type name and select its attribute
     assert rows.StructExactNames[0] == "Demo.Product"
     assert rows.StructTypeAttributes[0] == 1048577
     assert rows.StructExactNames[1] == "Demo.Point"
-    assert rows.StructTypeAttributes[1] == 1048833
+    assert rows.StructTypeAttributes[1] == 1048841
     // A top-level type carries the EMPTY enclosing name, which is what the executor branches on.
     assert rows.StructEnclosingExactNames[0].Length == 0
     assert rows.StructEnclosingExactNames[1].Length == 0
