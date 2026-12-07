@@ -1269,8 +1269,8 @@ prices.Sort((left, right) => Ranking.Score(left).CompareTo(Ranking.Score(right))
 
 #### Delegate creation expressions
 
-`new D(...)` with a delegate type `D` and one argument converts that argument to `D`, as in C#. A
-lambda gets its parameter types from `D`, and a method group binds the overload that matches `D`:
+A delegate creation expression `new D(...)` takes a single lambda or method group. The lambda
+gets its parameter types from `D`, and the method group binds the overload that matches `D`:
 
 ```n#
 func isNegative(x: int): bool => x < 0
@@ -1292,6 +1292,10 @@ applies, and so which delegate the lambda becomes, using the C# rules:
 - An `async` lambda needs a delegate that returns a task.
 - Every value the body returns must convert to the delegate's return type.
 - Among the overloads that remain, a delegate that keeps the body's value is preferred.
+
+A parameter declared as `System.Delegate` supplies no parameter types to a lambda. An implicitly
+typed handler such as `app.MapGet("/health", async ctx => { ... })` gets `ctx` from the
+`RequestDelegate` overload.
 
 Code generation then uses that same overload. It does not make a second choice of its own:
 
