@@ -10675,7 +10675,9 @@ sealed class ColumnarIlEmitter {
                         ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(arrayType, setDef.GetMethod("set_Item"), "open member lookup: setDef.GetMethod(\"set_Item\")"), "CLR method set_Item")
                         return true
                     }
-                    if (!EmitExpression(Child(expr, 1), out setValueType) || (!TypesEquivalent(setValueType, setValType) && !ColumnarReferenceConversionFacts.TryEmitReferenceConversion(setValueType, setValType) && !ColumnarReferenceCoercionPlanner.TryEmitObjectConversion(setValueType, setValType, _structRegistry, _il) && !TryEmitAnonymousUnionConversion(setValueType, setValType))) {
+                    // The element is a storage position like any other assignment's: a `null`, a
+                    // literal or a target-typed value takes the element type.
+                    if (!TryEmitAssignableValue(Child(expr, 1), setValType, out setValueType)) {
                         return false
                     }
                     ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(arrayType, setDef.GetMethod("set_Item"), "open member lookup: setDef.GetMethod(\"set_Item\")"), "CLR method set_Item")
@@ -16078,6 +16080,25 @@ sealed class ColumnarIlEmitter {
             if (!WellKnownTypeCatalog.TryResolveBuiltinType(castTargetName, out targetType) && !TryResolveBodyType(castTargetName, out targetType)) {
                 return false
             }
+            // `(T?)null` / `(T)default`: the operand has no type of its own, so the cast IS its target
+            // type, exactly as C# reads it. It is the typeless literal written AS that type.
+            castOperandNode := UnwrapParenthesizedNode(Child(idx, 1))
+            castOperandKind := _nodes.Kind(castOperandNode)
+            if (castOperandKind == ColumnarExpressionNodeKind.NullLiteralExpression || castOperandKind == ColumnarExpressionNodeKind.DefaultExpression) {
+                if (castOperandKind == ColumnarExpressionNodeKind.NullLiteralExpression && targetType.IsGenericParameter) {
+                    return false
+                }
+                let typelessCastType: System.Type? = null
+                if (ColumnarTypeOfPlanner.IsSupportedNullable(targetType)) {
+                    if (!TryEmitValueAsNullable(castOperandNode, targetType, out typelessCastType)) {
+                        return false
+                    }
+                } else if (!TryEmitZeroLiteralAsType(castOperandNode, targetType, out typelessCastType)) {
+                    return false
+                }
+                columnarResolvedType = targetType
+                return true
+            }
             let sourceType: System.Type? = null
             if (!EmitExpression(Child(idx, 1), out sourceType)) {
                 return false
@@ -17023,6 +17044,7 @@ sealed class ColumnarIlEmitter {
 
             matchEnd := _il.DefineLabel()
             matchResultType: Type? = null
+            matchHasNullArm := false
             for c := 0; c < caseCount; c++ {
                 rawPattern := Child(idx, 1 + (2 * c))
                 resultNode := Child(idx, 2 + (2 * c))
@@ -17124,16 +17146,24 @@ sealed class ColumnarIlEmitter {
                     _il.Emit(OpCodes.Brfalse, nextCase)
                 }
 
-                let armResultType: System.Type? = null
-                if (!EmitExpression(resultNode, out armResultType)) {
-                    return false
-                }
-                if (matchResultType == null) {
-                    matchResultType = armResultType
+                // A `null` RESULT HAS NO TYPE OF ITS OWN: it takes the type the other arms agree on, as
+                // a C# switch expression's null arm does. It loads as the null reference and the arms
+                // are checked once all are emitted: the agreed type must be a reference type.
+                if (_nodes.Kind(UnwrapParenthesizedNode(resultNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+                    _il.Emit(OpCodes.Ldnull)
+                    matchHasNullArm = true
                 } else {
-                    if (!TypesEquivalent(armResultType, matchResultType)) {
-                        // every arm's result must share the match's type.
+                    let armResultType: System.Type? = null
+                    if (!EmitExpression(resultNode, out armResultType)) {
                         return false
+                    }
+                    if (matchResultType == null) {
+                        matchResultType = armResultType
+                    } else {
+                        if (!TypesEquivalent(armResultType, matchResultType)) {
+                            // every arm's result must share the match's type.
+                            return false
+                        }
                     }
                 }
                 _il.Emit(OpCodes.Br, matchEnd)
@@ -17153,6 +17183,10 @@ sealed class ColumnarIlEmitter {
             ColumnarEmitReflectionFacts.EmitConstructor(_il, OpCodes.Newobj, typeof(InvalidOperationException).GetConstructor([typeof(string)]), "required CLR constructor with the emitted signature")
             _il.Emit(OpCodes.Throw)
             _il.MarkLabel(matchEnd)
+            if (matchHasNullArm && (matchResultType == null || matchResultType.IsValueType || matchResultType.IsGenericParameter)) {
+                // every arm is `null`, or the other arms agree on a type `null` is not known to be a value of.
+                return false
+            }
             columnarResolvedType = matchResultType
             return true
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.AnonymousObjectInitializer {

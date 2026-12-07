@@ -200,3 +200,36 @@ func TupleNullableWidened(): (long?, int?) {
     let t: (int, int) = (5, 6)
     return t
 }
+
+// TYPELESS `null` IN THREE POSITIONS THAT HAVE A TYPE TO GIVE IT (#468). A match arm's `null` takes
+// the type the other arms agree on; `(T?)null` and `(T)default` are the literal written AS the cast's
+// type; a `null` stored through a collection indexer takes the element type. Each declined as
+// `emit.expression.unhandled-kind` (node kind 5).
+enum Shade {
+    Light,
+    Mid,
+    Dark
+}
+
+class Swatch {
+    Name: string
+    constructor(name: string) {
+        Name = name
+    }
+}
+
+func ShadeName(s: Shade): string? {
+    return match s {
+        Shade.Mid => "mid",
+        _ => null
+    }
+}
+
+func ShadeSwatch(s: Shade): Swatch? {
+    picked := match s {
+        Shade.Light => null,
+        Shade.Mid => new Swatch("m"),
+        _ => null
+    }
+    return picked
+}

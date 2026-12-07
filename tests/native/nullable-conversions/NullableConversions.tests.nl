@@ -191,3 +191,43 @@ test "a tuple converts element by element through null, widening and nesting" {
     assert lifted.Item1 == 5L
     assert lifted.Item2 == 6
 }
+
+test "a null match arm takes the reference type the other arms agree on" {
+    assert ShadeName(Shade.Mid) == "mid"
+    assert ShadeName(Shade.Dark) == null
+    assert ShadeSwatch(Shade.Light) == null
+    assert ShadeSwatch(Shade.Mid)?.Name == "m"
+    assert ShadeSwatch(Shade.Dark) == null
+}
+
+test "a cast of null or default is the literal written as the cast's type" {
+    a := (Swatch?)null
+    b := (string?)null
+    c := (int?)null
+    d := (int)default
+    assert a == null
+    assert b == null
+    assert !c.HasValue
+    assert d == 0
+}
+
+test "null and int literals stored through a collection indexer take the element type" {
+    names := new System.Collections.Generic.List<string?>()
+    names.Add("x")
+    names[0] = null
+    assert names[0] == null
+    longs := new System.Collections.Generic.List<long>()
+    longs.Add(1)
+    longs[0] = 5
+    assert longs[0] == 5
+    byKey := new System.Collections.Generic.Dictionary<string, Swatch?>()
+    byKey["k"] = new Swatch("s")
+    assert byKey["k"]?.Name == "s"
+    byKey["k"] = null
+    assert byKey["k"] == null
+    counts := new System.Collections.Generic.Dictionary<int, int?>()
+    counts[1] = null
+    counts[2] = 3
+    assert counts[1] == null
+    assert counts[2] == 3
+}
