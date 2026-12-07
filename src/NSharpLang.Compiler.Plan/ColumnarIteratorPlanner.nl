@@ -4184,7 +4184,7 @@ class ColumnarIteratorBodyPlanner {
         previousNodes := emit.ExpressionNodes
         previousSource := emit.ExpressionSource
         previousSourceOffset := emit.ExpressionSourceOffset
-        bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+        bindings.IteratorMoveNextEmitter = emit
         emit.ExpressionNodes = nodes
         emit.ExpressionSource = source
         emit.ExpressionSourceOffset = sourceOffset
@@ -4326,15 +4326,14 @@ class ColumnarIteratorBodyPlanner {
         return false
     }
 
-    // Install the live MoveNext lowering only for this append. Recursive expression planners then
-    // dispatch their await nodes back into the machine's suspension writer; a discovery pass uses a
-    // separate scratch plan and deliberately has no live emitter.
+    // Recursive expression planners use this machine to create delegates and lower awaits.
+    // Discovery uses a scratch plan and reads delegate types without creating closures.
     static func TryAppendScopedValue(emit: ColumnarMoveNextEmit, node: int, plan: ColumnarCodePlan, out resultType: Type): bool {
         resultType = typeof(void)
         scope := emit.Context.RequiredScope()
         bindings := scope.Bindings
         previous := bindings.IteratorMoveNextEmitter
-        bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+        bindings.IteratorMoveNextEmitter = emit
         try {
             parentFragment := -1
             if plan.OpenFragmentCount > 0 {
@@ -4350,7 +4349,7 @@ class ColumnarIteratorBodyPlanner {
         scope := emit.Context.RequiredScope()
         bindings := scope.Bindings
         previous := bindings.IteratorMoveNextEmitter
-        bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+        bindings.IteratorMoveNextEmitter = emit
         try {
             return scope.TryAppendTargetTypedValue(CurrentExpressionNodes(emit), CurrentExpressionSource(emit), node, plan, targetType)
         } finally {
@@ -4372,7 +4371,7 @@ class ColumnarIteratorBodyPlanner {
             }
             bindings := emit.Context.RequiredScope().Bindings
             previousEmitter := bindings.IteratorMoveNextEmitter
-            bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+            bindings.IteratorMoveNextEmitter = emit
             try {
                 return ColumnarThrowExpressionPlanner.TryAppendThrow(
                     CurrentExpressionNodes(emit),
@@ -4533,7 +4532,7 @@ class ColumnarIteratorBodyPlanner {
         scope := emit.Context.RequiredScope()
         bindings := scope.Bindings
         previousEmitter := bindings.IteratorMoveNextEmitter
-        bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+        bindings.IteratorMoveNextEmitter = emit
         try {
             return scope.TryDiscoverValueType(nodes, source, node, out resultType)
         } finally {
@@ -5349,7 +5348,7 @@ class ColumnarIteratorBodyPlanner {
         lambdaScope: ColumnarIteratorBodyScope? = null
         if nestedOwner {
             lambdaScope = ColumnarIteratorBodyScope.Create(parentOwnerType, emit.Context.RequiredScope().Facts, emit.Context.TypeParameters, parameterOrdinals, parameterTypeMap, emit.Context.StateMachineIsValueType, emit.Context.GenericParameters, emit.Context.GenericInterfaceConstraints)
-            lambdaScope.Bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+            lambdaScope.Bindings.IteratorMoveNextEmitter = emit
         } else {
             lambdaScope = CreateLambdaBodyScope(emit, display, parameterOrdinals, parameterTypeMap)
         }
@@ -5453,7 +5452,7 @@ class ColumnarIteratorBodyPlanner {
         context := emit.Context
         if display == null {
             scope := ColumnarIteratorBodyScope.Create(context.StateMachineType, context.RequiredScope().Facts, context.TypeParameters, parameterOrdinals, parameterTypes, context.StateMachineIsValueType, context.GenericParameters, context.GenericInterfaceConstraints)
-            scope.Bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+            scope.Bindings.IteratorMoveNextEmitter = emit
             index := 0
             while index < context.FieldNames.Length && index < context.Fields.Length {
                 if context.Fields[index] != null {
@@ -5481,7 +5480,7 @@ class ColumnarIteratorBodyPlanner {
         }
 
         scope := ColumnarIteratorBodyScope.Create(display.MethodOwnerType, context.RequiredScope().Facts, display.TypeParameters, parameterOrdinals, parameterTypes, false, context.GenericParameters, context.GenericInterfaceConstraints)
-        scope.Bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+        scope.Bindings.IteratorMoveNextEmitter = emit
         index := 0
         while index < context.FieldNames.Length && index < context.Fields.Length {
             definitionField := context.DefinitionFields[index]

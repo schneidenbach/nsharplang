@@ -461,8 +461,11 @@ class ColumnarRuntimeGenericMethodResolver {
                 normalForm.Add(index)
             }
         }
-        if normalForm.Count > 0 {
-            return normalForm.Count == 1 ? normalForm[0] : -1
+        if normalForm.Count == 1 {
+            return normalForm[0]
+        }
+        if normalForm.Count > 1 {
+            return OpenTypeMostSpecificIndex(methods, normalForm, argumentTypes.Length)
         }
 
         greatestDeclaredCount := -1
@@ -477,6 +480,64 @@ class ColumnarRuntimeGenericMethodResolver {
             }
         }
         return greatestDeclaredIndex
+    }
+
+    // §12.6.4.3'S LAST TIE-BREAK: THE MORE SPECIFIC WRITTEN SIGNATURE. Candidates that close to the
+    // same parameter types, are all generic and all bind in normal form have nothing left for the
+    // conversions to separate: `Task.Run<TResult>(Func<TResult>)` and
+    // `Task.Run<TResult>(Func<Task<TResult>>)` both close to `Func<Task<int>>` for a
+    // `Func<Task<int>>` argument. C# reads the UNINSTANTIATED declarations, and the second says more.
+    // The relation is the analyzer's (`AnalyzerOpenTypeSpecificity`), so the planner cannot pick a
+    // different overload than the one the analyzer typed the call by. The winner must beat every
+    // other candidate; otherwise the tie stands.
+    static func OpenTypeMostSpecificIndex(methods: List<MethodInfo>, candidates: List<int>, suppliedCount: int): int {
+        winner := -1
+        for index in candidates {
+            beatsAll := true
+            for other in candidates {
+                if other != index && CompareOpenParameterTypes(methods[index], methods[other], suppliedCount) != AnalyzerOverloadSpecificity.LeftIsBetter {
+                    beatsAll = false
+                    break
+                }
+            }
+            if beatsAll {
+                if winner >= 0 {
+                    return -1
+                }
+                winner = index
+            }
+        }
+        return winner
+    }
+
+    static func CompareOpenParameterTypes(left: MethodInfo, right: MethodInfo, suppliedCount: int): int {
+        leftParameters := OpenParametersOrNull(left)
+        rightParameters := OpenParametersOrNull(right)
+        if leftParameters == null || rightParameters == null || leftParameters.Length < suppliedCount || rightParameters.Length < suppliedCount {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+        leftOpen := new Type?[](suppliedCount)
+        rightOpen := new Type?[](suppliedCount)
+        index := 0
+        while index < suppliedCount {
+            leftOpen[index] = leftParameters[index].ParameterType
+            rightOpen[index] = rightParameters[index].ParameterType
+            index = index + 1
+        }
+        return AnalyzerOpenTypeSpecificity.CompareReflectionParameterLists(leftOpen, rightOpen)
+    }
+
+    // The declaration's own parameters; a method on a type under construction cannot answer them, and
+    // then there is no written signature to compare.
+    static func OpenParametersOrNull(method: MethodInfo): ParameterInfo[]? {
+        let parameters: ParameterInfo[]? = null
+        try {
+            definition := method.IsGenericMethod && !method.IsGenericMethodDefinition ? method.GetGenericMethodDefinition() : method
+            parameters = definition.GetParameters()
+        } catch ex: NotSupportedException {
+            parameters = null
+        }
+        return parameters
     }
 
     static func NonGenericCandidateTieBreak(methods: List<MethodInfo>, parameterLists: List<Type[]>, maximal: List<int>, suppliedCount: int): int {
@@ -1060,7 +1121,7 @@ class ColumnarRuntimeGenericMethodResolver {
             while index < argumentTypes.Length {
                 // A `null` literal contributes no bound; another supplied position may still infer the
                 // same type parameter.
-                if !argumentFacts.IsNullLiteral[index] && !Unify(parameters[index].ParameterType, argumentTypes[index], bindings, allowInferenceWidening) {
+                if !argumentFacts.IsNullLiteral[index] && !UnifyArgument(parameters[index].ParameterType, argumentTypes, argumentFacts, index, bindings, allowInferenceWidening) {
                     return null
                 }
                 index = index + 1
@@ -1094,7 +1155,7 @@ class ColumnarRuntimeGenericMethodResolver {
                 continue
             }
 
-            if !Unify(slots[index], argumentTypes[index], bindings, allowInferenceWidening) {
+            if !UnifyArgument(slots[index], argumentTypes, argumentFacts, index, bindings, allowInferenceWidening) {
                 return null
             }
             index = index + 1
@@ -1528,6 +1589,25 @@ class ColumnarRuntimeGenericMethodResolver {
             return InterfacesOrEmpty(candidate)
         }
         return new Type[](0)
+    }
+
+    // ONE ARGUMENT'S CONTRIBUTION. A contextual lambda has no type of its own (its placeholder is
+    // `Delegate`), so what it contributes is its OUTPUT (ECMA-334 §12.6.3.7): the type its body
+    // produces, as a lower bound on the target delegate's return type. `Task.Run(() => 1)` fixes
+    // `TResult` to `int` against `Run<TResult>(Func<TResult>)`, and contributes nothing to
+    // `Run<TResult>(Func<Task<TResult>>)`, which then stays unbound and drops out. A lambda whose
+    // output is not known contributes nothing, exactly as before.
+    static func UnifyArgument(parameterType: Type, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, index: int, bindings: Dictionary<int, List<ColumnarGenericInferenceBound>>, allowInferenceWidening: bool): bool {
+        if argumentFacts.IsContextualLambda[index] {
+            output := argumentFacts.ContextualLambdaReturnTypes[index]
+            if output != null {
+                delegateReturn := ColumnarSourceDirectCallResolver.ContextualDelegateReturnOrNull(parameterType)
+                if delegateReturn != null && delegateReturn.ContainsGenericParameters {
+                    return Unify(delegateReturn, output, bindings, allowInferenceWidening)
+                }
+            }
+        }
+        return Unify(parameterType, argumentTypes[index], bindings, allowInferenceWidening)
     }
 
     static func Unify(parameterType: Type, argumentType: Type, bindings: Dictionary<int, List<ColumnarGenericInferenceBound>>, allowInferenceWidening: bool): bool {

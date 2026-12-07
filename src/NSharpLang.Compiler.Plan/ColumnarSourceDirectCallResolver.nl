@@ -73,6 +73,10 @@ class ColumnarDirectCallArgumentFacts {
     IsContextualLambda: bool[]
     ContextualLambdaParameterCounts: int[]
     ContextualLambdaReturnsVoid: bool[]
+    // THE TYPE A ZERO-PARAMETER, NON-ASYNC EXPRESSION LAMBDA'S BODY PRODUCES, or null when it is not
+    // known. It is the lambda's OUTPUT for type inference (ECMA-334 §12.6.3.7): `Task.Run(() => 1)`
+    // fixes `TResult` from it, which the lambda's `Delegate` placeholder cannot.
+    ContextualLambdaReturnTypes: Type?[]
     ContextualLambdaParameterTypes: Type[][]
     ContextualLambdaInvocationArities: int[][]
     SourceTypeDefinitions: IEnumerable<ColumnarStructDef>
@@ -119,6 +123,7 @@ class ColumnarDirectCallArgumentFacts {
         IsContextualLambda = new bool[](isUnsuffixedIntegerLiteral.Length)
         ContextualLambdaParameterCounts = new int[](isUnsuffixedIntegerLiteral.Length)
         ContextualLambdaReturnsVoid = new bool[](isUnsuffixedIntegerLiteral.Length)
+        ContextualLambdaReturnTypes = new Type?[](isUnsuffixedIntegerLiteral.Length)
         ContextualLambdaParameterTypes = new Type[][](isUnsuffixedIntegerLiteral.Length)
         ContextualLambdaInvocationArities = new int[][](isUnsuffixedIntegerLiteral.Length)
         Array.Fill(ContextualLambdaParameterCounts, -1)
@@ -1137,6 +1142,9 @@ class ColumnarSourceDirectCallResolver {
                     comparison = leftQuality < rightQuality ? AnalyzerOverloadSpecificity.LeftIsBetter : AnalyzerOverloadSpecificity.RightIsBetter
                 }
             }
+            if comparison == 0 && argumentFacts.IsContextualLambda[index - 1] {
+                comparison = CompareContextualLambdaTargets(leftType, rightType, argumentFacts.ContextualLambdaReturnTypes[index - 1])
+            }
             if comparison == 0 {
                 comparison = AnalyzerOverloadSpecificity.CompareConversionTargets(
                     leftIdentity,
@@ -1149,6 +1157,61 @@ class ColumnarSourceDirectCallResolver {
         }
 
         return AnalyzerOverloadSpecificity.FoldArgumentVerdicts(verdicts)
+    }
+
+    // BETTER CONVERSION FROM A LAMBDA (ECMA-334 §12.6.4.5), for a lambda whose output is known. Its
+    // placeholder type says nothing, so the targets are compared by what the lambda PRODUCES: a
+    // delegate that keeps the result beats one that discards it (`Run<int>(Func<int>)` over
+    // `Run(Action)` for `() => 1`), and between two that keep it, the return type the output reaches
+    // by identity beats one it reaches only by a conversion. A lambda whose output is not known, or a
+    // target the planner cannot read, gives no verdict and leaves the call to the rules below.
+    static func CompareContextualLambdaTargets(left: Type, right: Type, output: Type?): int {
+        if output == null {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+        leftReturn := ContextualDelegateReturnOrNull(left)
+        rightReturn := ContextualDelegateReturnOrNull(right)
+        if leftReturn == null || rightReturn == null {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+        voidType := ColumnarTypeOfPlanner.RequiredVoidType()
+        leftVoid := leftReturn == voidType
+        rightVoid := rightReturn == voidType
+        if leftVoid != rightVoid {
+            return leftVoid ? AnalyzerOverloadSpecificity.RightIsBetter : AnalyzerOverloadSpecificity.LeftIsBetter
+        }
+        if leftVoid {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+        leftIdentity := RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(leftReturn, output)
+        rightIdentity := RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(rightReturn, output)
+        if leftIdentity != rightIdentity {
+            return leftIdentity ? AnalyzerOverloadSpecificity.LeftIsBetter : AnalyzerOverloadSpecificity.RightIsBetter
+        }
+        return AnalyzerOverloadSpecificity.NeitherIsBetter
+    }
+
+    // A delegate type's return, read from its `Invoke`. A delegate this compilation declares (or one
+    // constructed over a type it declares) cannot answer reflection questions yet, and answers null.
+    static func ContextualDelegateReturnOrNull(target: Type): Type? {
+        if target == null || target.IsByRef || target.IsGenericParameter || target is TypeBuilder {
+            return null
+        }
+        try {
+            if target.IsGenericType && !target.IsGenericTypeDefinition && target.GetGenericTypeDefinition() is TypeBuilder {
+                return null
+            }
+            if !typeof(Delegate).IsAssignableFrom(target) {
+                return null
+            }
+            invoke := target.GetMethod("Invoke", BindingFlags.Public | BindingFlags.Instance)
+            if invoke == null {
+                return null
+            }
+            return invoke.ReturnType
+        } catch ex: NotSupportedException {
+            return null
+        }
     }
 
     // Better-conversion-from-expression first prefers an identity conversion, then compares the
@@ -1360,7 +1423,7 @@ class ColumnarSourceDirectCallResolver {
     }
 
     static func ValidateArgumentFacts(argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts) {
-        if argumentTypes == null || argumentFacts == null || argumentFacts.IsUnsuffixedIntegerLiteral == null || argumentFacts.IsNegativeIntegerLiteral == null || argumentFacts.IntegerLiteralValues == null || argumentFacts.IsNullLiteral == null || argumentFacts.IsByRefArgument == null || argumentFacts.IsInArgument == null || argumentFacts.IsOutArgument == null || argumentFacts.IsIntegerConstantArrayLiteral == null || argumentFacts.ArrayLiteralMinimumValues == null || argumentFacts.ArrayLiteralMaximumValues == null || argumentFacts.IsContextualGenericUnionConstruction == null || argumentFacts.ContextualGenericUnionBases == null || argumentFacts.IsContextualLambda == null || argumentFacts.ContextualLambdaParameterCounts == null || argumentFacts.ContextualLambdaReturnsVoid == null || argumentFacts.ContextualLambdaParameterTypes == null || argumentFacts.ContextualLambdaInvocationArities == null || argumentFacts.SourceTypeDefinitions == null || argumentFacts.ArgumentNodes == null || argumentFacts.WrittenOrderSlots == null || argumentFacts.ArgumentNodes.Length != argumentTypes.Length || argumentFacts.WrittenOrderSlots.Length != argumentTypes.Length || argumentFacts.IsUnsuffixedIntegerLiteral.Length != argumentTypes.Length || argumentFacts.IsNegativeIntegerLiteral.Length != argumentTypes.Length || argumentFacts.IntegerLiteralValues.Length != argumentTypes.Length || argumentFacts.IsNullLiteral.Length != argumentTypes.Length || argumentFacts.IsByRefArgument.Length != argumentTypes.Length || argumentFacts.IsInArgument.Length != argumentTypes.Length || argumentFacts.IsOutArgument.Length != argumentTypes.Length || argumentFacts.IsIntegerConstantArrayLiteral.Length != argumentTypes.Length || argumentFacts.ArrayLiteralMinimumValues.Length != argumentTypes.Length || argumentFacts.ArrayLiteralMaximumValues.Length != argumentTypes.Length || argumentFacts.IsContextualGenericUnionConstruction.Length != argumentTypes.Length || argumentFacts.ContextualGenericUnionBases.Length != argumentTypes.Length || argumentFacts.IsContextualLambda.Length != argumentTypes.Length || argumentFacts.ContextualLambdaParameterCounts.Length != argumentTypes.Length || argumentFacts.ContextualLambdaReturnsVoid.Length != argumentTypes.Length || argumentFacts.ContextualLambdaParameterTypes.Length != argumentTypes.Length || argumentFacts.ContextualLambdaInvocationArities.Length != argumentTypes.Length {
+        if argumentTypes == null || argumentFacts == null || argumentFacts.IsUnsuffixedIntegerLiteral == null || argumentFacts.IsNegativeIntegerLiteral == null || argumentFacts.IntegerLiteralValues == null || argumentFacts.IsNullLiteral == null || argumentFacts.IsByRefArgument == null || argumentFacts.IsInArgument == null || argumentFacts.IsOutArgument == null || argumentFacts.IsIntegerConstantArrayLiteral == null || argumentFacts.ArrayLiteralMinimumValues == null || argumentFacts.ArrayLiteralMaximumValues == null || argumentFacts.IsContextualGenericUnionConstruction == null || argumentFacts.ContextualGenericUnionBases == null || argumentFacts.IsContextualLambda == null || argumentFacts.ContextualLambdaParameterCounts == null || argumentFacts.ContextualLambdaReturnsVoid == null || argumentFacts.ContextualLambdaReturnTypes == null || argumentFacts.ContextualLambdaParameterTypes == null || argumentFacts.ContextualLambdaInvocationArities == null || argumentFacts.SourceTypeDefinitions == null || argumentFacts.ArgumentNodes == null || argumentFacts.WrittenOrderSlots == null || argumentFacts.ArgumentNodes.Length != argumentTypes.Length || argumentFacts.WrittenOrderSlots.Length != argumentTypes.Length || argumentFacts.IsUnsuffixedIntegerLiteral.Length != argumentTypes.Length || argumentFacts.IsNegativeIntegerLiteral.Length != argumentTypes.Length || argumentFacts.IntegerLiteralValues.Length != argumentTypes.Length || argumentFacts.IsNullLiteral.Length != argumentTypes.Length || argumentFacts.IsByRefArgument.Length != argumentTypes.Length || argumentFacts.IsInArgument.Length != argumentTypes.Length || argumentFacts.IsOutArgument.Length != argumentTypes.Length || argumentFacts.IsIntegerConstantArrayLiteral.Length != argumentTypes.Length || argumentFacts.ArrayLiteralMinimumValues.Length != argumentTypes.Length || argumentFacts.ArrayLiteralMaximumValues.Length != argumentTypes.Length || argumentFacts.IsContextualGenericUnionConstruction.Length != argumentTypes.Length || argumentFacts.ContextualGenericUnionBases.Length != argumentTypes.Length || argumentFacts.IsContextualLambda.Length != argumentTypes.Length || argumentFacts.ContextualLambdaParameterCounts.Length != argumentTypes.Length || argumentFacts.ContextualLambdaReturnsVoid.Length != argumentTypes.Length || argumentFacts.ContextualLambdaReturnTypes.Length != argumentTypes.Length || argumentFacts.ContextualLambdaParameterTypes.Length != argumentTypes.Length || argumentFacts.ContextualLambdaInvocationArities.Length != argumentTypes.Length {
             throw new InvalidOperationException("Direct-call argument syntax facts must match the argument types.")
         }
 
