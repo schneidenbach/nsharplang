@@ -14500,7 +14500,9 @@ sealed class ColumnarIlEmitter {
                 if (operandType != typeof(int) && operandType != typeof(long) && operandType != typeof(ulong) && !RuntimeTypeShapeFacts.IsEnumType(operandType)) {
                     return false
                 }
-                _il.Emit(OpCodes.Not)
+                if (!EmitPrimitiveElementUnary("~", operandType)) {
+                    return false
+                }
                 columnarResolvedType = operandType
                 return true
             } else if columnarSwitchValue3 == "!" {
@@ -22429,7 +22431,7 @@ sealed class ColumnarIlEmitter {
             elementResult = leftElement
             return true
         }
-        if (op != "+" || !IsEnumArithmeticOperand(leftElement, rightUnderlying)) {
+        if (op != "+" || rightUnderlying == null || !IsEnumArithmeticOperand(leftElement, rightUnderlying)) {
             return false
         }
         leftParameter = EnumStackType(rightUnderlying)
@@ -22527,7 +22529,11 @@ sealed class ColumnarIlEmitter {
         if (relational || (op != "+" && op != "-") || !ColumnarNumericFacts.IsIntPromotable(underlying)) {
             return true
         }
-        checkedNarrowing := _overflowCheckingEnabled
+        EmitEnumNarrowing(underlying, _overflowCheckingEnabled)
+        return true
+    }
+
+    private func EmitEnumNarrowing(underlying: Type, checkedNarrowing: bool): void {
         if (underlying == typeof(byte)) {
             _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_U1 : OpCodes.Conv_U1)
         } else if (underlying == typeof(sbyte)) {
@@ -22537,7 +22543,6 @@ sealed class ColumnarIlEmitter {
         } else if (underlying == typeof(ushort) || underlying == typeof(char)) {
             _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_U2 : OpCodes.Conv_U2)
         }
-        return true
     }
 
     // THE UNLIFTED ENUM OPERATOR. Both operand types are read before either is emitted, because the
@@ -22677,6 +22682,10 @@ sealed class ColumnarIlEmitter {
         }
         if (op == "~") {
             _il.Emit(OpCodes.Not)
+            underlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(operandType)
+            if (underlying != null) {
+                EmitEnumNarrowing(underlying, false)
+            }
             return true
         }
         // `-x` IN A CHECKED BODY IS `0 - x`, because `neg` does not trap and `-int.MinValue` has no

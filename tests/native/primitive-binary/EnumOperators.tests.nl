@@ -1,5 +1,7 @@
 namespace NSharpLang.PrimitiveBinary.Tests
 
+import System.Text.Json
+
 import System.Collections.Generic
 
 test "a flag is cleared with p & ~flag in a local, an assignment, a print operand and a parameter" {
@@ -59,4 +61,9 @@ test "enum operators lower in iterator and async bodies" {
     assert walked[1] == 1
     assert EnumOpAsyncGap(EnumOpColor.Blue).Result == 2
     assert EnumOpAsyncAfter(EnumOpColor.Red).Result
+}
+
+test "a byte enum complement narrows before the surrounding comparison" {
+    assert ~JsonValueKind.Undefined > JsonValueKind.Null
+    assert checked(~JsonValueKind.Undefined) > JsonValueKind.Null
 }
