@@ -25692,10 +25692,17 @@ sealed class ColumnarIlEmitter {
     private func SelectMostSpecificContextualReceiverSibling(callIdx: int, receiverType: Type, argCount: int, applicable: List<ColumnarSiblingMethodDefinition>, parameterLists: List<Type[]>): int {
         knownPositions := new List<int>()
         knownTypes := new List<Type>()
+        nullSlots := new List<int>()
         knownPositions.Add(0)
         knownTypes.Add(receiverType)
         for a := 1; a <= argCount; a++ {
             argNode := Child(callIdx, a)
+            if (_nodes.Kind(UnwrapParenthesizedNode(argNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+                nullSlots.Add(knownTypes.Count)
+                knownPositions.Add(a)
+                knownTypes.Add(typeof(object))
+                continue
+            }
             let argType: System.Type? = null
             if (!ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(UnwrapParenthesizedNode(argNode))) && TryGetPreflightExpressionType(argNode, out argType) && argType != null) {
                 knownPositions.Add(a)
@@ -25719,6 +25726,9 @@ sealed class ColumnarIlEmitter {
         }
         argumentFacts := ColumnarDirectCallArgumentFacts.Empty(knownTypes.Count)
         argumentFacts.SourceTypeDefinitions = _structRegistry.Values
+        for slot in nullSlots {
+            argumentFacts.IsNullLiteral[slot] = true
+        }
         mostSpecific := ColumnarSourceDirectCallResolver.SelectMostSpecificParameters(reduced, knownTypes.ToArray(), argumentFacts)
         if (mostSpecific >= 0) {
             return mostSpecific

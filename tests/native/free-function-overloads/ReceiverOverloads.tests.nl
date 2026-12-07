@@ -57,3 +57,8 @@ test "a lambda or method-group argument selects among receiver-style overloads i
 test "a type-parameter receiver calls the object overload for every instantiation" {
     assert TypeParameterReceiverSelected() == "obj,obj,once,obj,gen,gen,5?,obj"
 }
+
+test "a null literal prefers the more specific receiver-style overload in either declaration order" {
+    assert NullArgumentSelected() == "20,object,array"
+    assert NullWithLambdaSelected() == 21
+}

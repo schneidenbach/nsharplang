@@ -250,3 +250,20 @@ class GenericDescriber<T> {
 func TypeParameterReceiverSelected(): string {
     return DescribeAny("s") + "," + DescribeAny(5) + "," + DescribeAnyOnce(5) + "," + DescribeReference("r") + "," + ShowAny("s") + "," + ShowAny(5) + "," + WrapAny(5) + "," + new GenericDescriber<int>().Describe(3)
 }
+
+func NullPick(this _s: string, _value: string?): int => 20
+func NullPick(this _s: string, _value: object?): string => "object"
+
+func NullPickFlipped(this _s: string, _value: object?): string => "object"
+func NullPickFlipped(this _s: string, _value: int[]?): string => "array"
+
+func NullMap(this _s: string, _value: object?, f: Func<int, int>): int => f(10)
+func NullMap(this _s: string, _value: string?, f: Func<int, int>): int => f(20)
+
+func NullArgumentSelected(): string {
+    picked: int = "s".NullPick(null)
+    typedObject: object? = null
+    return picked.ToString() + "," + "s".NullPick(typedObject) + "," + "s".NullPickFlipped(null)
+}
+
+func NullWithLambdaSelected(): int => "s".NullMap(null, (n) => n + 1)
