@@ -2659,6 +2659,27 @@ func examples(numbers: int[], items: List<int>) {
 }
 ```
 
+The same holds when an argument is a lambda or a method group: the receiver and the delegate
+parameter select the `this` function, never the order the declarations were written in. A receiver
+whose type is a type parameter `T` converts only to `object` (and to its constraints), so an
+unconstrained `T` calls the `this object` overload for every instantiation, as in C#:
+
+```n#
+import System
+
+func Apply(this x: int, f: Func<int, int>): int => f(x)
+func Apply(this s: string, f: Func<string, string>): string => f(s)
+func Describe(this _value: object): string => "object"
+func Describe(this _value: string): string => "string"
+func Use<T>(value: T): string => value.Describe()
+
+func examples() {
+    5.Apply((x) => x + 1)       // 6
+    "a".Apply((s) => s + "b")   // "ab"
+    Use("s")                    // "object": inside `Use`, `value` is a `T`, not a `string`
+}
+```
+
 A lambda argument is typed by the selected parameter, so the compiler chooses the method first and
 types the lambda afterwards when the other arguments or an explicit type-argument list identify one
 candidate. Same-arity delegate targets that need the lambda body to choose between them remain

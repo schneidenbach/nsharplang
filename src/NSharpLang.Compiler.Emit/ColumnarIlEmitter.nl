@@ -25592,23 +25592,148 @@ sealed class ColumnarIlEmitter {
         columnarResolvedType = null
         argCount := _nodes.ChildCount(callIdx) - 1
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.ParamTypes.Length != argCount + 1 || target.ParamModifierKinds.Length == 0 || target.ParamModifierKinds[0] != 4 || target.TypeParams.Length == 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
-            return false
-        }
         let genericBinding: System.Type[]? = null
         let genericParamTypes: System.Type[]? = null
-        return TrySelectContextualGenericReceiverSibling(callIdx, target, receiverType, argCount, out genericBinding, out genericParamTypes, out columnarResolvedType)
+        let returnType: System.Type? = null
+        if (!TrySelectContextualReceiverSiblingOverload(callIdx, receiverType, member, argCount, out target, out genericBinding, out genericParamTypes, out returnType) || target == null || target.TypeParams.Length == 0) {
+            return false
+        }
+        columnarResolvedType = returnType
+        return true
     }
 
     private func TryGetPreflightContextualReceiverSiblingCallType(receiverType: Type, member: string, callIdx: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         argCount := _nodes.ChildCount(callIdx) - 1
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.TypeParams.Length != 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
+        let ignoredBinding: System.Type[]? = null
+        let parameterTypes: System.Type[]? = null
+        let returnType: System.Type? = null
+        if (!TrySelectContextualReceiverSiblingOverload(callIdx, receiverType, member, argCount, out target, out ignoredBinding, out parameterTypes, out returnType) || target == null || target.TypeParams.Length != 0) {
             return false
         }
-        let parameterTypes: System.Type[]? = null
-        return TrySelectContextualReceiverSibling(callIdx, target, receiverType, argCount, out parameterTypes, out columnarResolvedType)
+        columnarResolvedType = returnType
+        return true
+    }
+
+    // WHICH `this` FUNCTION A RECEIVER CALL WITH A LAMBDA OR METHOD-GROUP ARGUMENT MEANS. The
+    // direct-call planner selects every other receiver-style call from the whole overload group; a
+    // contextual delegate argument has no standalone type for it to score, so the call comes here.
+    // The same rule applies: every receiver-style declaration of the name is a candidate, never only
+    // the first one written. Each candidate is tested on its own (the receiver converts to its `this`
+    // parameter, each lambda fits its delegate parameter); one survivor is the call. Several are
+    // separated by the positions whose types are known — the receiver and the typed arguments —
+    // through the planner's most-specific rule, then by the only non-generic survivor. A lambda
+    // position whose delegate types differ between survivors cannot be compared here, so that call
+    // stays unselected rather than taking whichever overload was declared first.
+    private func TrySelectContextualReceiverSiblingOverload(callIdx: int, receiverType: Type, member: string, argCount: int, out target: ColumnarSiblingMethodDefinition, out binding: Type[], out closedParamTypes: Type[], out returnType: Type): bool {
+        target = null
+        binding = null
+        closedParamTypes = null
+        returnType = null
+        if (receiverType == null || !HasContextualDelegateArgument(callIdx, argCount)) {
+            return false
+        }
+
+        candidates := new List<NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition>()
+        let group: List<NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition>? = null
+        if (_context.SiblingOverloads.TryGetValue(member, out group) && group != null && group.Count > 0) {
+            for groupMember in group {
+                candidates.Add(groupMember)
+            }
+        } else {
+            let single: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
+            if (_siblings.TryGetValue(member, out single) && single != null) {
+                candidates.Add(single)
+            }
+        }
+
+        applicable := new List<NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition>()
+        applicableBindings := new List<Type[]>()
+        applicableParameters := new List<Type[]>()
+        applicableReturns := new List<Type>()
+        for candidate in candidates {
+            if (candidate.ParamTypes.Length != argCount + 1 || candidate.ParamModifierKinds.Length == 0 || candidate.ParamModifierKinds[0] != 4) {
+                continue
+            }
+            let candidateBinding: System.Type[]? = null
+            let candidateParameters: System.Type[]? = null
+            let candidateReturn: System.Type? = null
+            if (candidate.TypeParams.Length != 0) {
+                if (!TrySelectContextualGenericReceiverSibling(callIdx, candidate, receiverType, argCount, out candidateBinding, out candidateParameters, out candidateReturn)) {
+                    continue
+                }
+            } else if (!TrySelectContextualReceiverSibling(callIdx, candidate, receiverType, argCount, out candidateParameters, out candidateReturn)) {
+                continue
+            }
+            applicable.Add(candidate)
+            applicableBindings.Add(candidateBinding)
+            applicableParameters.Add(candidateParameters)
+            applicableReturns.Add(candidateReturn)
+        }
+
+        selected := -1
+        if (applicable.Count == 1) {
+            selected = 0
+        } else if (applicable.Count > 1) {
+            selected = SelectMostSpecificContextualReceiverSibling(callIdx, receiverType, argCount, applicable, applicableParameters)
+        }
+        if (selected < 0) {
+            return false
+        }
+
+        target = applicable[selected]
+        binding = applicableBindings[selected]
+        closedParamTypes = applicableParameters[selected]
+        returnType = applicableReturns[selected]
+        return true
+    }
+
+    private func SelectMostSpecificContextualReceiverSibling(callIdx: int, receiverType: Type, argCount: int, applicable: List<ColumnarSiblingMethodDefinition>, parameterLists: List<Type[]>): int {
+        knownPositions := new List<int>()
+        knownTypes := new List<Type>()
+        knownPositions.Add(0)
+        knownTypes.Add(receiverType)
+        for a := 1; a <= argCount; a++ {
+            argNode := Child(callIdx, a)
+            let argType: System.Type? = null
+            if (!ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(UnwrapParenthesizedNode(argNode))) && TryGetPreflightExpressionType(argNode, out argType) && argType != null) {
+                knownPositions.Add(a)
+                knownTypes.Add(argType)
+                continue
+            }
+            for p := 1; p < parameterLists.Count; p++ {
+                if (!TypesEquivalent(parameterLists[0][a], parameterLists[p][a])) {
+                    return -1
+                }
+            }
+        }
+
+        reduced := new List<Type[]>()
+        for parameters in parameterLists {
+            row := new Type[knownPositions.Count]
+            for k := 0; k < knownPositions.Count; k++ {
+                row[k] = parameters[knownPositions[k]]
+            }
+            reduced.Add(row)
+        }
+        argumentFacts := ColumnarDirectCallArgumentFacts.Empty(knownTypes.Count)
+        argumentFacts.SourceTypeDefinitions = _structRegistry.Values
+        mostSpecific := ColumnarSourceDirectCallResolver.SelectMostSpecificParameters(reduced, knownTypes.ToArray(), argumentFacts)
+        if (mostSpecific >= 0) {
+            return mostSpecific
+        }
+
+        nonGeneric := -1
+        for i := 0; i < applicable.Count; i++ {
+            if (applicable[i].TypeParams.Length == 0) {
+                if (nonGeneric >= 0) {
+                    return -1
+                }
+                nonGeneric = i
+            }
+        }
+        return nonGeneric
     }
 
     // `x.F(lambda)` is the one receiver-sibling shape the direct plan cannot yet lower: lambda
@@ -29099,13 +29224,10 @@ sealed class ColumnarIlEmitter {
     private func TryEmitContextualGenericReceiverSiblingCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.ParamTypes.Length != argCount + 1 || target.ParamModifierKinds.Length == 0 || target.ParamModifierKinds[0] != 4 || target.TypeParams.Length == 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
-            return false
-        }
         let binding: System.Type[]? = null
         let closedParamTypes: System.Type[]? = null
         let returnType: System.Type? = null
-        if (!TrySelectContextualGenericReceiverSibling(callIdx, target, receiverType, argCount, out binding, out closedParamTypes, out returnType)) {
+        if (!TrySelectContextualReceiverSiblingOverload(callIdx, receiverType, member, argCount, out target, out binding, out closedParamTypes, out returnType) || target == null || target.TypeParams.Length == 0) {
             return false
         }
 
@@ -29126,12 +29248,10 @@ sealed class ColumnarIlEmitter {
     private func TryEmitContextualReceiverSiblingCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.TypeParams.Length != 0) {
-            return false
-        }
+        let ignoredBinding: System.Type[]? = null
         let parameterTypes: System.Type[]? = null
         let returnType: System.Type? = null
-        if (!TrySelectContextualReceiverSibling(callIdx, target, receiverType, argCount, out parameterTypes, out returnType)) {
+        if (!TrySelectContextualReceiverSiblingOverload(callIdx, receiverType, member, argCount, out target, out ignoredBinding, out parameterTypes, out returnType) || target == null || target.TypeParams.Length != 0) {
             return false
         }
 

@@ -3283,7 +3283,10 @@ class ColumnarDirectCallPlanner {
             if receiverType == null || parameterTypes.Length == 0 {
                 return false
             }
-            if receiverType.IsValueType {
+            // A value-type receiver, and a type-parameter one (which may be a value type once
+            // instantiated), is passed exactly like a written argument, so it is boxed or converted
+            // to the `this` parameter's type. Only a known reference receiver loads as it stands.
+            if receiverType.IsValueType || receiverType.IsGenericParameter {
                 if !AppendReceiverSiblingArgument(nodes, source, receiverNode, receiverType, parameterTypes[0], bindings, handles, plan, callFragment, depth + 1) {
                     return false
                 }

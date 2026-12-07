@@ -46,3 +46,14 @@ test "receiver-style overloads bind from a member body, an iterator and a lambda
 
     assert LambdaSelected() == "str,one:9"
 }
+
+test "a lambda or method-group argument selects among receiver-style overloads in either declaration order" {
+    assert LambdaArgumentSelected() == "7,3,7,3"
+    assert LambdaReceiverSelected() == "6,ab,6,ab,ac,ac,ab"
+    assert LambdaMethodGroupSelected() == "a!,6,a!,6"
+    assert LambdaSpecificitySelected() == "str2,obj3,str:a!,gen:6"
+}
+
+test "a type-parameter receiver calls the object overload for every instantiation" {
+    assert TypeParameterReceiverSelected() == "obj,obj,once,obj,gen,gen,5?,obj"
+}
