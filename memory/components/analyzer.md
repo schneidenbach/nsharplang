@@ -3496,8 +3496,8 @@ a valid value of it and the CLR has already written it, so a `bool`, an `int`, a
 `AnalyzerConversionFacts.IsDefinitelyReferenceType` — a POSITIVE test that follows a constructed
 generic to its definition and answers false for a bare type parameter, an unknown, and anything it
 cannot place, so a report is only ever made on a type the analyzer is sure about.
-`ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody` is the emitter's mirror of the same
-rule and reads the field builder's CLR type.
+The analyzer owns this check. Emission uses the constructor's analyzed body and does not rescan
+its assignments. The ordinary void-body emitter checks return arity as it emits each body.
 
 ### Statement termination — the one judgement, two questions
 

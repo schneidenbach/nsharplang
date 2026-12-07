@@ -294,11 +294,7 @@ class ColumnarMethodBodyPlanner {
         return true
     }
 
-    // Whether the subtree rooted at `node` contains a Return statement (kind 20) anywhere. Expression
-    // kinds are 0-19, so a kind-20 node only ever appears in statement position and walking every
-    // child is safe. The constructor paths use it as their `return`-is-forbidden guard (NL103); it is
-    // the same family of pure node-table statement-shape predicate as AlwaysReturns, and it lives
-    // beside it for that reason.
+    // The assert-throws emitter uses this to detect returns in its protected body.
     static func ContainsReturnStatement(nodes: ColumnarNodeTable, node: int): bool {
         if nodes == null {
             throw new InvalidOperationException("Columnar return-statement search requires a node table.")
@@ -313,31 +309,6 @@ class ColumnarMethodBodyPlanner {
         n := 0
         while n < nodes.ChildCount(node) {
             if ContainsReturnStatement(nodes, nodes.Child(node, n)) {
-                return true
-            }
-            n = n + 1
-        }
-        return false
-    }
-
-    // A `return` THAT GIVES BACK A VALUE, anywhere in the subtree. A constructor accepts a BARE
-    // `return` — it runs like a `void` body and the field initializers and base call have already
-    // happened — so what the constructor paths forbid is a VALUE-bearing one, which is a kind-20 node
-    // with a child.
-    static func ContainsValueReturnStatement(nodes: ColumnarNodeTable, node: int): bool {
-        if nodes == null {
-            throw new InvalidOperationException("Columnar return-statement search requires a node table.")
-        }
-        if node < 0 || node >= nodes.Kinds.Length {
-            throw new InvalidOperationException("Columnar return-statement search received an invalid node index.")
-        }
-
-        if nodes.Kind(node) == ColumnarStatementNodeKind.ReturnStatement && nodes.ChildCount(node) != 0 {
-            return true
-        }
-        n := 0
-        while n < nodes.ChildCount(node) {
-            if ContainsValueReturnStatement(nodes, nodes.Child(node, n)) {
                 return true
             }
             n = n + 1

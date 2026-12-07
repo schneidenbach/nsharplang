@@ -8017,14 +8017,6 @@ sealed class ColumnarIlEmitter {
             ColumnarDeclineTrace.SetSourceFileId(job.Ctor.Body.SourceFileId, job.Struct.DeclaredTypeName)
             try {
                 if (job.Ctor.ChainInitKind != 0) {
-                    // A `: this(...)` (kind 1) or `: base(...)` (kind 2) CHAINING constructor delegates field assignment
-                    // to the chained ctor, so the NL304 all-fields-assigned check does NOT apply (empirically pinned for
-                    // BOTH kinds against the N# pipeline) — but a VALUE-bearing `return` is still forbidden. Emit the chained
-                    // call (resolved from the ordinary argument expressions among the same type's / the base type's
-                    // ctors) in place of the base object ctor, then the body.
-                    if (ColumnarMethodBodyPlanner.ContainsValueReturnStatement(job.Ctor.Body.BodyNodes, job.Ctor.Body.BodyRoot)) {
-                        return false
-                    }
                     // A `: base(...)` ctor runs this type's field initializers BEFORE the base call, so a
                     // base constructor that reaches a derived override sees the initialized values — the C#
                     // order. A `: this(...)` ctor runs none: the delegated-to ctor already ran them.
@@ -8042,23 +8034,7 @@ sealed class ColumnarIlEmitter {
                     }
                 } else {
                     if (job.Struct.IsReference) {
-                        // A non-chaining ctor must (1) contain no VALUE-bearing `return` and (2) assign every OWN non-nullable
-                        // REFERENCE-typed field (NL304 —
-                        // inherited fields are the base ctor's responsibility). Synthesized initializer constructors
-                        // produced from class/record declarations may leave fields at their CLR defaults; explicit
-                        // constructors keep the all-fields-assigned check. Validate BEFORE emitting — declining here discards
-                        // the whole assembly (→ N# backend path). Then chain implicitly: to the declared base's parameterless
-                        // ctor when the type has one (decline when the base offers only parameterized ctors — ECMA-335
-                        // requires chaining to the DIRECT base, and the N# pipeline rejects the implicit chain), else to the
-                        // `object` ctor.
-                        if (job.Ctor.IsSynthesizedInitializer ? ColumnarMethodBodyPlanner.ContainsValueReturnStatement(job.Ctor.Body.BodyNodes, job.Ctor.Body.BodyRoot) : !ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-                            job.Ctor.Body.BodyNodes,
-                            ctorSource,
-                            job.Struct,
-                            job.Ctor.Body.BodyRoot
-                        )) {
-                            return false
-                        }
+                        // Chain implicitly to the direct base's parameterless constructor.
                         if (job.Struct.BaseDef != null && ColumnarConstructorDeclarationPlanner.ResolveParameterlessCtor(job.Struct.BaseDef) == null) {
                             return false
                         }
@@ -8073,12 +8049,6 @@ sealed class ColumnarIlEmitter {
                         }
                         ColumnarConstructorDeclarationPlanner.EmitCtorBaseChain(cil, job.Struct, objectCtor)
                     } else {
-                        // VALUE-TYPE ctor: no base chain (value types don't chain), and NO all-fields-assigned
-                        // validation — the legacy emitter ACCEPTS partial assignment in struct ctors (probed: unassigned
-                        // fields keep the zero-initialized value). Only a VALUE-bearing `return` is forbidden.
-                        if (ColumnarMethodBodyPlanner.ContainsValueReturnStatement(job.Ctor.Body.BodyNodes, job.Ctor.Body.BodyRoot)) {
-                            return false
-                        }
                         // A struct's field initializers run at the start of each declared constructor,
                         // the same placement a class's take — there is simply no base call to precede.
                         if (!EmitInlineInstanceInitializers(emitContext, cil, job.Struct, program, typeResolutionCatalog)) {

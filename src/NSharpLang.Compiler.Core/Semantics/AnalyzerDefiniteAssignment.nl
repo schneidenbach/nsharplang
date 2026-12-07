@@ -123,7 +123,7 @@ class AnalyzerDefiniteAssignment {
             expressionStatement := stmt as ExpressionStatement
             if expressionStatement != null {
                 assignment := expressionStatement.Expression as AssignmentExpression
-                if assignment != null {
+                if assignment != null && assignment.Operator == AssignmentOperator.Assign {
                     memberAccess := assignment.Target as MemberAccessExpression
                     identifier := assignment.Target as IdentifierExpression
                     if memberAccess != null {

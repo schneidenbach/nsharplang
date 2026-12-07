@@ -691,7 +691,6 @@ class ColumnarStructDef {
     StaticIntConstants: Dictionary<string, int>
     StaticProperties: Dictionary<string, ColumnarPropertyDef>
     Constructors: List<ColumnarConstructorDef>
-    InstanceInitializerFields: HashSet<string>
     // The N#-owned placement plan for this type's synthesized instance field initializers, and the
     // synthesized initializer constructor whose body those ordinals index. Left null for a type with no
     // instance field initializers. ColumnarFieldInitPlanner produces the plan; the emitter consumes its
@@ -770,7 +769,6 @@ class ColumnarStructDef {
         StaticIntConstants = new Dictionary<string, int>(StringComparer.Ordinal)
         StaticProperties = new Dictionary<string, ColumnarPropertyDef>(StringComparer.Ordinal)
         Constructors = new List<ColumnarConstructorDef>()
-        InstanceInitializerFields = new HashSet<string>(StringComparer.Ordinal)
         Properties = new Dictionary<string, ColumnarPropertyDef>(StringComparer.Ordinal)
         Events = new Dictionary<string, ColumnarEventDef>(StringComparer.Ordinal)
         MemberLabeledCanonicals = new Dictionary<string, string>(StringComparer.Ordinal)

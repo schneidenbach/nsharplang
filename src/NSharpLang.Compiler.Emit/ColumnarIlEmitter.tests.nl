@@ -213,3 +213,9 @@ test "Cecil writable properties retain exact metadata handles and reset failed s
     assert !Convert.ToBoolean(builderBound[0])
     assert builderBound[1] == null
 }
+
+test "the emit-only path rejects a value returned from a constructor" {
+    program := EmitFixtureProgram([""], ["class Probe { constructor() { return 42 } }"], "ValueReturningConstructor")
+    bytes: byte[] = null
+    assert !ColumnarIlEmitter.TryEmitColumnarAssembly("ValueReturningConstructor" + Guid.NewGuid().ToString("N"), "Program", program, false, out bytes, null, null)
+}

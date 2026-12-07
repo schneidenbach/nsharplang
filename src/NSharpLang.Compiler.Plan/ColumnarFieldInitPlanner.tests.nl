@@ -36,23 +36,31 @@ func FieldInitPlannerInitializer(program: ColumnarProgramInput, out source: stri
     return structInput.Constructors[0]
 }
 
-// Every own-field name the initializer body's top-level stores assign, in source order.
+func FieldInitPlannerStoreTarget(nodes: ColumnarNodeTable, source: string, statement: int): string {
+    assert nodes.Kind(statement) == ColumnarStatementNodeKind.ExpressionStatement
+    expression := nodes.Child(statement, 0)
+    assert nodes.Kind(expression) == ColumnarExpressionNodeKind.AssignmentExpression
+    assert ColumnarNodeTextFacts.Text(nodes, source, expression) == "="
+    target := nodes.Child(expression, 0)
+    assert nodes.Kind(target) == ColumnarExpressionNodeKind.IdentifierExpression
+    return ColumnarNodeTextFacts.Text(nodes, source, target)
+}
+
+// The field named by each store selected for inline emission, in source order.
 func FieldInitPlannerAssignedNames(source: string): string[] {
     program := FieldInitPlannerProgram(source)
     initializerSource: string = ""
     initializer := FieldInitPlannerInitializer(program, out initializerSource)
-    nodes := initializer.Body.BodyNodes
-    root := initializer.Body.BodyRoot
-    names := new List<string>()
+    body := initializer.Body
+    ordinals := ColumnarFieldInitPlanner.PlanFieldInitialization(body).InlineOrdinals
+    names := new string[](ordinals.Length)
     child := 0
-    while child < nodes.ChildCount(root) {
-        name := ColumnarFieldInitPlanner.TopLevelFieldAssignmentTarget(nodes, initializerSource, nodes.Child(root, child))
-        if name != null {
-            names.Add(name)
-        }
-        child = child + 1
+    while child < ordinals.Length {
+        statement := body.BodyNodes.Child(body.BodyRoot, ordinals[child])
+        names[child] = FieldInitPlannerStoreTarget(body.BodyNodes, initializerSource, statement)
+        child += 1
     }
-    return names.ToArray()
+    return names
 }
 
 test "a written field initializer names the field its store assigns" {
