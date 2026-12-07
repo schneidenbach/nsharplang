@@ -4,6 +4,7 @@ import System
 import System.Collections
 import System.Collections.Generic
 import System.IO
+import System.Runtime.InteropServices
 import Mono.Cecil
 
 // THE REFERENCE ASSEMBLY IS A PROGRAM'S SURFACE, NOT A COPY OF THE PROGRAM.
@@ -78,7 +79,6 @@ class ColumnarReferenceAssemblyWriter {
             module := assembly.MainModule
             PruneToSurface(assembly, module, keepInternals)
             RescopeTypeReferences(module, owners, ownerNames)
-            RemoveUnusedCoreLibAssemblyReference(module)
             ApplyReferenceAssemblyAttribute(assembly, module, owners, ownerNames)
             buffer := new MemoryStream()
             try {
@@ -95,6 +95,40 @@ class ColumnarReferenceAssemblyWriter {
         ColumnarDeterministicPeIdentity.Apply(image)
         AtomicFile.WriteAllBytes(referenceAssemblyPath, image)
         return true
+    }
+
+    // A library built by nlc is itself a compiler input for downstream projects. Keep its
+    // implementation and use the same framework type ownership map as the reference assembly.
+    static func RescopeImplementation(image: byte[], outputPath: string, referencePaths: IReadOnlyList<string>): byte[] {
+        ownerNames: Dictionary<string, AssemblyNameDefinition> = null
+        owners := BuildReferenceTypeOwners(referencePaths, outputPath, outputPath, out ownerNames)
+        if owners.IsEmpty {
+            return image
+        }
+
+        source := new MemoryStream(image, false)
+        try {
+            input: Stream = source
+            assembly := AssemblyDefinition.ReadAssembly(input)
+            try {
+                module := assembly.MainModule
+                RescopeTypeReferences(module, owners, ownerNames)
+                buffer := new MemoryStream()
+                try {
+                    destination: Stream = buffer
+                    assembly.Write(destination)
+                    rewritten := buffer.ToArray()
+                    ColumnarDeterministicPeIdentity.Apply(rewritten)
+                    return rewritten
+                } finally {
+                    buffer.Dispose()
+                }
+            } finally {
+                assembly.Dispose()
+            }
+        } finally {
+            source.Dispose()
+        }
     }
 
     // ── WHAT THE SURFACE IS ─────────────────────────────────────────────────────────────────────
@@ -554,11 +588,48 @@ class ColumnarReferenceAssemblyWriter {
         if SdkEmitTaskKernels.ShouldCopyImplementationVerbatim(owners) {
             return
         }
+        frameworkReferences := new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        for name in ownerNames.Values {
+            frameworkReferences.Add(name.Name)
+        }
+        implementationScopes := new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        runtimeDirectory := RuntimeEnvironment.GetRuntimeDirectory()
+        for path in Directory.GetFiles(runtimeDirectory, "*.dll", SearchOption.TopDirectoryOnly) {
+            name := Path.GetFileNameWithoutExtension(path) ?? ""
+            if !frameworkReferences.Contains(name) {
+                implementationScopes.Add(name)
+            }
+        }
+
+        movedScopes := new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         typeReferences := MaterializeTypeReferences(module)
         for typeReference in typeReferences {
+            scope := ScopeName(typeReference)
+            if scope == null || !implementationScopes.Contains(scope) {
+                continue
+            }
             owner := owners.Resolve(typeReference.FullName)
-            if owner != null && SdkEmitTaskKernels.ShouldRescopeTypeReference(ScopeName(typeReference), true) {
+            if owner != null {
                 typeReference.Scope = GetOrAddAssemblyReference(module, ownerNames[owner])
+                movedScopes.Add(scope)
+            }
+        }
+
+        for typeReference in typeReferences {
+            scope := ScopeName(typeReference)
+            if scope != null {
+                movedScopes.Remove(scope)
+            }
+        }
+        for exported in MaterializeExportedTypes(module.ExportedTypes) {
+            scope := exported.Scope as AssemblyNameReference
+            if scope != null {
+                movedScopes.Remove(scope.Name)
+            }
+        }
+        for reference in MaterializeAssemblyReferences(module.AssemblyReferences) {
+            if movedScopes.Contains(reference.Name) {
+                module.AssemblyReferences.Remove(reference)
             }
         }
     }
@@ -660,33 +731,6 @@ class ColumnarReferenceAssemblyWriter {
         assemblyReference.PublicKeyToken = owner.PublicKeyToken
         module.AssemblyReferences.Add(assemblyReference)
         return assemblyReference
-    }
-
-    private static func RemoveUnusedCoreLibAssemblyReference(module: ModuleDefinition) {
-        hasCoreLibTypeReference := false
-        typeReferences := MaterializeTypeReferences(module)
-        for typeReference in typeReferences {
-            if SdkEmitTaskKernels.IsImplementationCoreLibrary(ScopeName(typeReference)) {
-                hasCoreLibTypeReference = true
-                break
-            }
-        }
-
-        if !SdkEmitTaskKernels.ShouldRemoveCoreLibraryReference(hasCoreLibTypeReference) {
-            return
-        }
-
-        removable := new List<AssemblyNameReference>()
-        assemblyReferences := MaterializeAssemblyReferences(module.AssemblyReferences)
-        for reference in assemblyReferences {
-            if SdkEmitTaskKernels.IsImplementationCoreLibrary(reference.Name) {
-                removable.Add(reference)
-            }
-        }
-
-        for removableItem in removable {
-            module.AssemblyReferences.Remove(removableItem)
-        }
     }
 
     private static func ScopeName(typeReference: Mono.Cecil.TypeReference): string? {

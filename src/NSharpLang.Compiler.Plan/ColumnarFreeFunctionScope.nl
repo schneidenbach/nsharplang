@@ -565,10 +565,7 @@ class ColumnarFreeFunctionHolders {
         }
         created := module.DefineType(HolderNameFor(namespaceName), holderAttributes)
         if extensionNamespaces.Contains(namespaceName) {
-            extensionAttributeCtor := typeof(System.Runtime.CompilerServices.ExtensionAttribute).GetConstructor(Type.EmptyTypes)
-            if extensionAttributeCtor != null {
-                created.SetCustomAttribute(extensionAttributeCtor, ColumnarAttributeBlobs.NoArgument())
-            }
+            ColumnarExtensionMetadata.ApplyToType(created)
         }
         buildersByNamespace[namespaceName] = created
         ordered.Add(created)

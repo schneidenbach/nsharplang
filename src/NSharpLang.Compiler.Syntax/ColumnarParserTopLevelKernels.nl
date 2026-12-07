@@ -1069,11 +1069,11 @@ func ColumnarStructDeclarationMetadataModifierFlagsAt(tokenKinds: int[], declara
     flags := 0
     while modifierIndex >= 0 && ParserDeclarationMemberModifierKind(tokenKinds[modifierIndex]) != 0 {
         modifierFlag := ParserDeclarationMemberModifierFlag(tokenKinds[modifierIndex])
-        // The words that reach METADATA: the four visibility words, `sealed` (128), `abstract` (64)
+        // The words that reach METADATA: visibility, `static` (16), `sealed` (128), `abstract` (64)
         // and `readonly` (512). `abstract` is here because `abstract class C` is a
         // TypeAttributes bit the CLR itself enforces — it refuses to load a type that declares an
         // abstract method without it — not merely a source-level promise the analyzer checks.
-        if modifierFlag == 1 || modifierFlag == 2 || modifierFlag == 4 || modifierFlag == 8 || modifierFlag == 64 || modifierFlag == 128 || modifierFlag == 512 {
+        if modifierFlag == 1 || modifierFlag == 2 || modifierFlag == 4 || modifierFlag == 8 || modifierFlag == 16 || modifierFlag == 64 || modifierFlag == 128 || modifierFlag == 512 {
             flags = flags | modifierFlag
         }
         modifierIndex = modifierIndex - 1

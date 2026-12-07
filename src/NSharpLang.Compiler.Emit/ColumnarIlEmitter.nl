@@ -5219,6 +5219,9 @@ sealed class ColumnarIlEmitter {
         coreObjectAssembly := coreObjectType.Assembly
         persistedCustomAttributes: IEnumerable<CustomAttributeBuilder>? = null
         builder := new PersistedAssemblyBuilder(persistedAssemblyIdentity, coreObjectAssembly, persistedCustomAttributes)
+        if ColumnarExtensionMetadata.HasExtensions(program) {
+            ColumnarExtensionMetadata.ApplyToAssembly(builder)
+        }
         // THE FRIEND DECLARATIONS THIS ASSEMBLY MAKES, written before any type exists: an
         // assembly-level attribute belongs to the assembly table and nothing in the walk below
         // depends on it, so it is attached where the assembly is created rather than queued with
@@ -5470,6 +5473,9 @@ sealed class ColumnarIlEmitter {
                 newDefValue.GenericParameterTypeConstraints = st.TypeParamTypeConstraints
             }
             newDef := newDefValue
+            if ColumnarExtensionMetadata.HasExtensionMembers(st) {
+                ColumnarExtensionMetadata.ApplyToType(tb)
+            }
             structBuilders[s] = tb
             structDefsInOrder[s] = newDef
             structRegistry[exactStructName] = newDef
@@ -6101,6 +6107,9 @@ sealed class ColumnarIlEmitter {
                         smb = declaredGenericStatic
                     } else {
                         smb = def.Builder.DefineMethod(m.Name, staticMethodAttributes, sSignatureReturn, sParamTypes)
+                    }
+                    if m.IsExtensionMethod {
+                        ColumnarExtensionMetadata.ApplyToMethod(smb)
                     }
                     sourceAttributeQueue.QueueMethod(smb, m.SourceAttributes, sTypeResolution)
                     if (!ColumnarMethodImplAttributes.TryApplyToMethod(smb, m.SourceAttributes, sTypeResolution)) {
@@ -7344,11 +7353,7 @@ sealed class ColumnarIlEmitter {
                 }
             }
             if fn.IsExtensionMethod {
-                extensionAttributeCtor := typeof(System.Runtime.CompilerServices.ExtensionAttribute).GetConstructor(Type.EmptyTypes)
-                if extensionAttributeCtor == null {
-                    return DeclineStatic("emit.extension.metadata", "the runtime ExtensionAttribute constructor is unavailable", fn.Name, -1, 0)
-                }
-                methods[f].SetCustomAttribute(extensionAttributeCtor, ColumnarAttributeBlobs.NoArgument())
+                ColumnarExtensionMetadata.ApplyToMethod(methods[f])
             }
             sourceAttributeQueue.QueueMethod(methods[f], fn.SourceAttributes, typeResolution)
             if (!ColumnarMethodImplAttributes.TryApplyToMethod(methods[f], fn.SourceAttributes, typeResolution)) {

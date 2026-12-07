@@ -239,7 +239,7 @@ class ColumnarConstructorDeclarationPlanner {
             while defaultIndex < structs.Count {
                 if structDepths[defaultIndex] == depth {
                     structInput := structs[defaultIndex]
-                    if structInput.IsReference && !HasCallableConstructor(structInput) {
+                    if structInput.IsReference && !structInput.IsStaticClass && !HasCallableConstructor(structInput) {
                         definition := structDefinitions[defaultIndex]
                         hasInlineInitializers := definition.InstanceInitializerPlan != null && definition.InstanceInitializerPlan.InlineOrdinals.Length > 0
                         implicitBaseConstructor := ResolveImplicitBaseConstructor(definition, objectConstructor)

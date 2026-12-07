@@ -2394,7 +2394,7 @@ class MultiFileCompiler {
         if dependenciesConfig != null {
             dependencies = dependenciesConfig.Dependencies
         }
-        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies)
+        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies, _emitReferenceAssembly)
         let assembly: byte[] = null
         codegenMark := CompilerPhaseTimings.Begin(_phaseProject, "emit.codegen")
         if (!ColumnarIlEmitter.TryEmitColumnarAssembly(assemblyName, "Program", program, isExecutable, out assembly, assemblyVersion, referenceAssemblyPaths)) {
@@ -2402,6 +2402,13 @@ class MultiFileCompiler {
             return false
         }
         CompilerPhaseTimings.End(codegenMark)
+        if outputPath != null && !isExecutable {
+            consumerReferencePaths := referenceAssemblyPaths
+            if !_emitReferenceAssembly {
+                consumerReferencePaths = ResolveReferenceAssemblyPaths(dependencies, true)
+            }
+            assembly = ColumnarReferenceAssemblyWriter.RescopeImplementation(assembly, outputPath, consumerReferencePaths)
+        }
         _emittedImage = assembly
         if outputPath == null {
             return true
@@ -2698,7 +2705,7 @@ class MultiFileCompiler {
         if dependenciesConfig != null {
             dependencies = dependenciesConfig.Dependencies
         }
-        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies)
+        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies, _emitReferenceAssembly)
         let assembly: byte[] = null
         codegenMark := CompilerPhaseTimings.Begin(_phaseProject, "emit.codegen")
         if !ColumnarIlEmitter.TryEmitColumnarAssembly(assemblyName, "Program", program, isExecutable, out assembly, assemblyVersion, referenceAssemblyPaths) {
@@ -2748,9 +2755,9 @@ class MultiFileCompiler {
     // reference assembly is consumed by another compiler, so its framework type owners must come
     // from the target framework reference packs (the same surface MSBuild passes to the SDK task).
     // Keep project/package references, drop shared-runtime copies, then add each matching pack.
-    private func ResolveReferenceAssemblyPaths(dependencies: IReadOnlyList<Reference>?): IReadOnlyList<string> {
+    private func ResolveReferenceAssemblyPaths(dependencies: IReadOnlyList<Reference>?, consumerReferences: bool): IReadOnlyList<string> {
         paths := ExternalAssemblyScan.ResolveReferencePaths(_projectRoot, dependencies)
-        if !_emitReferenceAssembly {
+        if !consumerReferences {
             return paths
         }
 
