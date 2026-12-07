@@ -3117,6 +3117,26 @@ The full list is one function, `Lexer.KeywordTypeForText` (85 keywords):
 **typeof / GetType surface.** `ColumnarTypeOfPlanner.IsSupportedType` is a CLOSED list; extending it is a
 kernel change.
 
+- **FIXED 2026-12-07 (issue #467, branch `fix/closed-allow-lists`): the `typeof` bullets below are
+  HISTORY.** `typeof(T)` is `ldtoken T` + `Type.GetTypeFromHandle` for every type the analyzer resolves;
+  `IsSupportedTypeOfTarget` is CLR well-formedness (no by-ref target, no by-ref-like array element, no
+  by-ref-like generic argument whose parameter lacks `allows ref struct`), not a list of names.
+  Re-measured first: every CLOSED shape listed below (static classes, enums, non-core BCL types,
+  `Nullable<T>`, `void`, delegates, interfaces, nested `ValueTuple`, arrays, nested types, source
+  declarations including generic ones) already emitted in every position by 2026-12, so those bullets
+  were stale. The real gaps, now closed: the unbound generic names `List<>`/`Dictionary<,>` parse
+  (both parsers, whole-list only, as C# §12.8.18) and lower to the DEFINITION, including in an
+  attribute argument; the analyzer checks the operand at its declared position (NL201 unknown name,
+  NL207 wrong arity) instead of passing `check` and declining at `build`; `typeof(nint)` resolves to
+  `IntPtr`. Pinned by `tests/native/census-emit-shapes/TypeOfTargets.tests.nl`,
+  `tests/native/analyzer-error-handling/TypeOfOperands.tests.nl` and
+  `tests/native/census-source-attributes`. Still open: `Span<int>[]`, `List<Span<int>>` and
+  `Box<Span<int>>` pass `check` and decline at `build` (the analyzer has no by-ref-like-argument rule in
+  ANY position); an attribute `typeof(Nonexistent)` drops the attribute silently; an attribute `typeof`
+  does not credit its import (false NL010); a nested type OF a generic (`Dictionary<,>.KeyCollection`)
+  has no type syntax. The `Type.GetType`/`get_Assembly().GetType` workarounds in compiler source were
+  left in place (they predate the bootstrap seed, which cannot be assumed to accept the new forms).
+
 - `typeof` of an OPEN generic does not PARSE and takes the enclosing class with it (019/2).
 - `typeof` of a STATIC class does not emit — `Console`, `Enumerable`, `Math` — it is the `abstract sealed`
   SHAPE, not the assembly (019/2, 019/22-2, 017/23, 017/55).

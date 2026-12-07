@@ -85,8 +85,9 @@ classification family — what a value that names code IS:
   reference as a value.
 - `IsRuntimeDelegateType(Type)` classifies concrete CLR delegate types, excluding the two abstract
   roots. The roots are read out of the core library with the `typeof(object).get_Assembly()` idiom
-  rather than written `typeof(Delegate)`, because the columnar front end's `typeof` surface does not
-  carry them; the resulting Type instances are the runtime ones, so a delegate loaded into a
+  rather than written `typeof(Delegate)`, because the columnar front end's `typeof` surface did not
+  carry them when this was written (it does since #467; the idiom stays because the bootstrap seed
+  must still compile it); the resulting Type instances are the runtime ones, so a delegate loaded into a
   MetadataLoadContext still answers false, exactly as before.
 - `GetFunctionParameterModifier(FunctionTypeInfo, int)` is the total modifier read (absent or short
   modifier list ⇒ `None`), and `NormalizeDelegateParameterModifier` erases `params` to `None` for
@@ -138,8 +139,8 @@ Three tables live there and are deliberately kept apart:
   answers with RUNTIME types, covers the built-in simple types plus arrays, nullables and oblivious
   wrappers, and — unlike the metadata-backed path — resolves NO aliases as it descends. That
   difference is behaviour, not an oversight. `void` and `Nullable<>` are read out of the core library
-  with the `typeof(object).get_Assembly()` idiom because the columnar `typeof` surface does not carry
-  them.
+  with the `typeof(object).get_Assembly()` idiom because the columnar `typeof` surface did not carry
+  them when this was written (it does since #467; the idiom stays for the bootstrap seed).
 
 Do not reintroduce any of this in C#, and do not put policy in `AnalyzerWellKnownTypes` — that class
 only resolves and holds.
@@ -2537,8 +2538,9 @@ cannot name one.**
 Closing that gap means serving the editor from the analyzer's universe, which is a
 `MetadataLoadContext` — the AOT type-model verdict above is what currently blocks it. **Do not paper
 over it by adding a fifth seed name.** The seed names are metadata names rather than `typeof` for the
-reason `KnownReceiverSpellings` gives: `typeof` of a static class does not emit and an open
-`typeof(List<>)` does not parse.
+reason `KnownReceiverSpellings` gave: `typeof` of a static class did not emit and an open
+`typeof(List<>)` did not parse. Both work since #467, but the seed that compiles the compiler predates
+that, so compiler source keeps the metadata-name spelling.
 
 Two owners are consulted rather than copied:
 
@@ -5958,6 +5960,23 @@ pair. The plan validator needed the matching split: `ColumnarCodePlanExecutor` v
 type-pool row as STORAGE, and a row read only by `ldtoken` names METADATA — `MetadataOnlyTypePoolRows`
 marks those rows (no argument slot, no plan local, no non-`ldtoken` instruction references them) and
 `ValidateMetadataReferenceType` keeps every other rule while dropping the void refusal.
+
+**`typeof` is general, and the unbound generic names parse (#467, 2026-12-07).** `IsSupportedTypeOfTarget`
+is CLR well-formedness, not a list: it refuses only a by-ref target, a by-ref or by-ref-like array or
+pointer element, and a by-ref generic argument or a by-ref-like one whose parameter lacks
+`GenericParameterAttributes.AllowByRefLike` (so `Func<Span<int>>` emits and `List<Span<int>>` declines
+rather than throwing `TypeLoadException` at run time). `ValidateMetadataReferenceType` now also admits a
+generic type DEFINITION, because `ldtoken` of a definition is valid metadata; storage rows still refuse
+one. `typeof(List<>)`/`typeof(Dictionary<,>)` parse in both parsers only as the WHOLE operand
+(`ColumnarParserRecovery.TryParseUnboundGenericTypeOfOperand` builds a `GenericTypeReference` whose
+arguments are all `OmittedTypeArgumentReference`; the kernel's `ParseUnboundGenericTypeOfOperandNode`
+emits empty kind-0 argument leaves), canonicalise as `List<>`/`Dictionary<,>`, and
+`ColumnarBindingScopeFacts.TryResolveExactExplicitTypeAtFileCore` answers the definition when every
+argument is omitted (and refuses a partially omitted list). The attribute path
+(`ColumnarAttributeBlobWriter.TryResolveWrittenType`) resolves the same spelling. The analyzer resolves
+the operand with `ResolveDeclaredType`, so an unknown name is NL201 and a wrong arity NL207 at the
+operand instead of a clean `check` followed by an NL103 build decline; `nint`/`nuint` resolve through
+`BuiltInTypeSpellings` in `ResolveSimpleTypeWalk` (they were NL201 in every declared position before).
 
 **And the SOURCE static twin of the instance selector.** `ColumnarIlEmitter.TryEmitStaticCall` chose a
 same-arity source overload with `TryFindStaticMethodOnChain`, which answers by NAME AND ARITY and takes
