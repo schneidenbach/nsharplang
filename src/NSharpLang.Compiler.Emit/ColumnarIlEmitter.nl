@@ -29336,6 +29336,9 @@ sealed class ColumnarIlEmitter {
     private func TryEmitGenericParameterReceiverStorageCall(callIdx: int, receiverNode: int, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         receiverNode = UnwrapParenthesizedNode(receiverNode)
+        if (_nodes.Kind(receiverNode) == ColumnarExpressionNodeKind.IndexAccessExpression) {
+            return TryEmitGenericParameterElementStorageCall(callIdx, receiverNode, member, argCount, out columnarResolvedType)
+        }
         if (_nodes.Kind(receiverNode) != ColumnarExpressionNodeKind.IdentifierExpression) {
             return false
         }
@@ -29374,6 +29377,47 @@ sealed class ColumnarIlEmitter {
             return false
         }
         return EmitGenericParameterConstrainedCall(callIdx, receiverType, method, paramTypes, returnType, out columnarResolvedType)
+    }
+
+    // AN ELEMENT OF A `T[]` IS STORAGE TOO (#295): `xs[0].Bump()` with `T` a struct bumps the element.
+    // Roslyn's shape is `readonly. ldelema !!T` then `constrained. !!T callvirt`: the `readonly.`
+    // prefix skips the covariant-array store check a plain `ldelema` makes for a reference `T` (the
+    // array may really be a `Derived[]`), and the controlled-mutability pointer it yields is exactly
+    // what `constrained.` accepts. Only an exact single-dimension `T[]` with an `int` index is taken,
+    // and the member and both operand types are settled before anything is emitted.
+    private func TryEmitGenericParameterElementStorageCall(callIdx: int, receiverNode: int, member: string, argCount: int, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        if (_nodes.ChildCount(receiverNode) != 2) {
+            return false
+        }
+        let arrayType: System.Type? = null
+        let indexType: System.Type? = null
+        if (!TryGetPreflightExpressionType(Child(receiverNode, 0), out arrayType) || arrayType == null || !ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType)) {
+            return false
+        }
+        elementType := arrayType.GetElementType()
+        if (elementType == null || !elementType.IsGenericParameter) {
+            return false
+        }
+        if (!TryGetPreflightExpressionType(Child(receiverNode, 1), out indexType) || indexType != typeof(int)) {
+            return false
+        }
+
+        let method: System.Reflection.MethodInfo? = null
+        let paramTypes: System.Type[]? = null
+        let returnType: System.Type? = null
+        if (!TrySelectGenericParameterReceiverMember(callIdx, elementType, member, argCount, out method, out paramTypes, out returnType)) {
+            return false
+        }
+
+        let emittedArrayType: System.Type? = null
+        let emittedIndexType: System.Type? = null
+        if (!EmitExpression(Child(receiverNode, 0), out emittedArrayType) || !EmitExpression(Child(receiverNode, 1), out emittedIndexType)) {
+            return false
+        }
+        _il.Emit(OpCodes.Readonly)
+        _il.Emit(OpCodes.Ldelema, elementType)
+        return EmitGenericParameterConstrainedCall(callIdx, elementType, method, paramTypes, returnType, out columnarResolvedType)
     }
 
     private func GetGenericInterfaceConstraints(columnarResolvedType: Type): Type[] => ColumnarGenericConstraintPlanner.ResolveCallConstraints(_genericInterfaceConstraints, columnarResolvedType)

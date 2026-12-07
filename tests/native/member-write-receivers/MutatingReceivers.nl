@@ -71,3 +71,63 @@ func IncFirstInLambda(tallies: Tally[]) {
     bump()
     bump()
 }
+
+// A `readonly` INSTANCE field is not a variable outside its constructor either, wherever its owner
+// lives -- a local, an array element, a static field: a mutating call on it runs on C#'s defensive
+// copy. The constructor itself may still change it.
+class FrozenHolder {
+    readonly tally: Tally
+
+    constructor() {
+        tally = new Tally { count: 1 }
+        tally.Inc()
+    }
+}
+
+struct FrozenWrapper {
+    readonly tally: Tally
+
+    constructor(count: int) {
+        tally = new Tally { count: count }
+    }
+}
+
+class FrozenRegistry {
+    static wrapper: FrozenWrapper = new FrozenWrapper(1)
+}
+
+// A static of a CONSTRUCTED generic class is storage of that instantiation: `PerType<int>.tally`
+// and `PerType<string>.tally` are two slots.
+class PerType<T> {
+    static tally: Tally
+}
+
+interface IBumpable {
+    func Bump()
+}
+
+struct BumpTally : IBumpable {
+    count: int
+
+    func Bump() {
+        count = count + 10
+    }
+}
+
+// An element of a `T[]` is storage too: with `T` a struct, `xs[0].Bump()` bumps the element
+// (`readonly. ldelema !!T` then `constrained.`), and with `T` a class it calls the object.
+func BumpFirstOf<T>(xs: T[]) where T : IBumpable {
+    xs[0].Bump()
+}
+
+func BumpAt<T>(xs: T[], i: int) where T : IBumpable {
+    xs[i].Bump()
+}
+
+class BumpBox : IBumpable {
+    count: int
+
+    func Bump() {
+        count = count + 1
+    }
+}

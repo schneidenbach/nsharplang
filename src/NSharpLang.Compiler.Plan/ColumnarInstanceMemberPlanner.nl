@@ -367,8 +367,15 @@ class ColumnarInstanceMemberPlanner {
                 return false
             }
 
+            // An `int` index is the element's offset as it stands; a from-end `System.Index`
+            // (`points[^1]`) is resolved against the array's length first, as a read resolves it.
             indexType := typeof(int)
-            if !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, nodes.Child(candidate, 1), bindings, handles, plan, parentFragment, depth + 1, out indexType) || indexType != typeof(int) {
+            if !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, nodes.Child(candidate, 1), bindings, handles, plan, parentFragment, depth + 1, out indexType) {
+                return false
+            }
+            if indexType == typeof(Index) && handles != null {
+                ColumnarRangeIndexPlanner.AppendArrayIndexOffset(plan, handles, arrayType)
+            } else if indexType != typeof(int) {
                 return false
             }
 
@@ -392,6 +399,15 @@ class ColumnarInstanceMemberPlanner {
 
             return ColumnarSourceStaticMemberPlanner.TryAppendStaticFieldAddress(nodes, source, candidate, bindings, plan, out storageType)
         }
+        if ColumnarExternalStaticMemberPlanner.TryFindConstructedSourceGenericStaticField(nodes, source, candidate, bindings, out staticField, out staticFieldType) && staticField != null {
+            if staticField.IsInitOnly || staticField.IsLiteral || !staticFieldType.IsValueType || staticFieldType.IsGenericParameter {
+                return false
+            }
+
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldsflda(), ColumnarSourceStaticMemberPlanner.AddStaticField(plan, staticField, staticFieldType))
+            storageType = staticFieldType
+            return true
+        }
 
         // The owner first: the address of a value-type variable when it is one, and otherwise its
         // value, which must then be an object reference -- the field of a value with no storage of
@@ -412,6 +428,13 @@ class ColumnarInstanceMemberPlanner {
         field := selection.Field
         if field == null {
             throw new InvalidOperationException("Addressable instance-field selection has no exact handle.")
+        }
+
+        // A `readonly` instance field is not a variable outside its constructor either, wherever its
+        // owner lives (a local, an array element, a static): a call on it runs on C#'s defensive
+        // copy, which the caller takes once this refuses.
+        if field.IsInitOnly {
+            return false
         }
 
         plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldflda(), plan.AddFieldWithSignature(field, selection.DeclaringType, selection.ResultType, false))

@@ -119,15 +119,27 @@ owners agree:
 
 - Plan: `ColumnarDirectCallPlanner.AppendExplicitReceiver` asks
   `ColumnarInstanceMemberPlanner.TryAppendValueStorageAddress`, which walks a local/param
-  (`ldloca`/`ldarga`), a bare or qualified static (`ldsflda`), an sz-array element (`ldelema`, the
-  `ColumnarCodePlanContract.Ldelema()` row the executor validates against the exact element type)
-  and instance field hops (`ldflda`, or the object reference for a class owner). On failure it rolls
+  (`ldloca`/`ldarga`), a bare or qualified static (`ldsflda`) -- a static of a CONSTRUCTED source
+  generic class too (`G<int>.shared`, rebound through
+  `ColumnarExternalStaticMemberPlanner.TryFindConstructedSourceGenericStaticField`), an sz-array
+  element (`ldelema`, the `ColumnarCodePlanContract.Ldelema()` row the executor validates against
+  the exact element type; a from-end `System.Index` is resolved first by
+  `ColumnarRangeIndexPlanner.AppendArrayIndexOffset`, the same offset an element read takes) and
+  instance field hops (`ldflda`, or the object reference for a class owner). On failure it rolls
   back to its checkpoint and the old copy-receiver path runs.
+- A `T[]` element receiver of a type-parameter call (`xs[0].Bump()` with `T : IBump`) is emitted by
+  `ColumnarIlEmitter.TryEmitGenericParameterElementStorageCall` as Roslyn does:
+  `readonly. ldelema !!T` then `constrained. !!T callvirt`.
 - IL emitter: `TryGetAddressableTargetType`/`EmitAddressOfByRefTarget` cover bare statics
   (`TryFindBareStaticStorageField`), array elements and member chains; `TryResolveMemberWriteChain`
   accepts a bare static ROOT (`RootElementAddress` on an identifier root means `ldsflda`).
-- Never addressed, so the call runs on a copy as in C#: `readonly`/init-only fields (the executor
-  rejects `ldsflda` on them), call results, `List<T>` indexers, properties.
+- Never addressed, so the call runs on a copy as in C#: `readonly`/init-only fields, static or
+  INSTANCE, whatever owns them (an array element, a static, a local; the executor also rejects
+  `ldsflda` on an init-only static), call results, `List<T>` indexers, properties.
+- Known gap (pre-existing, baseline identical): a bare or `this.`-qualified readonly field of the
+  CURRENT instance in an ordinary method (`s.Bump()` inside the declaring class) is still addressed;
+  the fragment bindings do not know whether the body is a constructor, which is where that address
+  is legal.
 
 Tests: `tests/native/member-write-receivers/MutatingReceivers.tests.nl`,
 `ColumnarCodePlanElementAddress.tests.nl`.

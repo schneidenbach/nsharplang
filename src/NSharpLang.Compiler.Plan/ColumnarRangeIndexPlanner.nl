@@ -1214,6 +1214,16 @@ class ColumnarRangeIndexPlanner {
             return false
         }
 
+        AppendArrayIndexOffset(plan, handles, arrayType)
+        AppendArrayElementLoad(plan, elementType)
+        resultType = elementType
+        return true
+    }
+
+    // `array, index` (a `System.Index`) on the stack becomes `array, offset`: the array is evaluated
+    // once and the offset is `index.GetOffset(array.Length)`, so `^1` names the last element. The
+    // element load (`PlanArrayIndex`) and the element ADDRESS a struct call takes share it.
+    static func AppendArrayIndexOffset(plan: ColumnarCodePlan, handles: ColumnarRangeIndexHandles, arrayType: Type) {
         indexLocal := DeclarePlanLocal(plan, typeof(Index))
         arrayLocal := DeclarePlanLocal(plan, arrayType)
         plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), indexLocal)
@@ -1225,9 +1235,6 @@ class ColumnarRangeIndexPlanner {
         plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI4())
         getOffset := plan.AddMethod(handles.IndexGetOffset)
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), getOffset)
-        AppendArrayElementLoad(plan, elementType)
-        resultType = elementType
-        return true
     }
 
     static func PlanArrayRange(plan: ColumnarCodePlan, handles: ColumnarRangeIndexHandles, arrayType: Type, out resultType: Type): bool {

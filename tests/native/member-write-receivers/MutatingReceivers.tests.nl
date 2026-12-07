@@ -94,3 +94,57 @@ test "a copy taken before the call keeps the old value" {
     assert before.count == 0
     assert tallies[0].count == 1
 }
+
+test "a from-end index names the element itself" {
+    tallies := [new Tally(), new Tally(), new Tally()]
+    tallies[^1].Inc()
+    tallies[^1].Inc()
+    i := 3
+    tallies[^i].Add(5)
+    assert tallies[0].count == 5
+    assert tallies[1].count == 0
+    assert tallies[2].count == 2
+}
+
+test "a readonly instance field is a copy through an array element, a static and a local" {
+    holders := [new FrozenHolder()]
+    assert holders[0].tally.count == 2
+    holders[0].tally.Inc()
+    assert holders[0].tally.count == 2
+
+    wrappers := [new FrozenWrapper(1)]
+    wrappers[0].tally.Inc()
+    assert wrappers[0].tally.count == 1
+
+    FrozenRegistry.wrapper.tally.Inc()
+    assert FrozenRegistry.wrapper.tally.count == 1
+
+    holder := new FrozenHolder()
+    holder.tally.Inc()
+    assert holder.tally.count == 2
+
+    wrapper := new FrozenWrapper(3)
+    wrapper.tally.Inc()
+    assert wrapper.tally.count == 3
+}
+
+test "a static of a constructed generic class is that instantiation's storage" {
+    PerType<int>.tally.Inc()
+    PerType<int>.tally.Inc()
+    PerType<string>.tally.Inc()
+    assert PerType<int>.tally.count == 2
+    assert PerType<string>.tally.count == 1
+}
+
+test "a T[] element is called through its own slot" {
+    tallies := [new BumpTally(), new BumpTally()]
+    BumpFirstOf(tallies)
+    BumpAt(tallies, 1)
+    BumpAt(tallies, 1)
+    assert tallies[0].count == 10
+    assert tallies[1].count == 20
+
+    boxes := [new BumpBox()]
+    BumpFirstOf(boxes)
+    assert boxes[0].count == 1
+}

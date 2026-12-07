@@ -320,6 +320,32 @@ class ColumnarExternalStaticMemberPlanner {
         return false
     }
 
+    // The STATIC FIELD `G<int>.shared` names, rebound onto the instantiation, for a caller that wants
+    // its STORAGE rather than its value: a struct method called on it (`G<int>.shared.Inc()`) runs on
+    // `ldsflda` of the instantiation's own slot, exactly as one on a non-generic static does.
+    static func TryFindConstructedSourceGenericStaticField(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, out field: FieldInfo?, out fieldType: Type): bool {
+        field = null
+        fieldType = typeof(object)
+        if nodes == null || source == null || bindings == null || nodes.Kind(node) != ColumnarExpressionNodeKind.MemberAccessExpression || nodes.ChildCount(node) != 1 {
+            return false
+        }
+
+        receiverType := typeof(object)
+        if !ColumnarGenericTypeReceiverFacts.TryResolveSourceReceiverType(nodes, source, nodes.Child(node, 0), bindings, out receiverType) {
+            return false
+        }
+
+        owner := ColumnarGenericTypeReceiverFacts.FindSourceDefinition(receiverType, bindings.SourceTypeDefinitions)
+        bound: FieldInfo? = null
+        if owner == null || !ColumnarSourceGenericStaticMemberFacts.TryFindStaticField(receiverType, owner, nodes.Text(source, node), out bound, out fieldType) || bound == null {
+            fieldType = typeof(object)
+            return false
+        }
+
+        field = bound
+        return true
+    }
+
     // 023/1a -- EXTERNAL ENUM MEMBERS ARE ADMITTED WHOLESALE, AND THE HAND LIST IS GONE.
     // `GetStaticMemberPlan` carried its enums two different ways: `BindingFlags`, `StringComparison`,
     // `NullabilityState` and `JsonValueKind` admitted the WHOLE type, while `MethodAttributes`,
