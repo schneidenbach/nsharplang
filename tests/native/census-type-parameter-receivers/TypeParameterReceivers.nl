@@ -1,6 +1,8 @@
 namespace NSharpLang.CensusTypeParameterReceivers.Tests
 
 import System
+import System.Collections.Generic
+import System.Threading.Tasks
 
 // Fixture types for calls whose RECEIVER is typed by a generic type parameter. `stored.ToString()`
 // on a `T` field passed analysis and then declined at emit as "instance call 'T.ToString' is not
@@ -159,4 +161,48 @@ func DescribeOrder<T>(a: T, b: T): string where T: IComparable<T>, IEquatable<T>
         return "less"
     }
     return "more"
+}
+
+// A CONSTRAINED CALL IN A GENERIC ITERATOR OR ASYNC BODY (#468). The state machine restates the
+// method's type parameter as its own, and the constraint `IEquatable<T>` was resolved through the
+// resolver's view of the METHOD's `T`, so the machine type carried `IEquatable<!!0>` — a method
+// parameter inside a type — and the runtime threw BadImageFormatException when the iterator was
+// first called. `CompareTo` declined outright, because the constraint named the wrong `T`.
+func* Matching<T>(items: List<T>, k: T): IEnumerable<T> where T: IEquatable<T> {
+    for x in items {
+        if x.Equals(k) {
+            yield x
+        }
+    }
+}
+
+func* AtMost<T>(items: List<T>, ceiling: T): IEnumerable<T> where T: IComparable<T> {
+    for x in items {
+        if x.CompareTo(ceiling) <= 0 {
+            yield x
+        }
+    }
+}
+
+class Ranker<T> where T: IComparable<T> {
+    func* Above(items: List<T>, floor: T): IEnumerable<T> {
+        for x in items {
+            if x.CompareTo(floor) > 0 {
+                yield x
+            }
+        }
+    }
+}
+
+async func LargerLater<T>(a: T, b: T): Task<T> where T: IComparable<T> {
+    await Task.Yield()
+    if a.CompareTo(b) > 0 {
+        return a
+    }
+    return b
+}
+
+async func SameLater<T>(a: T, b: T): Task<bool> where T: IEquatable<T> {
+    await Task.Yield()
+    return a.Equals(b)
 }

@@ -164,3 +164,38 @@ test "two generic BCL interface constraints each provide their own member in bra
     assert DescribeOrder(1, 4) == "less"
     assert DescribeOrder("b", "a") == "more"
 }
+
+// ---- CONSTRAINED CALLS IN GENERIC ITERATOR AND ASYNC BODIES (#468) -------------------------------
+test "a generic iterator constrained to IEquatable<T> runs and yields the matches" {
+    ints := new System.Collections.Generic.List<int>()
+    ints.Add(1)
+    ints.Add(5)
+    ints.Add(1)
+    matched := new System.Collections.Generic.List<int>(Matching(ints, 1))
+    assert matched.Count == 2
+    words := new System.Collections.Generic.List<string>()
+    words.Add("a")
+    words.Add("b")
+    assert new System.Collections.Generic.List<string>(Matching(words, "b"))[0] == "b"
+}
+
+test "a generic iterator constrained to IComparable<T> compares in a branch" {
+    ints := new System.Collections.Generic.List<int>()
+    ints.Add(1)
+    ints.Add(3)
+    ints.Add(5)
+    low := new System.Collections.Generic.List<int>(AtMost(ints, 3))
+    assert low.Count == 2
+    assert low[1] == 3
+    high := new System.Collections.Generic.List<int>(new Ranker<int>().Above(ints, 2))
+    assert high.Count == 2
+    assert high[0] == 3
+    assert high[1] == 5
+}
+
+test "a generic async function calls its constrained members after an await" {
+    assert LargerLater(3, 8).Result == 8
+    assert LargerLater("z", "y").Result == "z"
+    assert SameLater(4, 4).Result
+    assert !SameLater("a", "b").Result
+}
