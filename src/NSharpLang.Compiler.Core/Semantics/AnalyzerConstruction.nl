@@ -154,6 +154,18 @@ class AnalyzerInterfaceSlotImplementation {
     }
 }
 
+// The analyzer's construction bindings as a lowering reads them: by the position of the `new`
+// keyword, with only a semantic model in hand.
+class AnalyzerConstructionBindings {
+    static func TryGetAt(semanticModel: SemanticModel?, line: int, column: int, out binding: AnalyzerConstructionBinding?): bool {
+        binding = null
+        if semanticModel == null || line < 1 || column < 1 {
+            return false
+        }
+        return semanticModel.ConstructionBindings.TryGetValue((Line: line, Column: column), out binding) && binding != null
+    }
+}
+
 class AnalyzerConstructionBinding {
     ReflectedConstructor: ConstructorInfo?
     SourceConstructor: Declaration?
@@ -966,10 +978,19 @@ class AnalyzerConstruction {
         }
 
         argumentCount := node.ConstructorArguments.Count
+
+        // A DELEGATE CREATION EXPRESSION CONVERTS ITS ONE ARGUMENT TO THE DELEGATE BEING CREATED
+        // (ECMA-334 §12.8.17.6). `new Predicate<int>(x => x < 0)` and `new Func<int>(MakeInt)` have no
+        // constructor to read a position from — a delegate's metadata constructor is the runtime's
+        // `(object, IntPtr)` pair — so the constructed delegate type itself is the argument's target.
+        if argumentCount == 1 && index == 0 && IsDelegateCreation(state.ConstructedType) {
+            return state.ConstructedType
+        }
+
         agreed: TypeInfo? = null
         found := false
 
-        constructedClrType := clrTypeConversionValue.TryConvertTypeInfoToClrType(state.ConstructedType)
+        constructedClrType :=clrTypeConversionValue.TryConvertTypeInfoToClrType(state.ConstructedType)
         if constructedClrType != null {
             reflectedConstructors := AnalyzerReflectionMemberProbe.ConstructorsOrEmpty(constructedClrType)
             for reflectedConstructor in reflectedConstructors {
@@ -1053,6 +1074,14 @@ class AnalyzerConstruction {
         }
 
         return agreed
+    }
+
+    static func IsDelegateCreation(constructedType: TypeInfo?): bool {
+        if constructedType == null || AnalyzerCallableReferenceFacts.IsMethodGroupReferenceType(constructedType) {
+            return false
+        }
+
+        return AnalyzerCallableReferenceFacts.IsInvocableMemberType(constructedType)
     }
 
     // THE INSTANTIATION'S VOCABULARY FOR A SOURCE GENERIC. `Box<T>`'s constructors are written in
