@@ -73,8 +73,9 @@ class ColumnarIteratorBodyFacts {
         for entry in unions {
             unionDefinitions.Add(entry.Value)
         }
-        // The same per-view projection every other body planner reads, overload groups included.
-        callables := ColumnarSiblingViewProjections.CallFactsFor(siblings)
+        // Keep the same overload facts as ordinary bodies in a map owned by this body.
+        projectedCallables := ColumnarSiblingViewProjections.CallFactsFor(siblings)
+        callables := new Dictionary<string, ColumnarSiblingCallFacts>(projectedCallables, StringComparer.Ordinal)
         names := new List<string>()
         for entry in siblings {
             names.Add(entry.Key)
