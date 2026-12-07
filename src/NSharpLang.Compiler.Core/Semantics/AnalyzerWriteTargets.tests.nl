@@ -698,6 +698,32 @@ test "with no enclosing class at all nothing is a readonly field target" {
     assert harness.Errors.Count == 0
 }
 
+test "a readonly value receiver prevents nested writes and writable aliases outside its own constructor" {
+    harness := WriteTargetHarnessOf()
+    WriteTargetEnterClass(harness, WriteTargetClassWith("Widget", "storage", Modifiers.Readonly))
+    storage := WriteTargetName("storage")
+    nested := WriteTargetMember(storage, "Nested", false)
+    target := WriteTargetMember(nested, "Value", false)
+    types := WriteTargetTypes()
+    structType: TypeInfo = new ReflectionTypeInfo(typeof(DateTime))
+    types[storage] = structType
+    types[nested] = structType
+
+    harness.Targets.ReportReadonlyFieldAssignmentIfNeeded(target, 3, 5, types)
+    assert harness.Targets.ReportReadonlyFieldRefOutArgumentIfNeeded(target, "ref", types)
+    assert WriteTargetCodes(harness.Errors) == "309,309"
+    assert harness.Errors[0].Message == "Field 'storage' is readonly — it can only be assigned in a constructor"
+
+    harness.Ambient.EnterConstructor()
+    harness.Targets.ReportReadonlyFieldAssignmentIfNeeded(target, 3, 5, types)
+    assert harness.Errors.Count == 2
+
+    // A reference stored in the readonly value points to independent storage.
+    referenceType: TypeInfo = new ReflectionTypeInfo(typeof(object))
+    types[nested] = referenceType
+    assert !harness.Targets.ReportReadonlyFieldRefOutArgumentIfNeeded(target, "ref", types)
+}
+
 test "a reflected initonly field is readonly and a mutable one is not" {
     harness := WriteTargetHarnessOf()
     probe: TypeInfo = new ReflectionTypeInfo(typeof(WriteTargetReadonlyProbe))
