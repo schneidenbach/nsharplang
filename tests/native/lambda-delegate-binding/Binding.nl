@@ -43,6 +43,30 @@ async func parallelForCountAsync(): int {
     return q.Count
 }
 
+// A WRITTEN PARAMETER TYPE CHOOSES THE OVERLOAD: an explicitly typed lambda converts only to a
+// delegate with exactly those parameter types, so `(i: long)` binds `Action<long>` even though the
+// `int` bounds alone prefer `Action<int>`.
+func parallelForLongSum(): long {
+    q := new ConcurrentQueue<long>()
+    Parallel.For(0, 4, (i: long) => q.Enqueue(i * 10))
+    total: long = 0
+    for value in q {
+        total += value
+    }
+    return total
+}
+
+async func parallelForLongSumAsync(): long {
+    await Task.Delay(1)
+    q := new ConcurrentQueue<long>()
+    Parallel.For(0, 4, (i: long) => q.Enqueue(i * 10))
+    total: long = 0
+    for value in q {
+        total += value
+    }
+    return total
+}
+
 // `Parallel.Invoke(params Action[])`: lambdas in the params position use the expanded form.
 func parallelInvokeCount(): int {
     q := new ConcurrentQueue<int>()

@@ -28,6 +28,11 @@ test "Parallel.For with an int-bounded lambda binds Action<int> (#410)" {
     assert await parallelForCountAsync() == 10
 }
 
+test "a written lambda parameter type selects the delegate overload with that type" {
+    assert parallelForLongSum() == 60
+    assert await parallelForLongSumAsync() == 60
+}
+
 test "Parallel.Invoke packs lambdas into its params Action array (#410)" {
     assert parallelInvokeCount() == 3
 }
