@@ -27,8 +27,13 @@ full text (stack included) only when `NSHARP_STACK_TRACE=1`, and never invents a
 
 **Stage fault boundaries (#464).** An exception inside a compilation stage does not reach the process
 boundary: the columnar parse (`ColumnarProgramInputBuilder.TryBuildFile`, with a per-declaration scope
-so the fault names the declaration), the body front door (`ColumnarIlEmitter.EmitBody`) and the
-emission thread (`MultiFileCompiler.RunColumnarEmissionOnCurrentThread`) record it as a `CompilerFault`
+so the fault names the declaration: a function by its name, a constructor by its type, a test block as
+`test <description>`, matching the emitter's member scope), the body front door
+(`ColumnarIlEmitter.EmitBody`), the bodies that bypass it (the `TryEmit*StateMachine` /
+`TryEmitMemberIterator` wrappers around `ColumnarIteratorRealization` for generators and async
+functions, methods and local functions, and the inlined instance initializers; `RecordMemberFault`,
+recorded while the caller's member scope is still open) and the emission thread
+(`MultiFileCompiler.RunColumnarEmissionOnCurrentThread`) record it as a `CompilerFault`
 (`ColumnarDeclineTrace.RecordFault`), and the driver reports it as an NL924 diagnostic
 (`ColumnarEmissionDiagnostics.InternalCompilerError`) ahead of every ordinary decline — never as an
 NL103 with "Port the rejected source shape" advice. The stage is `parse` at the parse boundary and,
@@ -37,13 +42,19 @@ own stack (`CompilerFault.StageFromStack`). `CompilerError.InternalFault` carrie
 `DiagnosticResult.InternalError` carries it into `--json` as `internalError` (stage, member,
 exceptionType, exceptionMessage, stackTrace — always present on NL924, absent otherwise); text output
 prints it under `NSHARP_STACK_TRACE=1`; the decline/debug log line always carries it.
-`CompilerFault.IsFatal` (cancellation, OOM, stack overflow, thread abort/interrupt, access violation)
-is never converted: the boundaries rethrow with bare `throw`, and the emission thread carries such an
-exception to the calling thread with `ExceptionDispatchInfo`. The per-command catch-alls (`build`,
-`run`, `publish`, `check`, `lint`, `fix`, `doc`, `format`, `query`, the daemon request handlers) keep
-their documented `... failed: <message>` line and exit `1` (a malformed `project.yml` is an exception
-too), rethrow fatal exceptions, and append the full exception text under `NSHARP_STACK_TRACE=1`
-(`CompilerFault.CommandFailureText`). Rethrows that used to restart the stack (`throw ex` after a plan
+`CompilerFault.IsNotConverted` (cancellation, plus `IsFatal`: OOM, stack overflow, thread
+abort/interrupt, access violation) is never converted at a stage boundary: the boundaries rethrow with
+bare `throw`, and the emission thread carries such an exception to the calling thread with
+`ExceptionDispatchInfo`. The per-command catch-alls (`build`, `run`, `publish`, `new`, `pack`,
+`check`, `lint`, `fix`, `doc`, `format`, `query`, `init`, `clean`, `audit`, `restore`, `update`,
+`tree`, the daemon request handlers) keep their documented `... failed: <message>` line and exit `1`
+(a malformed `project.yml` is an exception too), rethrow only `IsFatal` exceptions, and append the
+full exception text under `NSHARP_STACK_TRACE=1` (`CompilerFault.CommandFailureText`). A
+cancellation is therefore the command's ordinary failure (`Build failed: The operation was
+canceled.`, exit 1); one that does reach `InternalErrorBoundary` prints `error: The operation was
+canceled: <message>` and exits 1, never NL924. NL924 diagnostics form their own `check` cluster
+category (`internal-compiler-error`, recipe `report:compiler-bug`), and `IncrementalBuildStamp`
+serializes `CompilerError.InternalFault` (format 7). Rethrows that used to restart the stack (`throw ex` after a plan
 rollback, `throw failure` for a worker's exception) are bare `throw` / `ExceptionDispatchInfo` now.
 Tests arm faults through `CompilerFaultInjection` (estate code only, no switch):
 `src/NSharpLang.Compiler.Driver/CompilerFaultBoundary.tests.nl`. A known file may prefix the diagnostic; the process entry point has
