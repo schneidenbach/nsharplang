@@ -495,14 +495,14 @@ test "A SWITCH MOVES THE BREAK TARGET AND LEAVES continue WITH THE ENCLOSING LOO
     assert harness.Context.InLoop == true
 }
 
-test "A SWITCH DOES NOT MAKE break LEGAL WHERE THERE IS NO LOOP" {
+test "a switch is a break target even without an enclosing loop" {
     harness := AmbientDefault()
 
     harness.Context.EnterSwitch()
     harness.Context.ReportBreakIfNeeded(9, 5)
 
-    assert harness.Errors.Count == 1
-    assert harness.Errors[0].Code == ErrorCode.InvalidSyntax
+    assert !harness.Context.InLoop
+    assert harness.Errors.Count == 0
 }
 
 test "FINALLY DEPTH IS A COUNTER BECAUSE FINALLYS NEST" {

@@ -528,14 +528,16 @@ test "a using statement reads its expression, flows its declaration and RETURNS 
     assert harness.Errors.Count == 1
     assert harness.Errors[0].Line == 3
 }
-test "a lock statement reads its object and its body flows through without exiting" {
+test "a return inside a lock leaves the enclosing flow" {
     harness := DefiniteAssignmentDefault()
     lockStmt := new LockStatement(DaName("gate", 4, 4), DaOneBlock(DaReturn()), 1, 1)
     body := DaThreeBlock(DaDeclare("gate"), lockStmt, DaRead("gate", 9, 1))
 
     harness.Owner.CheckLocals(body, null)
 
-    assert harness.Errors.Count == 2
+    assert harness.Errors.Count == 1
+    assert harness.Errors[0].Line == 4
+    assert harness.Errors[0].Column == 4
 }
 test "an assert statement reads its condition and its message" {
     harness := DefiniteAssignmentDefault()

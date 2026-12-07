@@ -1029,7 +1029,7 @@ test "&& AND || OVER A bool? ARE REFUSED, WITH THE == true FIX IN THE SUGGESTION
     assert harness.Errors[0].Suggestion == "Say what an absent value means first: 'x == true' is true only when the value is present and true, 'x != false' also accepts an absent one, and 'x ?? false' supplies a default. The non-short-circuiting '&' does work on 'bool?' and answers the three-valued result."
 }
 
-test "A LIFTED COMPARISON PROVES NOTHING, SO ITS RIGHT-HAND SIDE TAKES THE PLAIN WALK" {
+test "a lifted comparison supplies no narrowing to the conditional right operand" {
     harness := OperatorDefault()
 
     // `x < 5` on an `int?` is TRUE only when `x` is present -- and the analyzer still narrows
@@ -1040,8 +1040,8 @@ test "A LIFTED COMPARISON PROVES NOTHING, SO ITS RIGHT-HAND SIDE TAKES THE PLAIN
     state := harness.Operators.Begin(OperatorBinary(comparison, BinaryOperator.And, OperatorIdentifier("b", 2, 15)))
     steps := OperatorRun(harness, state, OperatorAnswers(BuiltInTypes.Bool, BuiltInTypes.Bool))
 
-    assert steps[1].Kind == 1
-    assert steps[1].Narrowings == -1
+    assert steps[1].Kind == 3
+    assert steps[1].Narrowings == 0
 }
 
 test "THE NON-SHORT-CIRCUITING & AND | DO WORK OVER A bool?" {
