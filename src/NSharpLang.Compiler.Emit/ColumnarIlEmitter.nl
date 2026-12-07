@@ -59,10 +59,12 @@ sealed class ColumnarIlEmitter {
     // elements of the sequence it returns in the SELECTOR, not in any written type, so a later hop
     // of the same chain (`.Where(t => t.Age > 1)`, `for t in ...`) finds them here by the type the
     // value still has.
+    private readonly _tupleResultSelectors: Dictionary<int, (Output: Type, Parameter: Type)>
     private readonly _lambdaBodyTupleTypes: Dictionary<int, Type>
     private readonly _lambdaBodyTupleNames: Dictionary<int, string[]>
     // The initializer an untyped local was bound from, so the chain search above continues through
     // `q := xs.Select(x => (Name: "n", Age: x))` into `q.First().Name`.
+    private readonly _indexedTupleNames: Dictionary<LocalBuilder, string[]>
     private readonly _chainOriginByVariable: Dictionary<string, int>
     // THE PATHS FLOW HAS PROVED PRESENT AT THIS POINT IN THE BODY — the emit-side half of the
     // analyzer's narrowing, and the only thing that lets a `Nullable<T>` read be READ as its `T`.
@@ -558,8 +560,10 @@ sealed class ColumnarIlEmitter {
         _tupleNamesByVariable = new Dictionary<string, string[]>(StringComparer.Ordinal)
         _labeledTypeByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
         _labeledContextByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
+        _tupleResultSelectors = new Dictionary<int, (Output: Type, Parameter: Type)>()
         _lambdaBodyTupleTypes = new Dictionary<int, Type>()
         _lambdaBodyTupleNames = new Dictionary<int, string[]>()
+        _indexedTupleNames = new Dictionary<LocalBuilder, string[]>()
         _chainOriginByVariable = new Dictionary<string, int>(StringComparer.Ordinal)
         _narrowedNonNull = new HashSet<string>(StringComparer.Ordinal)
         _preserveNullableNode = -1
@@ -1666,8 +1670,18 @@ sealed class ColumnarIlEmitter {
     // Walk a receiver chain for a lambda argument whose expression body produced a tuple of exactly
     // `target`'s type with element names.
     private func LambdaChainTupleNames(node: int, target: Type): string[]? {
-        if (target == null) {
+        if (node < 0 || target == null || _tupleResultSelectors.Count == 0) {
             return null
+        }
+        projectedOwner: System.Type? = null
+        projectedMember := ""
+        expression := UnwrapParenthesizedNode(node)
+        if (expression >= 0 && _nodes.Kind(expression) == ColumnarExpressionNodeKind.MemberAccessExpression) {
+            let receiverType: System.Type? = null
+            if (TryGetPreflightExpressionType(Child(expression, 0), out receiverType) && receiverType != null && receiverType.IsGenericType) {
+                projectedOwner = receiverType.GetGenericTypeDefinition()
+                projectedMember = ColumnarNodeTextFacts.Text(_nodes, _source, expression)
+            }
         }
         current := node
         depth := 0
@@ -1679,7 +1693,8 @@ sealed class ColumnarIlEmitter {
                     argument := Child(current, a)
                     let bodyType: System.Type? = null
                     bodyNames: string[]? = null
-                    if (_lambdaBodyTupleTypes.TryGetValue(argument, out bodyType) && bodyType != null && TypesEquivalent(bodyType, target) && _lambdaBodyTupleNames.TryGetValue(argument, out bodyNames)) {
+                    let selector: (Output: Type, Parameter: Type) = (typeof(object), typeof(object))
+                    if (_tupleResultSelectors.TryGetValue(argument, out selector) && SelectorNamesProjection(selector.Output, selector.Parameter, projectedOwner, projectedMember) && _lambdaBodyTupleTypes.TryGetValue(argument, out bodyType) && bodyType != null && TypesEquivalent(bodyType, target) && _lambdaBodyTupleNames.TryGetValue(argument, out bodyNames)) {
                         // The NEAREST selector producing this type decides: one that built an unnamed
                         // tuple ends the search with no names rather than borrowing an earlier hop's.
                         if (bodyNames == null || bodyNames.Length == 0) {
@@ -10210,6 +10225,13 @@ sealed class ColumnarIlEmitter {
             _il.Emit(OpCodes.Stloc, local)
             _locals[name] = local
             _chainOriginByVariable[name] = Child(idx, 0)
+            if (_lambdaBodyTupleTypes.Count > 0 && IsSupportedReadableIndexedCollectionType(initType)) {
+                arguments := initType.GetGenericArguments()
+                elementNames := LambdaChainTupleNames(Child(idx, 0), arguments[arguments.Length - 1])
+                if (elementNames != null) {
+                    _indexedTupleNames[local] = elementNames
+                }
+            }
             // Tuple ELEMENT NAMES derived from the initializer (a named literal, an identifier copy,
             // or a sibling call with a named return type) carry onto the local for member access.
             inferredTupleNames := TupleNamesOfExpressionNode(Child(idx, 0))
@@ -14316,7 +14338,8 @@ sealed class ColumnarIlEmitter {
             out legacyWholeSubtreePlanning,
             out columnarResolvedType,
             _typeResolutionStructs.StructuralTypeReferences,
-            _modifiedMemberReferences
+            _modifiedMemberReferences,
+            _indexedTupleNames
         )) {
             return true
         }
@@ -25128,7 +25151,8 @@ sealed class ColumnarIlEmitter {
             out nsharpOwned,
             out legacyWholeSubtreePlanning,
             out columnarResolvedType,
-            _typeResolutionStructs.StructuralTypeReferences
+            _typeResolutionStructs.StructuralTypeReferences,
+            _indexedTupleNames
         )) {
             return true
         }
@@ -27368,11 +27392,83 @@ sealed class ColumnarIlEmitter {
 
             selectedCount = selectedCount + 1
         }
-        if (selectedCount != 1) {
+        if (selectedCount != 1 || selectedBinding == null) {
             closedCandidate = null
             return false
         }
+        RecordTupleResultSelectors(callIdx, argCount, selectedBinding)
         return true
+    }
+
+    // A selector can name a returned value only if the declared return mentions the selector's
+    // result parameter. An OrderBy key can close to the same tuple as TSource without naming it.
+    private func RecordTupleResultSelectors(callIdx: int, argCount: int, binding: ColumnarContextualExtensionBinding) {
+        for index := 0; index < argCount; index++ {
+            argument := Child(callIdx, index + 1)
+            if (!_lambdaBodyTupleTypes.ContainsKey(argument)) {
+                continue
+            }
+            _tupleResultSelectors.Remove(argument)
+            openDelegate := ColumnarContextualExtensionInference.DelegateTargetType(binding.OpenArgumentType(index))
+            let openParameters: System.Type[] = null
+            let openReturn: System.Type = null
+            selectorOutput := binding.Candidate.ReturnType
+            if (ColumnarContextualExtensionInference.TryReadOpenDelegateSignature(openDelegate, out openParameters, out openReturn) && openReturn.IsGenericParameter && ReturnContainsTypeParameter(selectorOutput, openReturn)) {
+                _tupleResultSelectors[argument] = (selectorOutput, openReturn)
+            }
+        }
+    }
+
+    // Follow the selected return's declared element path. A member read can project out of that
+    // path at its actual generic owner. In IEnumerable<IGrouping<TKey,TElement>>, an element read
+    // from the group follows TElement, while the group's Key property follows TKey.
+    private static func SelectorNamesProjection(output: Type, parameter: Type, projectedOwner: Type?, member: string): bool {
+        current: System.Type? = output
+        seenDefinitions := new HashSet<Type>()
+        while (current != null) {
+            if (current == parameter) {
+                return projectedOwner == null
+            }
+            if (current.IsArray) {
+                current = current.GetElementType()
+                continue
+            }
+            if (!current.IsGenericType) {
+                return false
+            }
+            definition := current.GetGenericTypeDefinition()
+            if (!seenDefinitions.Add(definition)) {
+                return false
+            }
+            if (projectedOwner != null && TypesEquivalent(definition, projectedOwner)) {
+                property := current.GetProperty(member, BindingFlags.Public | BindingFlags.Instance)
+                return property != null && property.PropertyType == parameter
+            }
+            sequence := ForeachPatternFacts.FindSequenceInterface(current)
+            if (sequence == null) {
+                return false
+            }
+            current = sequence.GetGenericArguments()[0]
+        }
+        return false
+    }
+
+    private static func ReturnContainsTypeParameter(returnType: Type, parameter: Type): bool {
+        if (returnType == parameter) {
+            return true
+        }
+        if (returnType.HasElementType) {
+            element := returnType.GetElementType()
+            return element != null && ReturnContainsTypeParameter(element, parameter)
+        }
+        if (returnType.IsGenericType) {
+            for argument in returnType.GetGenericArguments() {
+                if (ReturnContainsTypeParameter(argument, parameter)) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     // WHICH OF TWO CLOSED CANDIDATES HAS PARAMETER TYPES THAT CONVERT TO THE OTHER'S, argument by

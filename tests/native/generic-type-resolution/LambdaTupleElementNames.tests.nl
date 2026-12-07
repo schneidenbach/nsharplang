@@ -80,6 +80,21 @@ test "a local bound from a selector-named chain keeps the names" {
     assert e.Name == "n2"
 }
 
+test "indexed reads preserve the element names of each materialized list" {
+    xs := new List<int>()
+    xs.Add(1)
+    xs.Add(9)
+    selected := xs.Select(x => (Name: "n" + x.ToString(), Count: x))
+    list := selected.ToList()
+    copy := list
+    reversed := xs.Select(x => (Count: x + 100, Name: "x" + x.ToString())).ToList()
+    name: string = copy[1].Name
+    assert name == "n9"
+    assert list[1].Count == 9
+    assert reversed[1].Name == "x9"
+    assert reversed[1].Count == 109
+}
+
 class Row {
     Code: string = ""
     Line: int = 0
@@ -107,4 +122,23 @@ test "an unnamed selector ends the name search at that hop" {
     xs := new List<int>()
     xs.Add(4)
     assert xs.Select(x => (A: x, B: x + 1)).Select(t => (t.B, t.A)).First().Item1 == 5
+}
+
+test "a same-shaped sort key keeps the names of the sequence elements" {
+    xs := new List<int>()
+    xs.Add(7)
+    xs.Add(9)
+    sorted := xs.Select(x => (A: x, B: -x)).OrderBy(t => (B: t.A, A: t.B))
+    assert sorted.First().A == 7
+    sortedList := sorted.ToList()
+    assert sortedList[1].A == 9
+}
+
+test "a grouping key and an element with the same CLR type keep their own labels" {
+    xs := new List<int>()
+    xs.Add(7)
+    for group in xs.Select(x => (A: x, B: -x)).GroupBy(t => (B: t.A, A: t.B)) {
+        assert group.First().A == 7
+        assert group.Key.A == -7
+    }
 }

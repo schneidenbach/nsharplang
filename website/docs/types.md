@@ -2405,6 +2405,10 @@ comparison, `a < b && c > d` and `x < y.Z` included. Two shapes sit on the bound
 do in C#: `a < b > (c)` is read as the generic call `a<b>(c)`, and `a < (b) > (c)` is a comparison,
 because a one-element parenthesised group is not a tuple type.
 
+Names written in a tuple selector flow through subsequent sequence operations. For example, after
+`rows := items.Select(x => (Name: x.Label, Count: x.Count)).ToList()`, `rows[0].Name` reads the
+element the selector named `Name`.
+
 The rest of the rules are the ones C# states, and they are the same rules your own generic methods
 follow:
 
@@ -2643,14 +2647,13 @@ Two rules the compiler enforces about the type-argument list itself:
   external structs (`decimal[]`, `DateTime[]`, `TimeSpan[]`, `Guid[]`) and of **tuples**
   (`(Item: string, Count: int)[]`) are unaffected. The same limit applies to an array of an external
   generic closed over your own type parameter (`List<T>[]`); `T[]` itself is unaffected.
-- **Implementing `IEnumerable<T>` on a GENERIC class of your own** (`class Bag<T>: IEnumerable<T>`)
-  is not compiled yet. A non-generic class closed over a concrete element — the `Bag:
-  IEnumerable<string>` under [Explicit Interface Implementation](#explicit-interface-implementation)
-  — is unaffected: `for x in bag`, a conversion to `IEnumerable<string>`, and LINQ called directly
-  on it (`bag.Count()`, `bag.Where(...)`, `bag.First()`) all work, and so does a class deriving from
-  it. LINQ on a class that reaches `IEnumerable<T>` only through an interface of your own
-  (`interface INamed: IEnumerable<string>`) does not bind yet; convert to `IEnumerable<string>`
-  first.
+- **Direct LINQ calls on a generic source collection** such as `Bag<T>: IEnumerable<T>`
+  may fail to bind. Declare an `IEnumerable<T>` local to call LINQ through the interface.
+  The same workaround applies to a class that reaches `IEnumerable<T>` through a source
+  interface. A non-generic class implementing `IEnumerable<string>` directly supports calls
+  such as `bag.Count()` and `bag.Where(...)`.
+- **Classes nested in generic classes** currently decline during IL emission. A nested class in
+  a non-generic owner compiles.
 - A **generic method an `interface` declares** — `interface IHas { func Get<T>(): T }` — is not
   compiled yet. A generic method on a `class`, `struct` or `record` is unaffected.
 - A **generic method declared on your own type** and called with a lambda — `holder.Match(v => ...)`
@@ -2744,13 +2747,6 @@ Two rules the compiler enforces about the type-argument list itself:
   `this.GetType()`, `other.GetType()` on a parameter or a local, and `(this as object).GetType()` all
   work, on a `class` and on a `record`. Inside a **`struct`**'s own method the `this.` spelling is not
   available for an inherited member either — take the value through a parameter or a local first.
-- **Tuple element NAMES a lambda spells reach the rest of the chain, but not a direct index read
-  of a list built from it.** `xs.Select(x => (Name: "n", Age: x))` names the elements of the
-  sequence it returns, so `.Where(t => t.Age > 1)`, `.First().Name`, a `for t in ...` loop, a
-  `q := ...` local and `rows.GroupBy(r => (Code: r.Code, Line: r.Line))` followed by
-  `group.Key.Code` all read the names. Reading straight out of a list materialized from such a chain
-  (`l := q.ToList()` then `l[0].Name`) does not yet: bind the element first (`e := l[0]` then
-  `e.Name`), or annotate the list (`l: List<(Name: string, Age: int)> = q.ToList()`).
 - Overloaded **free functions** are not emitted: two `func Accept(...)` declarations at file scope
   with different parameter types stop the columnar backend at its declaration scan. Declare the
   overload set on a type instead. Two same-named free functions in DIFFERENT namespaces are not an

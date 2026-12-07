@@ -72,6 +72,8 @@ class ColumnarFragmentBindings {
     SourceUnionDefinitions: IEnumerable<ColumnarUnionDef>
     // CLR ValueTuple erases element names; N# consumes the live per-binding name metadata.
     TupleNames: Dictionary<string, string[]>
+    // Inferred element names on the indexed value of a specific local storage slot.
+    IndexedTupleNames: Dictionary<LocalBuilder, string[]>?
     // Each binding's type AS WRITTEN, tuple element labels included. `TupleNames` carries only the
     // OUTERMOST names of a binding that is itself a named tuple; a receiver whose names sit one level
     // down (`rows: List<(Item: string, Count: int)>`) has them only here, which is what an element
