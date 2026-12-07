@@ -2062,7 +2062,53 @@ class ColumnarDirectCallPlanner {
         if nonGeneric >= 0 {
             return nonGeneric
         }
-        return -2
+        return SelectMostSpecificOpenParameters(candidates, tiedIndexes, parameterLists)
+    }
+
+    // GENERIC CANDIDATES THAT CLOSE TO THE SAME PARAMETER TYPES are separated by the types each
+    // declaration WROTE (ECMA-334 §12.6.4.3's last tie-break, `AnalyzerOpenTypeSpecificity`): for an
+    // `int[]` receiver, `Pick<T>(this T[])` and `Pick<T>(this T)` both close to `(int[])`, and C# calls
+    // `T[]` because it says more than a bare `T`. The rule applies only between candidates whose closed
+    // lists are identical; a pair that differs after substitution was already compared by conversion
+    // and stays a tie. -2 when no single candidate is the most specific.
+    static func SelectMostSpecificOpenParameters(candidates: List<ColumnarSiblingCallFacts>, tiedIndexes: List<int>, parameterLists: List<Type[]>): int {
+        count := tiedIndexes.Count
+        comparisons := new int[count * count]
+        row := 0
+        while row < count {
+            column := 0
+            while column < count {
+                if row != column {
+                    left := tiedIndexes[row]
+                    right := tiedIndexes[column]
+                    if SameClosedParameters(parameterLists[left], parameterLists[right]) {
+                        comparisons[row * count + column] = AnalyzerOpenTypeSpecificity.CompareReflectionParameterLists(candidates[left].ParameterTypes, candidates[right].ParameterTypes)
+                    }
+                }
+                column += 1
+            }
+            row += 1
+        }
+
+        maximal := AnalyzerOverloadSpecificity.FindMaximalIndexes(comparisons, count)
+        if maximal.Count != 1 {
+            return -2
+        }
+        return tiedIndexes[maximal[0]]
+    }
+
+    static func SameClosedParameters(left: Type[], right: Type[]): bool {
+        if left.Length != right.Length {
+            return false
+        }
+        index := 0
+        while index < left.Length {
+            if !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(left[index], right[index]) {
+                return false
+            }
+            index += 1
+        }
+        return true
     }
 
     static func TryInferReceiverSiblingTypeArguments(nodes: ColumnarNodeTable, source: string, callNode: int, receiverType: Type, bindings: ColumnarFragmentBindings, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, facts: ColumnarSiblingCallFacts, typeParameters: Type[], out typeArguments: Type[]): bool {
