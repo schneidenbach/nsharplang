@@ -3453,6 +3453,10 @@ class ColumnarIteratorBodyPlanner {
             }
             format.Append('{')
             format.Append(holeIndex)
+            if part.Alignment != null {
+                format.Append(',')
+                format.Append(ParserLiteralFacts.AlignmentValue(must part.Alignment))
+            }
             if part.Format != null {
                 format.Append(':')
                 format.Append(part.Format)

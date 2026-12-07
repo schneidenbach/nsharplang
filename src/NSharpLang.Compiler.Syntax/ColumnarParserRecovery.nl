@@ -8948,12 +8948,20 @@ class ColumnarParserRecovery {
                     exprContent = exprContent.Substring(0, colonPos)
                 }
 
+                // Then the `,alignment` clause, which C# writes between the expression and the format.
+                alignmentClause: string? = null
+                commaPos := ParserLiteralFacts.FindAlignmentComma(exprContent)
+                if commaPos >= 0 {
+                    alignmentClause = exprContent.Substring(commaPos + 1).Trim()
+                    exprContent = exprContent.Substring(0, commaPos)
+                }
+
                 holeExpression := ParseHoleExpression(exprContent, exprStartLine, exprStartCol)
                 // `new InterpolatedStringHole(expr, formatClause, holeLine, holeCol)` (Parser.cs :5163).
                 if holeExpression == null {
                     holesDeclined = true
                 } else {
-                    parts.Add(new InterpolatedStringHole(holeExpression, formatClause, holeLine, holeCol))
+                    parts.Add(new InterpolatedStringHole(holeExpression, formatClause, holeLine, holeCol, alignmentClause))
                 }
 
                 // Consume the closing `}` (Parser.cs :5154).

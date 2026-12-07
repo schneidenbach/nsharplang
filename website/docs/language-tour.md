@@ -3181,6 +3181,19 @@ print $"Next year: {age + 1}"
 print $"Pi: {3.14159:F2}"             // Pi: 3.14
 ```
 
+A hole holds any expression: a comparison, a conditional in parentheses, an indexer, a call with
+several arguments, `?.` and `??`. After the expression, an optional `,alignment` (a constant integer)
+pads the value to that width, right-aligned when positive and left-aligned when negative, and an
+optional `:format` applies a .NET format string. The alignment comes before the format, as in C#.
+
+```n#
+n := 5
+scores := [90, 75]
+name: string? = "Ann"
+print $"{n == 5} {(n > 3 ? "big" : "small")} {scores[1]} {name?.Length ?? 0}"   // True big 75 3
+print $"[{name,-6}] [{n,4}] [{n,6:D3}]"                                         // [Ann   ] [   5] [   005]
+```
+
 ### Escape Sequences
 
 Inside a `"..."` or `$"..."` literal (and inside a character literal), a backslash begins an escape.

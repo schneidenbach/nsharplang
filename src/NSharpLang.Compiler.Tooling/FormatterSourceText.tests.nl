@@ -364,6 +364,10 @@ test "an interpolated string is not mangled" {
     assert FstFormat("func Test() {\n    name := \"Alice\"\n    print $\"Hello, {name}!\"\n}") == "func Test() {|    name := \"Alice\"|    print $\"Hello, {name}!\"|}"
 }
 
+test "an interpolated hole keeps its alignment clause ahead of its format clause" {
+    assert FstFormat("func Test(n: int) {\n    print $\"[{n , -8:D3}] [{n,4}]\"\n}") == "func Test(n: int) {|    print $\"[{n,-8:D3}] [{n,4}]\"|}"
+}
+
 test "an interpolated RAW string keeps its delimiters and its content, and is idempotent" {
     source := "func Test(name: string) {\n    html := $\"\"\"\n    <h1>{name}</h1>\n    \"\"\"\n}"
 

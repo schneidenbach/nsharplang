@@ -32648,23 +32648,23 @@ sealed class ColumnarIlEmitter {
                 }
                 appendedValueType = typeof(object)
             }
-            if (appendedValueType == typeof(string) && plan.Format == null) {
+            // `{value,alignment}` / `{value,alignment:format}` pick the `(T, int)` / `(T, int, string)`
+            // overloads, so the handler pads exactly as `string.Format` does.
+            hasAlignment := part.Alignment != null
+            if (appendedValueType == typeof(string) && plan.Format == null && !hasAlignment) {
                 ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, handlerType.GetMethod("AppendFormatted", [typeof(string)]), "CLR method AppendFormatted")
             } else {
+                if (hasAlignment) {
+                    _il.Emit(OpCodes.Ldc_I4, ParserLiteralFacts.AlignmentValue(must part.Alignment))
+                }
                 if (plan.Format != null) {
                     _il.Emit(OpCodes.Ldstr, plan.Format)
-                    appendFormattedDefinition := FindAppendFormattedGeneric(handlerType, true)
-                    appendFormattedTypeArguments := new Type[](1)
-                    appendFormattedTypeArguments[0] = appendedValueType
-                    appendFormattedMethod := appendFormattedDefinition.MakeGenericMethod(appendFormattedTypeArguments)
-                    _il.Emit(OpCodes.Call, appendFormattedMethod)
-                } else {
-                    appendFormattedDefinition := FindAppendFormattedGeneric(handlerType, false)
-                    appendFormattedTypeArguments := new Type[](1)
-                    appendFormattedTypeArguments[0] = appendedValueType
-                    appendFormattedMethod := appendFormattedDefinition.MakeGenericMethod(appendFormattedTypeArguments)
-                    _il.Emit(OpCodes.Call, appendFormattedMethod)
                 }
+                appendFormattedDefinition := FindAppendFormattedGeneric(handlerType, hasAlignment, plan.Format != null)
+                appendFormattedTypeArguments := new Type[](1)
+                appendFormattedTypeArguments[0] = appendedValueType
+                appendFormattedMethod := appendFormattedDefinition.MakeGenericMethod(appendFormattedTypeArguments)
+                _il.Emit(OpCodes.Call, appendFormattedMethod)
             }
         }
         _il.Emit(OpCodes.Ldloca, handlerLocal)
@@ -32701,17 +32701,18 @@ sealed class ColumnarIlEmitter {
         if (ColumnarInterpolationSplitter.TrySplitEquality(text, out equalityLeftText, out equalityOperator, out equalityRightText)) {
             let equalityLeft: NSharpLang.Compiler.Columnar.ColumnarInterpolationHolePlan? = null
             let equalityRight: NSharpLang.Compiler.Columnar.ColumnarInterpolationHolePlan? = null
-            if (!TryResolveInterpolationChainPlan(equalityLeftText, true, out equalityLeft) || !TryResolveInterpolationChainPlan(equalityRightText, true, out equalityRight) || equalityLeft.ValueType == null || equalityRight.ValueType == null || !TypesEquivalent(equalityLeft.ValueType, equalityRight.ValueType) || !IsSupportedInterpolationEqualityType(equalityLeft.ValueType)) {
-                return false
+            // Operands this tier cannot plan as member chains (`n == 5`) fall through to the general
+            // expression arm below, which types and emits the whole comparison.
+            if (TryResolveInterpolationChainPlan(equalityLeftText, true, out equalityLeft) && TryResolveInterpolationChainPlan(equalityRightText, true, out equalityRight) && equalityLeft.ValueType != null && equalityRight.ValueType != null && TypesEquivalent(equalityLeft.ValueType, equalityRight.ValueType) && IsSupportedInterpolationEqualityType(equalityLeft.ValueType)) {
+                equalityPlan := new ColumnarInterpolationHolePlan()
+                equalityPlan.BinaryOperator = equalityOperator
+                equalityPlan.BinaryLeft = equalityLeft
+                equalityPlan.BinaryRight = equalityRight
+                equalityPlan.ValueType = typeof(bool)
+                equalityPlan.Format = format
+                plan = equalityPlan
+                return true
             }
-            equalityPlan := new ColumnarInterpolationHolePlan()
-            equalityPlan.BinaryOperator = equalityOperator
-            equalityPlan.BinaryLeft = equalityLeft
-            equalityPlan.BinaryRight = equalityRight
-            equalityPlan.ValueType = typeof(bool)
-            equalityPlan.Format = format
-            plan = equalityPlan
-            return true
         }
 
         // The integer-additive constant FOLD is decided by the N# splitter owner
@@ -33607,18 +33608,25 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
-    private static func FindAppendFormattedGeneric(handlerType: Type, withFormat: bool): MethodInfo {
+    // The generic `AppendFormatted<T>` overload whose trailing parameters are exactly the requested
+    // `int alignment` and/or `string format`.
+    private static func FindAppendFormattedGeneric(handlerType: Type, withAlignment: bool, withFormat: bool): MethodInfo {
+        expectedLength := 1 + (withAlignment ? 1 : 0) + (withFormat ? 1 : 0)
         for m in handlerType.GetMethods() {
             if (m.Name != "AppendFormatted" || !m.IsGenericMethodDefinition) {
                 continue
             }
             ps := m.GetParameters()
-            if (!withFormat && ps.Length == 1) {
-                return m
+            if (ps.Length != expectedLength) {
+                continue
             }
-            if (withFormat && ps.Length == 2 && ps[1].ParameterType == typeof(string)) {
-                return m
+            if (withAlignment && ps[1].ParameterType != typeof(int)) {
+                continue
             }
+            if (withFormat && ps[ps.Length - 1].ParameterType != typeof(string)) {
+                continue
+            }
+            return m
         }
         throw new InvalidOperationException("DefaultInterpolatedStringHandler.AppendFormatted overload not found")
     }

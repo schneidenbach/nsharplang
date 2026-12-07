@@ -108,14 +108,17 @@ class InterpolatedStringText: InterpolatedStringPart {
     }
 }
 
-// Expression hole in an interpolated string: {expr} or {expr:format}
+// Expression hole in an interpolated string: {expr}, {expr:format}, {expr,alignment} or
+// {expr,alignment:format}. The alignment is kept as written (an optionally signed integer).
 class InterpolatedStringHole: InterpolatedStringPart {
     Expression: Expression
     FormatClause: string?
+    AlignmentClause: string?
 
-    constructor(Expression: Expression, FormatClause: string?, Line: int, Column: int): base(Line, Column) {
+    constructor(Expression: Expression, FormatClause: string?, Line: int, Column: int, AlignmentClause: string? = null): base(Line, Column) {
         this.Expression = Expression
         this.FormatClause = FormatClause
+        this.AlignmentClause = AlignmentClause
     }
 }
 
