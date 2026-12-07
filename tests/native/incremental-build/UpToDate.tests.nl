@@ -289,6 +289,36 @@ test "the stamp carries every settable member of CompilerError" {
     assert string.Join(",", actual) == string.Join(",", expected), string.Join(",", actual)
 }
 
+// An NL924's internal compiler error rides in the stamp with the rest of the diagnostic, so a result
+// answered from the stamp still carries the fault's stage, member, exception and whole stack trace.
+test "the stamp round-trips an internal compiler error's fault, and a diagnostic without one" {
+    faulted := new CompilerError(ErrorCode.InternalCompilerError, "Internal compiler error in the emit stage while compiling 'Owner.Member' (A.nl:3:5): System.IndexOutOfRangeException: Index was outside the bounds of the array.", 3, 5, ErrorSeverity.Error)
+    faulted.InternalFault = new CompilerFault("emit", "Owner.Member", "System.IndexOutOfRangeException", "Index was outside the bounds of the array.", "System.IndexOutOfRangeException: Index was outside the bounds of the array.\n   at Owner.Member()\n")
+    plain := new CompilerError(ErrorCode.TypeMismatch, "mismatch", 1, 1, ErrorSeverity.Error)
+    stream := new MemoryStream()
+    writer := new BinaryWriter(stream)
+    IncrementalBuildStamp.WriteError(writer, faulted)
+    IncrementalBuildStamp.WriteError(writer, plain)
+    writer.Flush()
+    stream.Position = 0
+    reader := new BinaryReader(stream)
+    restored := IncrementalBuildStamp.ReadError(reader)
+    restoredPlain := IncrementalBuildStamp.ReadError(reader)
+    assert stream.Position == stream.Length
+    assert restored.Message == faulted.Message
+    fault := restored.InternalFault
+    assert fault != null
+    if fault != null {
+        assert fault.Stage == "emit"
+        assert fault.MemberName == "Owner.Member"
+        assert fault.ExceptionType == "System.IndexOutOfRangeException"
+        assert fault.ExceptionMessage == "Index was outside the bounds of the array."
+        assert fault.Trace == "System.IndexOutOfRangeException: Index was outside the bounds of the array.\n   at Owner.Member()\n"
+    }
+    assert restoredPlain.InternalFault == null
+    assert restoredPlain.Message == "mismatch"
+}
+
 test "an output outside the project writes no stamp and leaves the source tree untouched" {
     scratch := IncrementalScratch("outside")
     elsewhere := IncrementalScratch("outside-output")
