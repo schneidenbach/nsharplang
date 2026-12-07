@@ -4705,6 +4705,11 @@ The order is the language rule: array → `string` → the enumerator pattern (a
 parameterless `GetEnumerator()` whose result has a readable `Current` and a parameterless
 `bool MoveNext()`) → `IEnumerable<T>` → the non-generic `IEnumerable` (element `object`).
 
+A reflected pattern that exposes `object` as `Current` can yield to a unique closed
+`IEnumerable<T>` with a more specific element type. The analyzer and the foreach planner ask
+`ForeachPatternFacts.FindTypedSequenceForObjectPattern` for this case. The emitted loop dispatches
+through the typed interface, which gives a `MatchCollection` loop a `Match` element (#281).
+
 Four things about this owner are load-bearing:
 
 - **EVERY IDENTITY TEST IS BY `FullName`, NEVER BY `typeof`.** The analyser reads referenced
@@ -6014,12 +6019,13 @@ LITERAL (`GroupBy(r => (Code: r.Code, Amount: r.Amount))`) are a different mecha
 emitter records, per lambda node, the tuple type and names an expression-bodied lambda produced
 (`_lambdaBodyTupleTypes`/`_lambdaBodyTupleNames`, written by the final body emission AND by
 `TryPreflightContextualLambdaReturnType`, so a member read can be typed before the chain is emitted).
-`LambdaChainTupleNames` walks a receiver chain for the NEAREST such lambda whose body type equals the
-value's type (an unnamed tuple body ends the search), continuing through `_chainOriginByVariable` (the
-initializer of a `:=` local, the collection of a `for` variable). Lambda parameters are seeded from the
-written parameter type, the receiver's labelled context, or that chain walk
-(`SeedLambdaParameterTupleNames`). A direct index read of a `ToList()` of such a chain (`l[0].Name`)
-is still owned by `ColumnarRangeIndexPlanner`, which only sees the per-variable maps, and declines.
+`LambdaChainTupleNames` follows the receiver and the recorded origins of locals and loop variables.
+The selected method's open signature identifies which selector supplies the returned element or
+property. This keeps a same-shaped sort key or grouping key from replacing element labels.
+An unnamed selector that supplies the requested value ends the search. Lambda parameters take labels
+from the written parameter type, the receiver's labelled context, or that chain walk. A materialized
+list stores inferred element labels against its local storage slot, which
+`ColumnarRangeIndexPlanner` makes available to member lookup for `l[0].Name`.
 
 **And a coalesce has a preflight type.** Deleting the `string.IndexOf` table exposed the reason it
 existed: `ColumnarIlEmitter.TryGetPreflightBinaryExpressionType` typed both operands of a `??` and then
