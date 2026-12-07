@@ -203,7 +203,7 @@ class ColumnarExternalStaticMemberPlanner {
             }
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
 
         plan.Rollback(checkpoint)
@@ -263,7 +263,7 @@ class ColumnarExternalStaticMemberPlanner {
             }
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
 
         plan.Rollback(checkpoint)
@@ -313,7 +313,7 @@ class ColumnarExternalStaticMemberPlanner {
             }
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
 
         plan.Rollback(checkpoint)
@@ -457,7 +457,7 @@ class ColumnarExternalStaticMemberPlanner {
             }
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
 
         plan.Rollback(checkpoint)

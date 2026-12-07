@@ -744,9 +744,12 @@ static class QueryCommand {
         try {
             requests = BatchQueryRunner.LoadRequests(path)
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             Console.Write(OutputFormatter.ErrorToJson(
                 "batch",
-                ex.Message,
+                CompilerFault.CommandFailureText(ex),
                 GetProjectRoot(options),
                 "invalidRequestsFile",
                 QueryErrorDetailKernels.Requests(path)
@@ -1245,7 +1248,10 @@ static class QueryCommand {
             )
             return Service.LoadProjectIncludingTests(projectDir, config, null)
         } catch ex: Exception {
-            Console.Error.WriteLine(QueryCommandKernels.GetFailedAnalyzeProjectMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            Console.Error.WriteLine(QueryCommandKernels.GetFailedAnalyzeProjectMessage(CompilerFault.CommandFailureText(ex)))
             return null
         }
     }

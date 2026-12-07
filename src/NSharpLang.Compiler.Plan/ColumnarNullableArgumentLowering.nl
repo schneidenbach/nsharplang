@@ -81,7 +81,7 @@ class ColumnarNullableArgumentLowering {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -128,7 +128,7 @@ class ColumnarNullableArgumentLowering {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 

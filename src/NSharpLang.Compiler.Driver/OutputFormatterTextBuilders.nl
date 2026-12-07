@@ -3,6 +3,7 @@ namespace NSharpLang.Compiler.CodeIntelligence
 import System
 import System.Collections.Generic
 import System.Text
+import NSharpLang.Compiler
 
 class OutputFormatterTextBuilders {
     static func DiagnosticsToText(results: List<DiagnosticResult>): string {
@@ -441,6 +442,14 @@ class OutputFormatterTextBuilders {
         if !String.IsNullOrWhiteSpace(suggestion) {
             builder.AppendLine()
             builder.AppendLine(OutputFormatterDiagnosticKernels.GetSuggestionText(suggestion))
+        }
+
+        // An internal compiler error's stack trace, behind the same switch `nlc build` honours.
+        internalError := diagnostic.InternalError
+        if internalError != null && CompilerFault.StackTraceRequested() {
+            builder.AppendLine()
+            builder.AppendLine("Stack trace:")
+            builder.AppendLine(internalError.Trace.TrimEnd())
         }
 
         docsUrl := diagnostic.DocsUrl ?? ""

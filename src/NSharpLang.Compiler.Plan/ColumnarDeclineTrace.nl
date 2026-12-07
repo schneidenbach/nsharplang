@@ -1,7 +1,23 @@
 namespace NSharpLang.Compiler.Columnar
 
 import System.Collections.Generic
+import NSharpLang.Compiler
 
+
+// THE DECLARATION THE COLUMNAR PARSE IS INSIDE: its keyword's span in the file and its name. The
+// parse has no member scope of its own (the emitter's opens later), so without this a parse-stage
+// fault could name only its file.
+class ColumnarParseDeclaration {
+    Start: int
+    Length: int
+    Name: string
+
+    constructor(start: int, length: int, name: string) {
+        Start = start
+        Length = length
+        Name = name
+    }
+}
 
 // Thread-local trace for columnar backend declines. Records append from the deepest failing site
 // outward as false returns unwind; the first record is normally the most specific cause, and the
@@ -21,10 +37,49 @@ class ColumnarDeclineTrace {
     [System.ThreadStatic]
     private static MemberName: string?
 
+    [System.ThreadStatic]
+    private static ParseDeclaration: ColumnarParseDeclaration?
+
+    // The innermost declaration whose parse an exception left. Each declaration scope's `finally`
+    // closes it while the exception is still unwinding, before the file's fault boundary runs, so the
+    // scope notes itself here on the way out (`NoteParseFault`) and the boundary reads this instead.
+    [System.ThreadStatic]
+    private static FaultedParseDeclaration: ColumnarParseDeclaration?
+
     static func Reset() {
         ColumnarDeclineTrace.Records = null
         ColumnarDeclineTrace.SourceFileId = null
         ColumnarDeclineTrace.MemberName = null
+        ColumnarDeclineTrace.ParseDeclaration = null
+        ColumnarDeclineTrace.FaultedParseDeclaration = null
+    }
+
+    // Opens a declaration's parse and returns the one it was nested in (a local function's parse runs
+    // inside its enclosing function's), for `LeaveParseDeclaration` to put back.
+    static func EnterParseDeclaration(start: int, length: int, name: string): ColumnarParseDeclaration? {
+        previous := ColumnarDeclineTrace.ParseDeclaration
+        ColumnarDeclineTrace.ParseDeclaration = new ColumnarParseDeclaration(start, length, name)
+        return previous
+    }
+
+    static func LeaveParseDeclaration(previous: ColumnarParseDeclaration?) {
+        ColumnarDeclineTrace.ParseDeclaration = previous
+    }
+
+    static func CurrentParseDeclaration(): ColumnarParseDeclaration? => ColumnarDeclineTrace.ParseDeclaration
+
+    // Called by a declaration scope an exception is leaving; only the innermost one is kept.
+    static func NoteParseFault() {
+        if ColumnarDeclineTrace.FaultedParseDeclaration == null {
+            ColumnarDeclineTrace.FaultedParseDeclaration = ColumnarDeclineTrace.ParseDeclaration
+        }
+    }
+
+    // The declaration a parse fault came out of, cleared as it is read.
+    static func TakeFaultedParseDeclaration(): ColumnarParseDeclaration? {
+        faulted := ColumnarDeclineTrace.FaultedParseDeclaration
+        ColumnarDeclineTrace.FaultedParseDeclaration = null
+        return faulted
     }
 
     static func SetSourceFileId(sourceFileId: int) {
@@ -67,6 +122,27 @@ class ColumnarDeclineTrace {
             records.Add(new ColumnarDeclineReason(siteId, message, spanStart, spanLength, memberName, sourceFileId.Value, true))
         } else {
             records.Add(new ColumnarDeclineReason(siteId, message, spanStart, spanLength, memberName))
+        }
+    }
+
+    // AN INTERNAL COMPILER ERROR, recorded by a stage fault boundary in place of a decline. The record
+    // keeps the whole exception (`CompilerFault`), and the driver reports it as NL924 ahead of every
+    // ordinary decline in the trace. The caller has already rethrown fatal and cancellation
+    // exceptions (`CompilerFault.IsFatal`); nothing else reaches here.
+    static func RecordFault(fault: CompilerFault, spanStart: int, spanLength: int) {
+        records := ColumnarDeclineTrace.Records
+        if records == null {
+            records = new List<ColumnarDeclineReason>()
+            ColumnarDeclineTrace.Records = records
+        }
+
+        siteId := "internal-error." + fault.Stage
+        message := fault.ExceptionType + ": " + fault.ExceptionMessage
+        sourceFileId := ColumnarDeclineTrace.SourceFileId
+        if sourceFileId.HasValue {
+            records.Add(new ColumnarDeclineReason(siteId, message, spanStart, spanLength, fault.MemberName, sourceFileId.Value, true, fault))
+        } else {
+            records.Add(new ColumnarDeclineReason(siteId, message, spanStart, spanLength, fault.MemberName, 0, false, fault))
         }
     }
 

@@ -160,7 +160,7 @@ class ColumnarInstanceMemberPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -286,7 +286,7 @@ class ColumnarInstanceMemberPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -355,7 +355,7 @@ class ColumnarInstanceMemberPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 

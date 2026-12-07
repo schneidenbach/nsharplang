@@ -82,7 +82,10 @@ static class ProgramCommands {
             )
             return singleFileResult
         } catch ex: Exception {
-            return CliError.Report(BuildCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(BuildCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -188,7 +191,10 @@ static class ProgramCommands {
             CompilationBackendSelectionKernels.Validate(backendOption, sourceProjectConfig)
             return CliIlBackend.RunSingleFileWithIlBackend(sourceFile, sourceProjectConfig, cliDefines, programArguments)
         } catch ex: Exception {
-            return CliError.Report(RunCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(RunCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -259,7 +265,10 @@ static class ProgramCommands {
             Console.WriteLine(PublishCommandKernels.GetSuccessMessage())
             return 0
         } catch ex: Exception {
-            return CliError.Report(PublishCommandKernels.GetExceptionFailureMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(PublishCommandKernels.GetExceptionFailureMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -509,7 +518,10 @@ static class ProgramCommands {
             Console.WriteLine(FormatCommandKernels.GetFormattedCountMessage(formattedCount))
             return 0
         } catch ex: Exception {
-            return CliError.Report(FormatCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(FormatCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 

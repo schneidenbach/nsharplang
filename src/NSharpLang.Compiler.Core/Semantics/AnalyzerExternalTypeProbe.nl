@@ -3,6 +3,7 @@ namespace NSharpLang.Compiler
 import System
 import System.Collections.Generic
 import System.Reflection
+import System.Runtime.ExceptionServices
 
 
 // The analyzer's EXTERNAL (MetadataLoadContext) type probe: every question the semantic phase
@@ -315,7 +316,8 @@ class AnalyzerExternalTypeProbe {
             return new ReflectionTypeInfo(scanned)
         }
         if failure != null {
-            throw failure
+            // Rethrown with the stack of the scan that first failed, not this frame's.
+            ExceptionDispatchInfo.Capture(failure).Throw()
         }
 
         return null

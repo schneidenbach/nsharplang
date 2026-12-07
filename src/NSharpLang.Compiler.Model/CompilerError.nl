@@ -23,6 +23,9 @@ record CompilerError(code: ErrorCode, message: string, line: int, column: int, s
     Suggestions: List<string>?
     RelatedInfo: Dictionary<string, string>?
     DiagnosticIdOverride: string?
+    // Set only on an NL924 internal compiler error raised by a stage fault boundary: the exception's
+    // type, stage, member and full trace, which the JSON output and the stack-trace switch carry.
+    InternalFault: CompilerFault?
 
     DiagnosticId: string => DiagnosticIdOverride ?? BuildDefaultDiagnosticId()
 
@@ -312,6 +315,12 @@ record CompilerError(code: ErrorCode, message: string, line: int, column: int, s
             builder.AppendLine()
         }
 
+        stackTrace := InternalFaultStackTraceText()
+        if stackTrace.Length > 0 {
+            builder.AppendLine(stackTrace)
+            builder.AppendLine()
+        }
+
         // EVERY DIAGNOSTIC HAS A PAGE, SO EVERY RENDERING NAMES IT. `tests/native/error-docs-contract`
         // refuses a catalog code with no `website/docs/errors/<code>.md`, which is what makes the
         // fallback honest rather than a guessed link; `nlc check --text` has resolved it this way
@@ -327,6 +336,16 @@ record CompilerError(code: ErrorCode, message: string, line: int, column: int, s
         }
 
         return builder.ToString()
+    }
+
+    // An internal compiler error's stack trace, for TEXT renderings, when `NSHARP_STACK_TRACE` asks for
+    // it; the empty string otherwise. JSON output carries the trace unconditionally.
+    func InternalFaultStackTraceText(): string {
+        fault := InternalFault
+        if fault == null || !CompilerFault.StackTraceRequested() {
+            return ""
+        }
+        return "Stack trace:\n" + fault.Trace.TrimEnd()
     }
 
     // ESC is built from its CODE POINT, not from a `\x1b` literal, and that is deliberate: this file is

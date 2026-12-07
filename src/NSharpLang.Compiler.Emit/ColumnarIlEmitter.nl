@@ -9317,23 +9317,36 @@ sealed class ColumnarIlEmitter {
     // always-return: emit the body, then a trailing `ret` IFF control can fall through to the method end (when
     // the body already always-returns via value-less `return`s, no trailing `ret` is emitted, so there is no
     // unreachable code).
-    // THE BODY FRONT DOOR'S FAULT BOUNDARY. A crash inside code generation is a DECLINE that names the
-    // member, never a stack trace thrown at a developer — and it is caught HERE, at the one frame every
-    // body goes through, because this is the last place the member is still known. The emission driver's
-    // own per-member scope is cleared by its `finally` while the exception is still unwinding, so a
-    // record written from the driver can only say that something failed somewhere; the emitter crash
-    // this boundary was written for reported exactly that, and the `foreach` that caused it could not be
-    // found in 412K lines of compiler source until the member appeared in the message.
+    // THE BODY FRONT DOOR'S FAULT BOUNDARY. An exception inside planning or code generation is a BUG IN
+    // THE COMPILER, and it is caught HERE, at the one frame every body goes through, because this is
+    // the last place the member and its span are still known. The emission driver's own per-member
+    // scope is cleared by its `finally` while the exception is still unwinding, so a record written from
+    // the driver can only say that something failed somewhere.
+    //
+    // It is recorded as an INTERNAL COMPILER ERROR (`CompilerFault`), never as a decline: the driver
+    // reports it as NL924 with the member, the body's span, the stage (planner or code generator, read
+    // from the exception's own stack — the planners run inline from here), the exception type and
+    // message, and the whole stack trace. Fatal and cancellation exceptions are not converted.
     private func EmitBody(bodyRoot: int, isVoid: bool): bool {
         try {
+            injected := CompilerFaultInjection.Fault(CompilerFault.EmitStage, ColumnarDeclineTrace.CurrentMemberName())
+            if injected != null {
+                throw injected
+            }
             return EmitBodyCore(bodyRoot, isVoid)
         } catch ex: Exception {
-            return DeclineMember(
-                "emit.internal-error",
-                "the code generator failed on this member: " + ex.Message,
-                bodyRoot,
-                ColumnarDeclineTrace.CurrentMemberName()
-            )
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            spanStart := -1
+            spanLength := 0
+            if bodyRoot >= 0 {
+                spanStart = _nodes.SpanStart(bodyRoot)
+                spanLength = _nodes.SpanLength(bodyRoot)
+            }
+            stage := CompilerFault.StageFromStack(ex, CompilerFault.EmitStage)
+            ColumnarDeclineTrace.RecordFault(CompilerFault.FromException(stage, ColumnarDeclineTrace.CurrentMemberName(), ex), spanStart, spanLength)
+            return false
         }
     }
 

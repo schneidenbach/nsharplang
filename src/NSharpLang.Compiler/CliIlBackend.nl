@@ -86,7 +86,10 @@ class CliIlBackend {
 
             return new BuildCommandResult(0, perfFacts)
         } catch ex: Exception {
-            return BuildCommandResult.Failure(CliError.Report(BuildCommandKernels.GetFailedMessage(ex.Message)))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return BuildCommandResult.Failure(CliError.Report(BuildCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex))))
         }
     }
 
@@ -125,7 +128,10 @@ class CliIlBackend {
             Console.WriteLine(BuildCommandKernels.GetOutputPathMessage(outputPath))
             return new BuildCommandResult(0, perfFacts)
         } catch ex: Exception {
-            return BuildCommandResult.Failure(CliError.Report(BuildCommandKernels.GetFailedMessage(ex.Message)))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return BuildCommandResult.Failure(CliError.Report(BuildCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex))))
         }
     }
 
@@ -159,7 +165,10 @@ class CliIlBackend {
             Console.WriteLine()
             return DotnetRunner.RunPassthrough(RunCommandKernels.GetLaunchArguments(outputPath, programArguments), normalizedRoot)
         } catch ex: Exception {
-            return CliError.Report(RunCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(RunCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -188,7 +197,10 @@ class CliIlBackend {
             Console.WriteLine()
             return DotnetRunner.RunPassthrough(RunCommandKernels.GetLaunchArguments(outputPath, programArguments), sourceDir)
         } catch ex: Exception {
-            return CliError.Report(RunCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(RunCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         } finally {
             CleanupDirectory(tempDir)
         }

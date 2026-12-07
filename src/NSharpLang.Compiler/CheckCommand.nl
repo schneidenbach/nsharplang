@@ -160,11 +160,14 @@ class CheckCommand {
             retainWarmSession = exitCode == 0
             return exitCode
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             if useText {
                 Console.Error.WriteLine(CheckCommandKernels.GetFailedElapsedMessage(ProgramCommandKernels.FormatElapsedMilliseconds(sw.ElapsedMilliseconds)))
             }
 
-            return EmitError(useText, CheckCommandKernels.GetFailedMessage(ex.Message), projectDir)
+            return EmitError(useText, CheckCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)), projectDir)
         } finally {
             if retainWarmSession {
                 WarmIncrementalSessions.Release(warmKey)
@@ -336,7 +339,10 @@ class CheckCommand {
             )
             return null
         } catch ex: Exception {
-            return CheckCommandKernels.GetFailedMessage(ex.Message)
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CheckCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex))
         }
     }
 
@@ -461,12 +467,15 @@ class CheckCommand {
                 systemsReport
             )
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             return new CheckWorkspaceProjectResult(
                 project.ProjectRoot,
                 project.SourceFiles.Length,
                 emptyDiagnostics,
                 OutputFormatter.SummarizeDiagnostics(emptyDiagnostics),
-                CheckCommandKernels.GetFailedMessage(ex.Message),
+                CheckCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)),
                 null
             )
         } finally {
@@ -488,7 +497,7 @@ class CheckCommand {
 
             diagnostics := new List<DiagnosticResult>()
             for item in results.EnumerateArray() {
-                diagnostics.Add(new DiagnosticResult(
+                restoredDiagnostic := new DiagnosticResult(
                     CachedDiagnosticString(item, "code"),
                     CachedDiagnosticString(item, "severity"),
                     CachedDiagnosticString(item, "message"),
@@ -503,7 +512,9 @@ class CheckCommand {
                     CachedDiagnosticOptionalString(item, "expectedType"),
                     CachedDiagnosticOptionalString(item, "actualType"),
                     CachedDiagnosticOptionalString(item, "docsUrl")
-                ))
+                )
+                restoredDiagnostic.InternalError = CachedInternalError(item)
+                diagnostics.Add(restoredDiagnostic)
             }
 
             checkedFiles := CachedDiagnosticInt(root, "checkedFiles")
@@ -523,6 +534,21 @@ class CheckCommand {
         } catch ex: Exception {
             return null
         }
+    }
+
+    // The `internalError` object `OutputFormatterJsonKernels.BuildInternalError` wrote, or null.
+    private static func CachedInternalError(value: JsonElement): CompilerFault? {
+        fault: JsonElement = default
+        if !value.TryGetProperty("internalError", out fault) || fault.ValueKind != JsonValueKind.Object {
+            return null
+        }
+        return new CompilerFault(
+            CachedDiagnosticString(fault, "stage"),
+            CachedDiagnosticString(fault, "member"),
+            CachedDiagnosticString(fault, "exceptionType"),
+            CachedDiagnosticString(fault, "exceptionMessage"),
+            CachedDiagnosticString(fault, "stackTrace")
+        )
     }
 
     private static func CachedDiagnosticString(value: JsonElement, name: string): string {

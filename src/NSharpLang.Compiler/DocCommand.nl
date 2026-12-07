@@ -3,6 +3,7 @@ namespace NSharpLang.Cli.Commands
 import System
 import System.Collections.Generic
 import System.IO
+import NSharpLang.Compiler
 import NSharpLang.Compiler.CodeIntelligence
 
 // The doc command owns the complete load -> symbols -> render -> write route. Every page's TEXT is
@@ -51,7 +52,10 @@ class DocCommand {
 
             return 0
         } catch ex: Exception {
-            return EmitError(outputMode, projectRoot, DocCommandKernels.GetGenerationFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return EmitError(outputMode, projectRoot, DocCommandKernels.GetGenerationFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
