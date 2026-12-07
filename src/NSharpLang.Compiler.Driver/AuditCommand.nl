@@ -5,6 +5,7 @@ import System.IO
 import System.Text
 import System.Text.Json
 import NSharpLang.Cli
+import NSharpLang.Compiler
 
 class AuditCommand {
     static func Execute(args: string[]): int {
@@ -55,7 +56,10 @@ class AuditCommand {
 
             return 0
         } catch ex: Exception {
-            return CommandOutputKernels.Error(AuditCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CommandOutputKernels.Error(AuditCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 

@@ -367,7 +367,10 @@ static class ProgramCommands {
 
             return 0
         } catch ex: Exception {
-            return CliError.Report(NewCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(NewCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 

@@ -638,6 +638,10 @@ class OutputFormatterDiagnosticClusterBuilder {
             return new DiagnosticClusterTraits("member-resolution", sourceConstructText, "members:api-rename-or-extension-import", "medium", messagePattern, MemberResolutionActions())
         }
 
+        if category == 8 {
+            return new DiagnosticClusterTraits("internal-compiler-error", sourceConstructText, "report:compiler-bug", "high", messagePattern, InternalCompilerErrorActions())
+        }
+
         return new DiagnosticClusterTraits("diagnostic-message-shape", sourceConstructText, "manual-triage:inspect-root-diagnostic", "low", messagePattern, ManualTriageActions())
     }
 
@@ -716,6 +720,13 @@ class OutputFormatterDiagnosticClusterBuilder {
         actions := new string[](2)
         actions[0] = "Verify the API/member name for the root receiver before fixing repeated call sites."
         actions[1] = "Check whether an extension-method import or receiver type conversion was dropped."
+        return actions
+    }
+
+    static func InternalCompilerErrorActions(): string[] {
+        actions := new string[](2)
+        actions[0] = "This is a bug in the N# compiler, not in the source: report it with the stack trace (`internalError.stackTrace` in `--json` output, or rerun with NSHARP_STACK_TRACE=1)."
+        actions[1] = "The message names the stage, member and position that failed; a smaller program with that member alone makes the best report."
         return actions
     }
 
