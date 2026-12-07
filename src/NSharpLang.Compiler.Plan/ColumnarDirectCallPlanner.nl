@@ -4919,9 +4919,35 @@ class ColumnarDirectCallPlanner {
             return cached.Planned
         }
 
+        revision := nodes.ChildRevision
         planned := TryGetPlannableValueTypeUncached(nodes, source, node, bindings, handles, depth, allowPrimitiveBinary, methodBodySchema, out resultType, out nestedOwnership)
-        memo[key] = new ColumnarValueTypeDiscovery(planned, resultType, nestedOwnership)
+        if nodes.ChildRevision != revision {
+            return planned
+        }
+        // Only an answer the plain scratch produced may stand in for the subtree inside another
+        // scratch: a branch-merge types through its own owner's scratch, whose schema rules differ.
+        standsIn := planned && !ColumnarConditionalPlanner.IsBranchMergeValue(nodes, source, node)
+        memo[key] = new ColumnarValueTypeDiscovery(planned, resultType, nestedOwnership, standsIn)
         return planned
+    }
+
+    // THE ANSWER ALREADY RECORDED for a nested value a type-discovery scratch is about to append, when
+    // the scratch's own planning of that node has been asked under the same inputs. The scratch then
+    // loads a typed stand-in instead of re-appending the subtree (`ColumnarCodePlan.AppendTypedStandIn`):
+    // the recorded answer is what appending it in a nested-value frame produced, so the enclosing value
+    // is typed exactly as before, once per node instead of once per enclosing level.
+    static func TryGetDiscoveredValueType(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool, out discovered: ColumnarValueTypeDiscovery?): bool {
+        discovered = null
+        if bindings == null || bindings.IteratorMoveNextEmitter != null {
+            return false
+        }
+        bindings.ScopePlanningMemos(nodes, source)
+        let cached: ColumnarValueTypeDiscovery? = null
+        if !bindings.ValueTypeDiscoveryMemo.TryGetValue(ValueTypeDiscoveryKey(bindings, node, depth, allowPrimitiveBinary, methodBodySchema), out cached) || cached == null || !cached.StandsIn {
+            return false
+        }
+        discovered = cached
+        return true
     }
 
     // Every input the type-discovery scratch reads that can differ between two questions about the
@@ -5271,8 +5297,10 @@ class ColumnarDirectCallPlanner {
         return false
     }
 
+    // `void` is never a constructed generic, and a constructed generic over a source type builds its
+    // whole name on every `FullName` read, so that shape is answered before the name is asked for.
     static func IsVoidType(valueType: Type): bool {
-        return valueType != null && valueType.FullName == "System.Void"
+        return valueType != null && !valueType.IsConstructedGenericType && valueType.FullName == "System.Void"
     }
 
     static func ValidateInputs(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan) {

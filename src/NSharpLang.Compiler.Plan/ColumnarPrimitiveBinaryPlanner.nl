@@ -136,7 +136,9 @@ class ColumnarPrimitiveBinaryPlanner {
             return false
         }
 
-        key := (long)node * 256L + (long)depth
+        // The depth is at most `MaxPlanningDepth()` here, so a stride one past it keeps every
+        // (node, depth) pair on its own key.
+        key := (long)node * (long)(ColumnarPlannerSupport.MaxPlanningDepth() + 1) + (long)depth
         let memoized: bool = false
         if bindings != null {
             bindings.ScopePlanningMemos(nodes, source)

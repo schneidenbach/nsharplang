@@ -7,6 +7,7 @@ class ColumnarNodeTable {
     childStarts: int[]
     childCounts: int[]
     childIndices: int[]
+    private childRevision: int
     spanStarts: int[]?
     spanLengths: int[]?
     bindingScope: ColumnarBindingScope?
@@ -16,6 +17,7 @@ class ColumnarNodeTable {
 
     Kinds: int[] => kinds
     ValueLengths: int[] => valueLengths
+    ChildRevision: int => childRevision
     BindingScope: ColumnarBindingScope? => bindingScope
     EnclosingTypeName: string => enclosingTypeName
     VisibleTypeParameterNames: string[] => visibleTypeParameterNames
@@ -27,6 +29,7 @@ class ColumnarNodeTable {
         this.childStarts = childStartsValue
         this.childCounts = childCountsValue
         this.childIndices = childIndicesValue
+        this.childRevision = 0
         this.spanStarts = spanStartsValue
         this.spanLengths = spanLengthsValue
         this.bindingScope = null
@@ -84,7 +87,11 @@ class ColumnarNodeTable {
     // flattened: the move is the planner's to emit, and a reader that assumed written order would
     // then be wrong about both the order and the evaluation.
     func SetChild(index: int, childOrdinal: int, node: int) {
-        childIndices[childStarts[index] + childOrdinal] = node
+        slot := childStarts[index] + childOrdinal
+        if childIndices[slot] != node {
+            childIndices[slot] = node
+            childRevision = childRevision + 1
+        }
     }
 
     func Text(source: string, index: int): string => source.Substring(valueStarts[index], valueLengths[index])

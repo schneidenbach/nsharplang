@@ -704,6 +704,9 @@ class ColumnarCodePlan {
     // The armed NESTED-VALUE FRAME (015-B9) — the second dimension of the same scratch-framing idea, and
     // configuration for the same reason. See `EnableNestedValueFrame`.
     nestedValueFrame: bool
+    // Whether a typed stand-in was ever appended (see `AppendTypedStandIn`). Sticky across rollback:
+    // it is the executor's bar, and a scratch that once held one is a scratch for good.
+    typedStandIn: bool
 
     OpenFragmentCount: int
     OpenFragmentIndices: int[]
@@ -775,6 +778,7 @@ class ColumnarCodePlan {
         PlanLocalIsMirror = new bool[](0)
         planLocalMirrorTypes = new Type[](0)
         nestedValueFrame = false
+        typedStandIn = false
         LabelCount = 0
 
         FragmentCount = 0
@@ -893,6 +897,32 @@ class ColumnarCodePlan {
     // cannot change what an emitted plan does.
     func HasNestedValueFrame(): bool {
         return nestedValueFrame
+    }
+
+    // A VALUE THIS SCRATCH HAS ALREADY TYPED, STANDING IN FOR ITS SUBTREE. A type-discovery scratch
+    // appends a nested value only to learn what the enclosing expression produces, and the type of a
+    // nested value that was itself discovered moments earlier is already known — so re-appending its
+    // whole subtree only repeats work: once per enclosing link, which made typing a call chain or an
+    // operator spine quadratic per plan (#438, #439). The stand-in is one load of a slot of exactly
+    // that type. Like a mirror it is vocabulary rather than storage — it enters assigned, need not be
+    // referenced again, and bars execution — and only a nested-value-framed scratch may hold one, so
+    // no emitted plan can.
+    func AppendTypedStandIn(valueType: Type) {
+        if !nestedValueFrame {
+            throw new InvalidOperationException("A typed stand-in belongs only in a type-discovery scratch.")
+        }
+        if valueType == null {
+            throw new ArgumentNullException("valueType")
+        }
+        typeIndex := AddType(valueType)
+        standInIndex := DeclarePlanLocal(typeIndex)
+        PlanLocalIsMirror[standInIndex] = true
+        typedStandIn = true
+        AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), standInIndex)
+    }
+
+    func HasTypedStandIn(): bool {
+        return typedStandIn
     }
 
     func MaterialisePlanLocalMirror() {

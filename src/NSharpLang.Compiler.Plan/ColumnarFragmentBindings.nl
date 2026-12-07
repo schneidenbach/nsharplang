@@ -4,7 +4,6 @@ import System
 import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
-import System.Runtime.CompilerServices
 
 
 // Live raw facts for recursive N# fragment planning. The legacy emitter may pass these existing
@@ -102,10 +101,8 @@ class ColumnarFragmentBindings {
     // WHAT THE THREE MEMOS ABOVE WERE RECORDED AGAINST. Their keys name nodes, and a node index means
     // something only in one node table, so the memos are dropped whenever a binding set is asked
     // about another table or source text, or after any of its binding facts changed (see
-    // `PlanningMemoFingerprint`). Every reader goes through `ScopePlanningMemos` first.
-    memoNodes: ColumnarNodeTable?
-    memoSource: string?
-    memoFingerprint: string
+    // `ColumnarPlanningMemoStamp`). Every reader goes through `ScopePlanningMemos` first.
+    memoStamp: ColumnarPlanningMemoStamp?
 
     constructor(parameterOrdinals: Dictionary<string, int>, parameterTypes: Dictionary<string, Type>, locals: Dictionary<string, LocalBuilder>, enums: Dictionary<string, ColumnarEnumDef>, liftedNames: IEnumerable<string>, boxedNames: IEnumerable<string>, enclosingNames: IEnumerable<string>, declaredCallableNames: IEnumerable<string>, visibleLocalCallableNames: IEnumerable<string>) {
         if parameterOrdinals == null || parameterTypes == null || locals == null || enums == null || liftedNames == null || boxedNames == null || enclosingNames == null || declaredCallableNames == null || visibleLocalCallableNames == null {
@@ -144,9 +141,7 @@ class ColumnarFragmentBindings {
         ValueTypeDiscoveryMemo = new Dictionary<string, ColumnarValueTypeDiscovery>(StringComparer.Ordinal)
         RuntimeInstanceSelectionMemo = new Dictionary<string, ColumnarRuntimeInstanceSelectionMemoEntry>(StringComparer.Ordinal)
         PrimitiveBinaryAdmissionMemo = new Dictionary<long, bool>()
-        memoNodes = null
-        memoSource = null
-        memoFingerprint = ""
+        memoStamp = null
     }
 
     // Metadata declaration passes need exact source/runtime type identity without value-flow
@@ -462,42 +457,31 @@ class ColumnarFragmentBindings {
         return Locals.ContainsKey(name) || PlanLocals.ContainsKey(name) || ParameterOrdinals.ContainsKey(name) || LiftedLocals.ContainsKey(name) || BoxedCaptures.ContainsKey(name) || ContainsName(enclosingNames, name)
     }
 
-    // Publish one plan-declared local. The pool index and the value type are the plan's own facts; the
-    // name is the source binding. Refusing an overlap here rather than overwriting is deliberate — a
-    // second binding of a visible name is a DRIVER defect, not a shadowing rule to model.
+    func TypeParameterCount(): int {
+        return typeParameters.Count
+    }
+
+    func TypeParameterMap(): object {
+        return typeParameters
+    }
+
     // Drops every planning memo unless it was recorded against this node table, this source text and
-    // the binding facts as they stand now.
+    // the binding facts as they stand now. It runs on every memo read, so the comparison allocates
+    // nothing unless the memos really are dropped.
     func ScopePlanningMemos(nodes: ColumnarNodeTable, source: string) {
-        fingerprint := PlanningMemoFingerprint()
-        if Object.ReferenceEquals(memoNodes, nodes) && Object.ReferenceEquals(memoSource, source) && memoFingerprint == fingerprint {
+        stamp := memoStamp
+        if stamp != null && stamp.Matches(this, nodes, source) {
             return
         }
         ValueTypeDiscoveryMemo.Clear()
         RuntimeInstanceSelectionMemo.Clear()
         PrimitiveBinaryAdmissionMemo.Clear()
-        memoNodes = nodes
-        memoSource = source
-        memoFingerprint = fingerprint
+        memoStamp = new ColumnarPlanningMemoStamp(this, nodes, source)
     }
 
-    // The binding facts a planning answer can read, condensed so that any addition, removal or swap
-    // shows. The maps only grow or shrink while a body is planned (a declared local, a captured
-    // name), so their sizes, the identities of the definition and type views, and the scope flags
-    // tell one state from another.
-    func PlanningMemoFingerprint(): string {
-        counts := ParameterOrdinals.Count.ToString() + "," + ParameterTypes.Count.ToString() + "," + Locals.Count.ToString() + "," + PlanLocals.Count.ToString() + "," + LiftedLocals.Count.ToString() + "," + BoxedCaptures.Count.ToString() + "," + CapturedInstanceFields.Count.ToString() + "," + ReceiverMembers.Count.ToString() + "," + typeParameters.Count.ToString() + "," + TupleNames.Count.ToString() + "," + LabeledTypes.Count.ToString() + "," + SiblingCallables.Count.ToString() + "," + ExactSourceTypes.Count.ToString()
-        identities := IdentityText((object)SourceTypeDefinitions) + "," + IdentityText((object)SourceUnionDefinitions) + "," + IdentityText((object)ExactSourceTypes) + "," + IdentityText((object)CurrentInstance) + "," + IdentityText((object)EnclosingTypeDefinition) + "," + IdentityText((object)CapturedReceiverField)
-        flags := (ThisIsCapturedReceiver ? "t" : "f") + (BlockingAwaitEnabled ? "t" : "f") + (OverflowCheckingEnabled ? "t" : "f")
-        return counts + "|" + identities + "|" + flags
-    }
-
-    static func IdentityText(value: object?): string {
-        if value == null {
-            return "-"
-        }
-        return RuntimeHelpers.GetHashCode(value).ToString()
-    }
-
+    // Publish one plan-declared local. The pool index and the value type are the plan's own facts; the
+    // name is the source binding. Refusing an overlap here rather than overwriting is deliberate — a
+    // second binding of a visible name is a DRIVER defect, not a shadowing rule to model.
     func DeclarePlanLocal(name: string, index: int, valueType: Type) {
         if name == null || name.Length == 0 || index < 0 || valueType == null {
             throw new InvalidOperationException("A plan-declared local requires a non-empty name, a pool index and a value type.")
@@ -652,11 +636,15 @@ sealed class ColumnarValueTypeDiscovery {
     Planned: bool
     ResultType: Type
     Ownership: ColumnarDirectCallOwnership
+    // Whether a scratch may load a typed stand-in for this node instead of appending it again (see
+    // `ColumnarDirectCallPlanner.TryGetDiscoveredValueType`).
+    StandsIn: bool
 
-    constructor(planned: bool, resultType: Type, ownership: ColumnarDirectCallOwnership) {
+    constructor(planned: bool, resultType: Type, ownership: ColumnarDirectCallOwnership, standsIn: bool) {
         Planned = planned
         ResultType = resultType
         Ownership = ownership
+        StandsIn = standsIn
     }
 }
 
@@ -698,5 +686,125 @@ sealed class ColumnarRuntimeInstanceSelectionMemoEntry {
             i = i + 1
         }
         return true
+    }
+}
+
+// THE BINDING FACTS A PLANNING MEMO WAS RECORDED AGAINST. Every map a planning answer can read is held
+// by identity, so a map swapped for another shows, and by size, because the maps only grow or shrink
+// while a body is planned (a declared local, a captured name); the views and scope flags are held as
+// they are. Identity is reference identity, not a hash, so two different states never compare equal.
+sealed class ColumnarPlanningMemoStamp {
+    Nodes: ColumnarNodeTable
+    NodeRevision: int
+    Source: string
+    Maps: object?[]
+    Counts: int[]
+    Flags: int
+
+    constructor(bindings: ColumnarFragmentBindings, nodes: ColumnarNodeTable, source: string) {
+        Nodes = nodes
+        NodeRevision = nodes.ChildRevision
+        Source = source
+        Maps = MapsOf(bindings)
+        Counts = CountsOf(bindings)
+        Flags = FlagsOf(bindings)
+    }
+
+    func Matches(bindings: ColumnarFragmentBindings, nodes: ColumnarNodeTable, source: string): bool {
+        if !Object.ReferenceEquals(Nodes, nodes) || NodeRevision != nodes.ChildRevision || !Object.ReferenceEquals(Source, source) || Flags != FlagsOf(bindings) {
+            return false
+        }
+        return Counts[0] == bindings.ParameterOrdinals.Count &&
+            Counts[1] == bindings.ParameterTypes.Count &&
+            Counts[2] == bindings.Locals.Count &&
+            Counts[3] == bindings.PlanLocals.Count &&
+            Counts[4] == bindings.LiftedLocals.Count &&
+            Counts[5] == bindings.BoxedCaptures.Count &&
+            Counts[6] == bindings.CapturedInstanceFields.Count &&
+            Counts[7] == bindings.ReceiverMembers.Count &&
+            Counts[8] == bindings.TypeParameterCount() &&
+            Counts[9] == bindings.TupleNames.Count &&
+            Counts[10] == bindings.LabeledTypes.Count &&
+            Counts[11] == bindings.SiblingCallables.Count &&
+            Counts[12] == bindings.ExactSourceTypes.Count &&
+            Counts[13] == bindings.Enums.Count &&
+            Object.ReferenceEquals(Maps[0], bindings.ParameterOrdinals) &&
+            Object.ReferenceEquals(Maps[1], bindings.ParameterTypes) &&
+            Object.ReferenceEquals(Maps[2], bindings.Locals) &&
+            Object.ReferenceEquals(Maps[3], bindings.PlanLocals) &&
+            Object.ReferenceEquals(Maps[4], bindings.LiftedLocals) &&
+            Object.ReferenceEquals(Maps[5], bindings.BoxedCaptures) &&
+            Object.ReferenceEquals(Maps[6], bindings.CapturedInstanceFields) &&
+            Object.ReferenceEquals(Maps[7], bindings.ReceiverMembers) &&
+            Object.ReferenceEquals(Maps[8], bindings.TupleNames) &&
+            Object.ReferenceEquals(Maps[9], bindings.LabeledTypes) &&
+            Object.ReferenceEquals(Maps[10], bindings.SiblingCallables) &&
+            Object.ReferenceEquals(Maps[11], bindings.ExactSourceTypes) &&
+            Object.ReferenceEquals(Maps[12], (object)bindings.SourceTypeDefinitions) &&
+            Object.ReferenceEquals(Maps[13], (object)bindings.SourceUnionDefinitions) &&
+            Object.ReferenceEquals(Maps[14], bindings.CapturedReceiverField) &&
+            Object.ReferenceEquals(Maps[15], bindings.CurrentInstance) &&
+            Object.ReferenceEquals(Maps[16], bindings.EnclosingTypeDefinition) &&
+            Object.ReferenceEquals(Maps[17], bindings.TypeParameterMap()) &&
+            Object.ReferenceEquals(Maps[18], bindings.Enums) &&
+            Object.ReferenceEquals(Maps[19], bindings.StructuralTypeReferences)
+    }
+
+    static func MapsOf(bindings: ColumnarFragmentBindings): object?[] {
+        maps := new object?[](20)
+        maps[0] = bindings.ParameterOrdinals
+        maps[1] = bindings.ParameterTypes
+        maps[2] = bindings.Locals
+        maps[3] = bindings.PlanLocals
+        maps[4] = bindings.LiftedLocals
+        maps[5] = bindings.BoxedCaptures
+        maps[6] = bindings.CapturedInstanceFields
+        maps[7] = bindings.ReceiverMembers
+        maps[8] = bindings.TupleNames
+        maps[9] = bindings.LabeledTypes
+        maps[10] = bindings.SiblingCallables
+        maps[11] = bindings.ExactSourceTypes
+        maps[12] = bindings.SourceTypeDefinitions
+        maps[13] = bindings.SourceUnionDefinitions
+        maps[14] = bindings.CapturedReceiverField
+        maps[15] = bindings.CurrentInstance
+        maps[16] = bindings.EnclosingTypeDefinition
+        maps[17] = bindings.TypeParameterMap()
+        maps[18] = bindings.Enums
+        maps[19] = bindings.StructuralTypeReferences
+        return maps
+    }
+
+    static func CountsOf(bindings: ColumnarFragmentBindings): int[] {
+        counts := new int[](14)
+        counts[0] = bindings.ParameterOrdinals.Count
+        counts[1] = bindings.ParameterTypes.Count
+        counts[2] = bindings.Locals.Count
+        counts[3] = bindings.PlanLocals.Count
+        counts[4] = bindings.LiftedLocals.Count
+        counts[5] = bindings.BoxedCaptures.Count
+        counts[6] = bindings.CapturedInstanceFields.Count
+        counts[7] = bindings.ReceiverMembers.Count
+        counts[8] = bindings.TypeParameterCount()
+        counts[9] = bindings.TupleNames.Count
+        counts[10] = bindings.LabeledTypes.Count
+        counts[11] = bindings.SiblingCallables.Count
+        counts[12] = bindings.ExactSourceTypes.Count
+        counts[13] = bindings.Enums.Count
+        return counts
+    }
+
+    static func FlagsOf(bindings: ColumnarFragmentBindings): int {
+        flags := 0
+        if bindings.ThisIsCapturedReceiver {
+            flags = flags + 1
+        }
+        if bindings.BlockingAwaitEnabled {
+            flags = flags + 2
+        }
+        if bindings.OverflowCheckingEnabled {
+            flags = flags + 4
+        }
+        return flags
     }
 }
