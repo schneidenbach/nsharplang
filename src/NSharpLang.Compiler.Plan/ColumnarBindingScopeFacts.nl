@@ -1507,6 +1507,22 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
             if headArguments.Length != argumentCanonicals.Count {
                 return false
             }
+            // AN UNBOUND ARGUMENT LIST NAMES THE DEFINITION ITSELF. `List<>` and `Dictionary<,>` — every
+            // argument omitted, which only a `typeof` operand can spell — are the head the arity walk
+            // above already selected, uninstantiated. A list that omits SOME arguments is not a type.
+            omittedArguments := 0
+            for argumentCanonical in argumentCanonicals {
+                if argumentCanonical.Length == 0 {
+                    omittedArguments += 1
+                }
+            }
+            if omittedArguments > 0 {
+                if omittedArguments != argumentCanonicals.Count {
+                    return false
+                }
+                result = headType
+                return true
+            }
             argumentTypes := new Type[](argumentCanonicals.Count)
             argumentIndex := 0
             while argumentIndex < argumentCanonicals.Count {
