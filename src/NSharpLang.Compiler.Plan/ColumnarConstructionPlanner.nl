@@ -340,6 +340,27 @@ class ColumnarConstructionPlanner {
         if IsSourceUnionType(targetType, bindings) {
             return false
         }
+        if nodes.ChildCount(candidate) == 2 && ColumnarDirectCallPlanner.IsDelegateValueType(targetType) {
+            argumentNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(candidate, 1))
+            if argumentNode >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(argumentNode)) {
+                // A delegate creation target-types its lambda exactly like a call argument.
+                // Only the state-machine planner owns these lambda bodies; the ordinary emitter
+                // handles its own closures and method groups.
+                if bindings == null || bindings.IteratorMoveNextEmitter == null {
+                    ownership = ColumnarDirectCallOwnership.NotOwned
+                    legacyWholeSubtreePlanning = true
+                    return false
+                }
+                facts := ColumnarDirectCallArgumentFacts.Empty(1)
+                facts.ArgumentNodes[0] = argumentNode
+                if !ColumnarDirectCallPlanner.AppendArgumentSlot(nodes, source, bindings, handles, plan, fragment, depth + 1, true, [targetType], [targetType], facts, 0) {
+                    return false
+                }
+                resultType = targetType
+                ownership = ColumnarDirectCallOwnership.Planned
+                return true
+            }
+        }
         if targetType.IsGenericType && !targetType.IsGenericTypeDefinition {
             if TryAppendClosedGenericConstruction(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType, out ownership, out legacyWholeSubtreePlanning) {
                 resultType = targetType

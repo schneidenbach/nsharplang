@@ -99,3 +99,11 @@ func findIndexByStaticRank(): int {
     things.Add(new Thing(7))
     return things.FindIndex(t => Ranker.Rank(t) == 1)
 }
+
+async func constructAsyncDelegate(): int {
+    run := new Func<int, Task<int>>(async value => {
+        await Task.Delay(1)
+        return value + 1
+    })
+    return await run(2)
+}

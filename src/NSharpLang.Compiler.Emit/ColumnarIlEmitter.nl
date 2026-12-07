@@ -27398,7 +27398,7 @@ sealed class ColumnarIlEmitter {
         // is its one argument converted to the delegate type, exactly as the analyzer typed it. The
         // delegate's metadata constructor is the runtime's `(object, IntPtr)` pair and is never a
         // candidate for a written argument, so the argument is emitted AS the delegate instead.
-        if (argCount == 1 && constructedType != typeof(MulticastDelegate) && typeof(MulticastDelegate).IsAssignableFrom(constructedType)) {
+        if (argCount == 1 && ColumnarDirectCallPlanner.IsDelegateValueType(constructedType)) {
             if (!EmitDeclaredCallArgument(Child(callIdx, 1), constructedType, true)) {
                 return false
             }

@@ -729,6 +729,11 @@ class AnalyzerConstruction {
             return
         }
 
+        if IsDelegateCreation(state.ConstructedType) {
+            ValidateDelegateCreation(state, node)
+            return
+        }
+
         // An earlier expression diagnostic owns an unknown argument. Every overload remains
         // provisionally applicable to it, so asking the ordinary binder to choose would manufacture
         // NL414 from missing evidence. Keep the constructor unset: required-member checking then
@@ -805,6 +810,24 @@ class AnalyzerConstruction {
             }
             reflectedIndex = reflectedIndex + 1
         }
+    }
+
+    func ValidateDelegateCreation(state: ConstructionState, node: NewExpression) {
+        target := state.ConstructedType
+        if state.ConstructorArgumentTypes.Count != 1 {
+            span := CreationTypeNameDiagnosticSpan(node)
+            diagnosticsValue.Report(ErrorCode.ConstructorError, "Creating a '" + TypeText(target) + "' delegate takes one argument", span.Line, span.Column, "Supply a lambda or method group that matches the delegate's signature.", span.Length)
+            return
+        }
+
+        actual := state.ConstructorArgumentTypes[0]
+        if BuiltInTypes.IsUnknown(actual) || assignabilityValue.IsAssignable(target, actual) {
+            return
+        }
+
+        argument := node.ConstructorArguments[0].Value
+        span := spansValue.GetExpressionDiagnosticSpan(argument)
+        diagnosticsValue.Report(ErrorCode.TypeMismatch, "Cannot create a '" + TypeText(target) + "' delegate from '" + TypeText(actual) + "'", span.Line, span.Column, "Supply a lambda or method group that matches the delegate's signature.", span.Length)
     }
 
     static func ReflectionConstructorTypeOverrides(constructedType: TypeInfo, reflectedOwner: Type): Dictionary<Type, TypeInfo>? {
@@ -990,7 +1013,7 @@ class AnalyzerConstruction {
         agreed: TypeInfo? = null
         found := false
 
-        constructedClrType :=clrTypeConversionValue.TryConvertTypeInfoToClrType(state.ConstructedType)
+        constructedClrType := clrTypeConversionValue.TryConvertTypeInfoToClrType(state.ConstructedType)
         if constructedClrType != null {
             reflectedConstructors := AnalyzerReflectionMemberProbe.ConstructorsOrEmpty(constructedClrType)
             for reflectedConstructor in reflectedConstructors {

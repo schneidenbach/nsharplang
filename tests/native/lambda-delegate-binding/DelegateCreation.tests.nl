@@ -52,3 +52,7 @@ test "a Comparison lambda over List<SourceType> types its parameters as the elem
     assert sortByFreeFunction() == 135
     assert findIndexByStaticRank() == 1
 }
+
+test "delegate creation in an async body targets the lambda (#320)" {
+    assert await constructAsyncDelegate() == 3
+}
