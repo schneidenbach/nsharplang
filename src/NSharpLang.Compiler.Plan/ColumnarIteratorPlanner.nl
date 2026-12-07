@@ -1302,8 +1302,17 @@ class ColumnarIteratorPlanner {
             if !ColumnarProgramInputBuilder.TryBuildExpressionNodeTable(part.Text, out parsedNodes, out parsedRoot) {
                 return false
             }
+            // A hole is read against the body's own source at its own position when that source holds
+            // it there, so bindings the analyzer recorded by offset (an overloaded call's selected
+            // declaration) are found for it.
+            holeSource := part.Text
+            holeStart := nodes.ValueStart(node) + part.Start
+            if part.Start >= 0 && holeStart + part.Text.Length <= source.Length && string.CompareOrdinal(source, holeStart, part.Text, 0, part.Text.Length) == 0 {
+                parsedNodes.PlaceAt(holeStart)
+                holeSource = source
+            }
             holeNodes[holeIndex] = ColumnarNodeTable.InheritBindingContext(parsedNodes, nodes)
-            holeSources[holeIndex] = part.Text
+            holeSources[holeIndex] = holeSource
             holeRoots[holeIndex] = parsedRoot
             holeIndex += 1
         }
@@ -3428,7 +3437,7 @@ class ColumnarIteratorBodyPlanner {
         while i < holeRoots.Length {
             holeType := typeof(int)
             if !AppendIteratorInterpolationHole(emit, holeNodes[i], holeSources[i], holeRoots[i], out holeType) || ColumnarCodePlanExecutor.IsVoidType(holeType) {
-                emit.Context.Decline("emit.iterator.interpolation-await", "interpolation hole '" + holeSources[i] + "' could not be lowered in an async iterator")
+                emit.Context.Decline("emit.iterator.interpolation-await", "interpolation hole '" + holeSources[i].Substring(holeNodes[i].SpanStart(holeRoots[i]), holeNodes[i].SpanLength(holeRoots[i])) + "' could not be lowered in an async iterator")
                 return false
             }
             valueTypes[i] = holeType

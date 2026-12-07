@@ -514,3 +514,17 @@ test "an unterminated literal inside a hole still declines the whole split" {
     quotedFormat := new List<ColumnarInterpolationPart>()
     assert !ColumnarInterpolationSplitter.TrySplit("$\"{value:\"X\"}\"", quotedFormat), "A quoted format specifier must not split."
 }
+
+test "the splitter accepts a one letter call hole and records where each hole starts" {
+    parts := new List<ColumnarInterpolationPart>()
+    assert ColumnarInterpolationSplitter.TrySplit("$\"a{w(x)}b{value}\"", parts)
+    assert parts.Count == 4
+    assert !parts[0].IsHole
+    assert parts[0].Start == -1
+    assert parts[1].IsHole
+    assert parts[1].Text == "w(x)"
+    assert parts[1].Start == 4
+    assert parts[3].IsHole
+    assert parts[3].Text == "value"
+    assert parts[3].Start == 11
+}

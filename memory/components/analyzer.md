@@ -2818,7 +2818,13 @@ groups. A source extension called inside a type body carries that type as `Sourc
 `ColumnarFreeFunctionScope` matches a receiver-style signature by declaration site alone. A source
 extension's `FunctionTypeInfo` carries the analysed file as `SourceFilePath`
 (`AnalyzerExtensionMethodResolution.SourceExtensionType`), without which the emitter cannot match it
-to a declaration. Pinned by `tests/native/free-function-overloads/BetterOverload.tests.nl`.
+to a declaration. The emitter's own contextual-delegate tiers for `x.f(lambda)`
+(`TryEmitContextual[Generic]ReceiverSiblingCall` and their preflight twins) read the same choice through
+`ColumnarIlEmitter.TryGetReceiverSiblingForCall`, never the view's primary declaration. An
+interpolation hole the emitter has to parse is placed at its own offsets in the file
+(`ColumnarNodeTable.PlaceAt`, fed by `ColumnarInterpolationPart.Start`), in function, member and
+iterator bodies alike, so `$"{w(a)}"` reads the analyzer's binding too. Pinned by
+`tests/native/free-function-overloads/BetterOverload.tests.nl`.
 
 ### Argument conversions in overload resolution (census 2026-09-13, CONV2/3 and CONV2/4)
 

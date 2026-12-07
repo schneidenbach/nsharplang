@@ -1,5 +1,6 @@
 namespace NSharpLang.FreeFunctionOverloads
 
+import System
 import System.Collections.Generic
 
 // #294: a call into a top-level overload group runs the BEST applicable overload, not the first
@@ -88,4 +89,78 @@ test "local and method-group uses select the best overload" {
     assert local == "int"
     assert "w=" + Widen(1) == "w=int"
     assert ApplyWiden(Widen) == "int"
+}
+
+// Receiver-style overload groups called with a LAMBDA argument. The lambda needs its delegate type
+// from the selected overload, so these calls take the emitter's contextual-delegate path, which
+// must run the analyzer's choice and not the first declaration.
+func Applied(this _value: long, _f: Func<long, long>): string => "long"
+func Applied(this _value: int, _f: Func<int, int>): string => "int"
+
+func Produced(this _value: long, _f: Func<int>): string => "long"
+func Produced(this _value: int, _f: Func<int>): string => "int"
+
+func Mapped<T>(this _value: T, _f: Func<T, T>): string => "generic"
+func Mapped(this _value: int, _f: Func<int, int>): string => "int"
+
+func Folded(this _value: int, _f: Func<int, int>): string => "int"
+func Folded(this _value: long, _f: Func<long, long>): string => "long"
+
+test "receiver-style overloads with a lambda argument run the best overload" {
+    one := 1
+    wide := 1L
+    assert one.Applied(v => v + 1) == "int"
+    assert wide.Applied(v => v + 1) == "long"
+    assert one.Produced(() => 3) == "int"
+    assert wide.Produced(() => 3) == "long"
+}
+
+test "a non-generic receiver-style overload with a lambda beats an earlier generic one" {
+    one := 1
+    text := "a"
+    assert one.Mapped(v => v + 1) == "int"
+    assert text.Mapped(v => v + "b") == "generic"
+}
+
+test "a later receiver-style overload with a lambda is reachable" {
+    one := 1
+    wide := 1L
+    assert wide.Folded(v => v + 1) == "long"
+    assert one.Folded(v => v + 1) == "int"
+}
+
+func V(_value: long): string => "long"
+func V(_value: int): string => "int"
+
+func U(value: int): int => value + 1
+
+func* InterpolatedWidenSequence(value: int): IEnumerable<string> {
+    yield $"{Widen(value)}/{V(2L)}"
+}
+
+class InterpolatingCaller {
+    func Describe(value: int): string => $"{Widen(value)}-{V(value)}"
+}
+
+test "an overloaded call inside an interpolation hole runs the best overload" {
+    one := 1
+    assert $"{Widen(one)}" == "int"
+    assert $"x{Widen(1L)}y{Widen(one)}" == "xlongyint"
+    assert $"{V(one)}" == "int"
+    assert $"{V(2L)}" == "long"
+    assert $"{Widen(one) + "!"}" == "int!"
+    assert $"{one.Applied(v => v + 1)}" == "int"
+    assert new InterpolatingCaller().Describe(one) == "int-int"
+    results := new List<string>()
+    for item in InterpolatedWidenSequence(one) {
+        results.Add(item)
+    }
+    assert results.Count == 1
+    assert results[0] == "int/long"
+}
+
+test "a one-letter call with one argument splits as an interpolation hole" {
+    one := 1
+    assert $"{U(one)}" == "2"
+    assert $"[{U(one)}]" == "[2]"
 }
