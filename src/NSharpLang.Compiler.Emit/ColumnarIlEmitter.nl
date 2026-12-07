@@ -2171,9 +2171,22 @@ sealed class ColumnarIlEmitter {
             if (_bodyRoot < 0) {
                 return false
             }
+            // A SNAPSHOT IS EXACT ONLY FOR A NAME NOTHING WRITES. What counts as a write depends on what
+            // the name holds: through a REFERENCE (`job.Output = v`) the object is written and the
+            // variable is not, so the snapshot still names the one object every reader sees; through
+            // a VALUE (`point.X = v`), or into a type parameter that may be one, the variable itself
+            // changes. See `ColumnarClosureBindingPlanner.IsAnyNameWritten`.
+            let snapshotSourceLocal: System.Reflection.Emit.LocalBuilder? = null
+            let snapshotSourceType: System.Type? = null
+            if (_locals.TryGetValue(captureName, out snapshotSourceLocal) && snapshotSourceLocal != null) {
+                snapshotSourceType = snapshotSourceLocal.LocalType
+            } else {
+                _paramTypes.TryGetValue(captureName, out snapshotSourceType)
+            }
+            memberWritesAreWrites := snapshotSourceType == null || snapshotSourceType.IsValueType || snapshotSourceType.IsGenericParameter || snapshotSourceType.IsByRef
             writtenCaptureNames := new SortedSet<string>(StringComparer.Ordinal)
             writtenCaptureNames.Add(captureName)
-            if (ColumnarClosureBindingPlanner.IsAnyNameWritten(_nodes, _source, _bodyRoot, writtenCaptureNames)) {
+            if (ColumnarClosureBindingPlanner.IsAnyNameWritten(_nodes, _source, _bodyRoot, writtenCaptureNames, memberWritesAreWrites)) {
                 return false
             }
             // written but unlifted (structural write / unliftable / pre-declaration use).
