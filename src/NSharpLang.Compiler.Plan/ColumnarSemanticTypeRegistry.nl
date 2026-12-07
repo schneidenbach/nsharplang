@@ -278,10 +278,11 @@ class ColumnarExactTypeResolver {
     }
 
     // Some canonical shapes have syntax-owned meaning before ordinary named-type resolution:
-    // `Func<...>` is parser sugar even when a source declaration is named Func, while a source
-    // declaration/alias claiming a BCL collection head makes that collection spelling terminally
-    // invalid for the retained emitter. Inspect the complete shape so an outer array, nullable,
-    // tuple, union, or generic cannot hide either rule from the exact resolver.
+    // `Func<...>` is parser sugar even when a source declaration is named Func. A source generic
+    // declared at the written arity is an ordinary source construction whatever its name, so
+    // `class Stack<T>` beside `import System.Collections.Generic` makes `Stack<R>` the source type
+    // (C#'s and the analyzer's lookup) and the retained selector assembles it. Inspect the complete
+    // shape so an outer array, nullable, tuple, union, or generic cannot hide a terminal argument.
     func TryClassifySyntaxOwnedShape(canonical: string, out terminalRejection: bool): bool {
         terminalRejection = false
         remaining := canonical
@@ -355,12 +356,6 @@ class ColumnarExactTypeResolver {
                 argumentCount += 1
             }
             sourceResolved := TryResolveSourceDeclarationName(TypeArityNames.Key(head, argumentCount), out exactHeadName, out sourceClaimed)
-            if IsCollectionSyntaxHead(head) {
-                if sourceResolved || sourceClaimed {
-                    terminalRejection = true
-                    return true
-                }
-            }
             // Modeled runtime families must flow through their retained admissibility checks.
             // Exact-only runtime families stay exact, then use the retained support predicate;
             // only an exact source generic may be assembled without either validation path.
@@ -890,10 +885,6 @@ class ColumnarExactTypeResolver {
             return false
         }
         return IsTypeParameterRoot(remaining, name)
-    }
-
-    static func IsCollectionSyntaxHead(name: string): bool {
-        return name == "List" || name == "Dictionary" || name == "SortedDictionary" || name == "HashSet" || name == "SortedSet" || name == "Stack"
     }
 
     static func SplitTopLevelPipes(canonical: string): List<string> {

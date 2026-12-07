@@ -369,16 +369,6 @@ class ColumnarCanonicalTypeResolver {
                 }
             }
 
-            if IsCollectionHeadShadowedByUserType(
-                canonical.Substring(0, genericOpen),
-                enumRegistry,
-                structRegistry,
-                unionRegistry
-            ) {
-                selected = ColumnarSelectedTypeReference.Missing(table)
-                return false
-            }
-
             if TrySelectClosedUserGeneric(
                 canonical,
                 genericOpen,
@@ -1131,16 +1121,6 @@ class ColumnarCanonicalTypeResolver {
                 }
             }
 
-            if IsCollectionHeadShadowedByUserType(
-                canonical.Substring(0, genericOpen),
-                enumRegistry,
-                structRegistry,
-                unionRegistry
-            ) {
-                selected = ColumnarSelectedTypeReference.Missing(table)
-                return false
-            }
-
             if TrySelectClosedUserGeneric(
                 canonical,
                 genericOpen,
@@ -1284,6 +1264,12 @@ class ColumnarCanonicalTypeResolver {
         return true
     }
 
+    // A SOURCE GENERIC OF THE WRITTEN ARITY WINS OVER AN IMPORTED ONE, and only of that arity. This
+    // is C#'s lookup (a type declared in the compilation's own namespace hides a using-imported
+    // type of the same name and arity) and the analyzer's: `class Stack<T>` beside
+    // `import System.Collections.Generic` makes every `Stack<X>` the source type, while a
+    // NON-generic `class Stack` leaves `Stack<int>` to the BCL definition. Both walks call this
+    // before any BCL family row, so neither can claim a head the source declares at that arity.
     static func TrySelectClosedUserGeneric(
         canonical: string,
         genericOpen: int,
@@ -2085,18 +2071,6 @@ class ColumnarCanonicalTypeResolver {
 
     static func IsSupportedByRefElementType(runtimeType: Type): bool {
         return !runtimeType.IsByRef && ColumnarTypeOfPlanner.IsSupportedType(runtimeType)
-    }
-
-    static func IsCollectionHeadShadowedByUserType(
-        headName: string,
-        enumRegistry: ColumnarSemanticRegistry<ColumnarEnumDef>,
-        structRegistry: ColumnarSemanticRegistry<ColumnarStructDef>,
-        unionRegistry: ColumnarSemanticRegistry<ColumnarUnionDef>
-    ): bool {
-        if headName != "List" && headName != "Dictionary" && headName != "SortedDictionary" && headName != "HashSet" && headName != "SortedSet" && headName != "Stack" && headName != "IReadOnlyList" {
-            return false
-        }
-        return enumRegistry.ContainsKey(headName) || structRegistry.ContainsKey(headName) || unionRegistry.ContainsKey(headName)
     }
 
     static func IsExactStringDictionaryEntryElement(runtimeType: Type): bool {

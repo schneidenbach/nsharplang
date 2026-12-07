@@ -1487,7 +1487,13 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
             headResolved := TryResolveExactExplicitTypeAtFile(sourceFileId, canonical.Substring(0, genericOpen), allowTypeParameters, bindings, activeAliases, depth + 1, out headType, out headClaimed)
             headHasExpectedArity := headResolved && headType.IsGenericTypeDefinition && headType.GetGenericArguments().Length == argumentCanonicals.Count
             if !headHasExpectedArity {
-                if headClaimed && !NamespaceAliasHeadAllowsMetadataArityRetry(sourceFileId, canonical.Substring(0, genericOpen)) && !SourceHeadDeclaredAtArity(sourceFileId, canonical.Substring(0, genericOpen), argumentCanonicals.Count) {
+                // A head that RESOLVED to a declaration of another arity does not own this
+                // spelling: name lookup is by name AND arity (C#, and the analyzer), so a
+                // non-generic `class Stack` leaves `Stack<int>` to the imported `Stack`1`. Only a
+                // head claimed WITHOUT a resolution (an ambiguity, a type parameter root) stays
+                // terminal here.
+                headResolvedAtOtherArity := headResolved && !headType.IsGenericParameter
+                if headClaimed && !headResolvedAtOtherArity && !NamespaceAliasHeadAllowsMetadataArityRetry(sourceFileId, canonical.Substring(0, genericOpen)) && !SourceHeadDeclaredAtArity(sourceFileId, canonical.Substring(0, genericOpen), argumentCanonicals.Count) {
                     claimed = true
                     return false
                 }
