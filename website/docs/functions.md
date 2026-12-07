@@ -2181,6 +2181,17 @@ or before a leading `.` or `?.`. The rule applies uniformly to top-level and loc
 methods, expression-bodied properties, and statement expressions; the continued line must remain
 part of the expression.
 
+Any other operator at the start of a line begins a new statement, so put the operator at the end
+of the line you are continuing:
+
+```n#
+total := price +
+    shipping        // one expression
+
+total := price
+    + shipping      // two statements: `total := price`, then `+shipping` (an error)
+```
+
 A `void` expression body **performs** its expression rather than returning it, so the expression
 must itself produce nothing:
 

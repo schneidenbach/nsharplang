@@ -7123,6 +7123,29 @@ class ColumnarParserRecovery {
         return multiLambdaResult
     }
 
+    // AN INFIX OPERATOR THAT OPENS A LINE OPENS A STATEMENT.
+    //
+    // Statements end at a line break, and the documented continuations are a line that ENDS in an
+    // operator wanting a right-hand side, or one that BEGINS with `.` or `?.` (functions.md,
+    // "Expression-Bodied Functions"). A line beginning with a binary operator is neither, so the
+    // expression on the line above ends there. Without this gate the token stream — which carries no
+    // line breaks of its own — read `print a` and a following line `-b` as `print a - b`, and printed
+    // a value nobody wrote. `-b` on its own line is now its own statement (NL313, it has no effect),
+    // and a leading operator that cannot begin an expression is a parse error: neither is silent.
+    //
+    // The line the operator is compared with is the line the left operand ENDS on (`TokenEndLine`), so
+    // an operator after a multi-line raw string on that string's closing line still continues it. An
+    // owed `>` from a split `>>` is the second half of a token already on this line.
+    func CheckInfixOperator(tokenType: TokenType): bool {
+        if !Check(tokenType) {
+            return false
+        }
+        if SplitGreaterDepth > 0 || Position == 0 {
+            return true
+        }
+        return Current().Line <= TokenEndLine(Previous())
+    }
+
     // ---- ternary (Parser.cs ParseTernaryExpression :4009) ----
     func ParseTernary(): ExprResult {
         expr := ParseNullCoalescing()
@@ -7182,7 +7205,7 @@ class ColumnarParserRecovery {
 
     func ParseNullCoalescing(): ExprResult {
         result := ParseLogicalOr()
-        while Check(TokenType.QuestionQuestion) {
+        while CheckInfixOperator(TokenType.QuestionQuestion) {
             opToken := Advance()
             // `x ?? throw e` — the FALLBACK may raise instead of producing a value, because the LEFT
             // side already decides what the expression is worth. `??` is the only operator that can
@@ -7201,7 +7224,7 @@ class ColumnarParserRecovery {
 
     func ParseLogicalOr(): ExprResult {
         result := ParseLogicalAnd()
-        while Check(TokenType.Or) {
+        while CheckInfixOperator(TokenType.Or) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7216,7 +7239,7 @@ class ColumnarParserRecovery {
 
     func ParseLogicalAnd(): ExprResult {
         result := ParseBitwiseOr()
-        while Check(TokenType.And) {
+        while CheckInfixOperator(TokenType.And) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7231,7 +7254,7 @@ class ColumnarParserRecovery {
 
     func ParseBitwiseOr(): ExprResult {
         result := ParseBitwiseXor()
-        while Check(TokenType.BitwiseOr) {
+        while CheckInfixOperator(TokenType.BitwiseOr) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7246,7 +7269,7 @@ class ColumnarParserRecovery {
 
     func ParseBitwiseXor(): ExprResult {
         result := ParseBitwiseAnd()
-        while Check(TokenType.BitwiseXor) {
+        while CheckInfixOperator(TokenType.BitwiseXor) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7261,7 +7284,7 @@ class ColumnarParserRecovery {
 
     func ParseBitwiseAnd(): ExprResult {
         result := ParseEquality()
-        while Check(TokenType.BitwiseAnd) {
+        while CheckInfixOperator(TokenType.BitwiseAnd) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7276,7 +7299,7 @@ class ColumnarParserRecovery {
 
     func ParseEquality(): ExprResult {
         result := ParseRelational()
-        while Check(TokenType.Equal) || Check(TokenType.NotEqual) {
+        while CheckInfixOperator(TokenType.Equal) || CheckInfixOperator(TokenType.NotEqual) {
             opToken := Advance()
             // Parser.cs :4134: Equal token → Equal, else NotEqual.
             op := BinaryOperator.Equal
@@ -7304,7 +7327,7 @@ class ColumnarParserRecovery {
     // peeled off before it).
     func ParseRelational(): ExprResult {
         result := ParseShift()
-        while Check(TokenType.Less) || Check(TokenType.LessEqual) || Check(TokenType.Greater) || Check(TokenType.GreaterEqual) || Check(TokenType.Is) || Check(TokenType.As) {
+        while CheckInfixOperator(TokenType.Less) || CheckInfixOperator(TokenType.LessEqual) || CheckInfixOperator(TokenType.Greater) || CheckInfixOperator(TokenType.GreaterEqual) || CheckInfixOperator(TokenType.Is) || CheckInfixOperator(TokenType.As) {
             if Check(TokenType.Is) {
                 // `expr is Type [name]` (Parser.cs :4140). The optional trailing identifier is the pattern
                 // variable; consuming it reports nothing. An IsExpression is anchored on the `is` token, so its
@@ -7373,7 +7396,7 @@ class ColumnarParserRecovery {
 
     func ParseShift(): ExprResult {
         result := ParseAdditive()
-        while Check(TokenType.LeftShift) || Check(TokenType.RightShift) {
+        while CheckInfixOperator(TokenType.LeftShift) || CheckInfixOperator(TokenType.RightShift) {
             opToken := Advance()
             // Parser.cs :4222: LeftShift token → LeftShift, else RightShift.
             op := BinaryOperator.LeftShift
@@ -7393,7 +7416,7 @@ class ColumnarParserRecovery {
 
     func ParseAdditive(): ExprResult {
         result := ParseMultiplicative()
-        while Check(TokenType.Plus) || Check(TokenType.Minus) {
+        while CheckInfixOperator(TokenType.Plus) || CheckInfixOperator(TokenType.Minus) {
             opToken := Advance()
             // Parser.cs :4237: Plus token → Add, else Subtract.
             op := BinaryOperator.Add
@@ -7415,7 +7438,7 @@ class ColumnarParserRecovery {
     // unreachable dead arm (the switch handles Star/Slash/Percent, exactly what the guard admits).
     func ParseMultiplicative(): ExprResult {
         result := ParseRange()
-        while Check(TokenType.Star) || Check(TokenType.Slash) || Check(TokenType.Percent) {
+        while CheckInfixOperator(TokenType.Star) || CheckInfixOperator(TokenType.Slash) || CheckInfixOperator(TokenType.Percent) {
             opToken := Advance()
             // Parser.cs :4256-4262: Star → Multiply, Slash → Divide, Percent → Modulo.
             op := BinaryOperator.Multiply
@@ -7465,7 +7488,7 @@ class ColumnarParserRecovery {
         }
 
         expr := ParseUnary()
-        if Check(TokenType.DotDot) {
+        if CheckInfixOperator(TokenType.DotDot) {
             opToken := Advance()
             startNode := expr.Node
             endNode: Expression? = null
@@ -8644,8 +8667,15 @@ class ColumnarParserRecovery {
             return ParseReservedWordAsName()
         }
 
-        // Terminal: an unexpected token where an expression was required (Parser.cs :4813).
-        Report(ErrorCode.UnexpectedToken, "Unexpected token '" + Current().Value + "' in expression", line, column, "I was parsing an expression and found '" + Current().Value + "', which I don't know how to handle here.", "Expressions can be literals (numbers, strings), identifiers, or operators. Check your syntax.", null, Current().Value.Length)
+        // Terminal: an unexpected token where an expression was required (Parser.cs :4813). An operator
+        // that opens its line here is almost always a binary operator written as a continuation (`* b` under
+        // `c := a`): a line break ends the statement unless the line before ends with the operator, so
+        // the hint says where to move it.
+        unexpectedHint := "Expressions can be literals (numbers, strings), identifiers, or operators. Check your syntax."
+        if Position > 0 && ParserTokenFacts.IsOperator(Current().Type) && Current().Line > TokenEndLine(Previous()) {
+            unexpectedHint = "A line that starts with an operator begins a new statement. To continue the expression from the line above, end that line with the operator instead."
+        }
+        Report(ErrorCode.UnexpectedToken, "Unexpected token '" + Current().Value + "' in expression", line, column, "I was parsing an expression and found '" + Current().Value + "', which I don't know how to handle here.", unexpectedHint, null, Current().Value.Length)
 
         if ShouldSkipUnexpectedExpressionToken() {
             Advance()

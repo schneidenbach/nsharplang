@@ -504,6 +504,18 @@ match value {
 }
 ```
 
+### A leading binary operator starts a statement (#431)
+
+The documented continuation rule (website/docs/functions.md) continues an expression across a line
+break only AFTER `=>` or an operator, or BEFORE a leading `.`/`?.`. Both front ends stop the binary
+climb at an infix operator that opens a line: the recovery parser through `CheckInfixOperator`
+(every binary level, `is`/`as`, `??` and the infix `..`; not inside a split `>>` generic close), the
+columnar kernel through `ParserTokenBeginsLine` in `ParseBinaryExpressionNode`, the is/as arm and
+the range arm. The rule holds inside parentheses too. `print a` / `-b` is therefore two statements
+(the second is NL313), and `c := a` / `* b` is NL101 with a hint to move the operator up. The
+formatter prints from the AST and so agrees. The ternary `?` is not gated. Pinned by the `#431` rows
+of `ColumnarParserStatements.tests.nl`.
+
 ## Error Recovery
 
 Parser uses `Consume()` / `Expect()`-style helpers:
