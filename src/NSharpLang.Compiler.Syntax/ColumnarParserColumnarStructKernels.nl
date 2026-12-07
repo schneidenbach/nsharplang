@@ -150,22 +150,6 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
         return -1
     }
 
-    if isReference == 0 {
-        instanceFieldCount := 0
-        fieldSlot := 0
-        while fieldSlot < fieldCount {
-            if !ColumnarStructFieldFlagIsStatic(outputs.FieldStaticFlags[fieldSlot]) {
-                instanceFieldCount = instanceFieldCount + 1
-            }
-
-            fieldSlot = fieldSlot + 1
-        }
-
-        if instanceFieldCount == 0 {
-            return -1
-        }
-    }
-
     i := 0
     if typeParamCount > 0 {
         while i < fieldCount {
