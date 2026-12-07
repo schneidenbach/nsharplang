@@ -487,3 +487,53 @@ class EnumHost {
         return $"{Current}"
     }
 }
+
+class NumericChoiceAttribute: Attribute {
+    Which: string
+    Value: int
+
+    constructor(value: byte) {
+        Which = "byte"
+        Value = value
+    }
+
+    constructor(value: int) {
+        Which = "int"
+        Value = value
+    }
+}
+
+class ConstantPayloadAttribute: Attribute {
+    Value: object
+    Number: double
+
+    constructor(value: object, number: double) {
+        Value = value
+        Number = number
+    }
+}
+
+class AttributeConstants {
+    const Code: int = 7
+}
+
+[NumericChoice(1000)]
+class WideAttributeArgument {}
+
+[NumericChoice(7)]
+class SmallAttributeArgument {}
+
+[NumericChoice(AttributeConstants.Code)]
+class ConstantAttributeArgument {}
+
+[ConstantPayload(1.5f, 18446744073709551615)]
+class FloatAttributeArgument {}
+
+[ConstantPayload(18446744073709551615, AttributeConstants.Code)]
+class UnsignedAttributeArgument {}
+
+[Typed(typeof(Target[]), null, null)]
+class TypeArrayAttributeArgument {}
+
+[Typed(typeof(System.Collections.Generic.List<Target>), [], null)]
+class TypeGenericAttributeArgument {}

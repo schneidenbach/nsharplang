@@ -24,6 +24,7 @@ enum ColumnarAttributeArgumentKind {
     NullLiteral,
     TypeOf,
     MemberPath,
+    MetadataConstant,
     ArrayLiteral,
     Negate,
     BitwiseNot,
@@ -41,11 +42,15 @@ class ColumnarAttributeArgumentNode {
     Kind: ColumnarAttributeArgumentKind
     Text: string
     Children: List<ColumnarAttributeArgumentNode>
+    ConstantValue: object?
+    ConstantType: Type?
 
     constructor(kind: ColumnarAttributeArgumentKind, text: string) {
         Kind = kind
         Text = text
         Children = new List<ColumnarAttributeArgumentNode>()
+        ConstantValue = null
+        ConstantType = null
     }
 
     static func Unary(kind: ColumnarAttributeArgumentKind, operand: ColumnarAttributeArgumentNode): ColumnarAttributeArgumentNode {

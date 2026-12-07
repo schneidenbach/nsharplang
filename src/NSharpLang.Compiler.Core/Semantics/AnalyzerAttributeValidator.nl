@@ -1581,6 +1581,7 @@ class AnalyzerAttributeValidator {
     static SourceMemberNotFound: int => 0
     static SourceMemberMatched: int => 1
     static SourceMemberUndecidable: int => 2
+    static SourceMemberAmbiguous: int => 3
 
     func ValidateSourceAttributeArguments(attribute: AttributeNode, sourceType: TypeInfo, argumentInfos: List<AttributeArgumentValidationInfo>) {
         displayName := GetSourceAttributeDisplayName(sourceType)
@@ -1606,8 +1607,11 @@ class AnalyzerAttributeValidator {
             return
         }
 
-        if MeasureSourceAttributeConstructors(sourceType, positionalArguments) == AnalyzerAttributeValidator.SourceMemberNotFound {
+        outcome := MeasureSourceAttributeConstructors(sourceType, positionalArguments)
+        if outcome == AnalyzerAttributeValidator.SourceMemberNotFound {
             ReportNoMatchingAttributeConstructorOn(attribute, displayName, positionalArguments)
+        } else if outcome == AnalyzerAttributeValidator.SourceMemberAmbiguous {
+            ReportAmbiguousAttributeConstructor(attribute, displayName)
         }
     }
 
@@ -1720,6 +1724,8 @@ class AnalyzerAttributeValidator {
             return AnalyzerAttributeValidator.SourceMemberUndecidable
         }
 
+        signatures := new List<Type[]>()
+        omittedCounts := new List<int>()
         candidateCount := 0
         for member in shape.DeclaredMembers {
             if member.Kind != DeclaredMemberKind.Constructor {
@@ -1727,9 +1733,14 @@ class AnalyzerAttributeValidator {
             }
 
             candidateCount = candidateCount + 1
-            outcome := MeasureSourceConstructorSignature(classType, member.ParameterNames, member.ParameterTypes, member.RequiredParameterCount, positionalArguments)
-            if outcome != AnalyzerAttributeValidator.SourceMemberNotFound {
+            matchedTypes := new Type[](positionalArguments.Count)
+            outcome := MeasureSourceConstructorSignature(classType, member.ParameterNames, member.ParameterTypes, member.RequiredParameterCount, positionalArguments, matchedTypes)
+            if outcome == AnalyzerAttributeValidator.SourceMemberUndecidable {
                 return outcome
+            }
+            if outcome == AnalyzerAttributeValidator.SourceMemberMatched {
+                signatures.Add(matchedTypes)
+                omittedCounts.Add(member.ParameterTypes.Length - positionalArguments.Count)
             }
         }
 
@@ -1748,9 +1759,14 @@ class AnalyzerAttributeValidator {
                 primaryNames[index] = shape.PrimaryParameters[index].Name
                 index = index + 1
             }
-            outcome := MeasureSourceConstructorSignature(classType, primaryNames, primaryTypes, primaryTypes.Length, positionalArguments)
-            if outcome != AnalyzerAttributeValidator.SourceMemberNotFound {
+            matchedTypes := new Type[](positionalArguments.Count)
+            outcome := MeasureSourceConstructorSignature(classType, primaryNames, primaryTypes, primaryTypes.Length, positionalArguments, matchedTypes)
+            if outcome == AnalyzerAttributeValidator.SourceMemberUndecidable {
                 return outcome
+            }
+            if outcome == AnalyzerAttributeValidator.SourceMemberMatched {
+                signatures.Add(matchedTypes)
+                omittedCounts.Add(0)
             }
         }
 
@@ -1758,14 +1774,14 @@ class AnalyzerAttributeValidator {
             return AnalyzerAttributeValidator.SourceMemberMatched
         }
 
-        return AnalyzerAttributeValidator.SourceMemberNotFound
+        return MeasureApplicableAttributeConstructors(positionalArguments, signatures, omittedCounts)
     }
 
     // AN OMITTED ARGUMENT IS THE PARAMETER'S DEFAULT. `[Mark]` on `MarkAttribute(level: int = 1)`
     // calls the one-parameter constructor and the blob carries the declared default, exactly as the
     // same call written in code does — so the arity test is a RANGE, from the required count to the
     // full one, and only the arguments the source wrote are measured against their parameters.
-    func MeasureSourceConstructorSignature(owner: TypeInfo, parameterNames: string[], parameterTypes: TypeReference[], declaredRequiredCount: int, positionalArguments: List<AttributeArgumentValidationInfo>): int {
+    func MeasureSourceConstructorSignature(owner: TypeInfo, parameterNames: string[], parameterTypes: TypeReference[], declaredRequiredCount: int, positionalArguments: List<AttributeArgumentValidationInfo>, matchedTypes: Type[]): int {
         requiredCount := declaredRequiredCount
         if requiredCount < 0 || requiredCount > parameterTypes.Length {
             requiredCount = parameterTypes.Length
@@ -1777,6 +1793,7 @@ class AnalyzerAttributeValidator {
 
         claimed := new bool[](parameterTypes.Length)
         nextPositional := 0
+        argumentIndex := 0
         for positionalArgument in positionalArguments {
             parameterIndex := AttributeConstructorParameterSlot(parameterNames, claimed, positionalArgument.Name, nextPositional)
             if positionalArgument.Name == null {
@@ -1791,6 +1808,8 @@ class AnalyzerAttributeValidator {
                 return AnalyzerAttributeValidator.SourceMemberUndecidable
             }
 
+            matchedTypes[argumentIndex] = parameterClrType
+            argumentIndex += 1
             if !IsAttributeArgumentCompatibleValue(parameterClrType, positionalArgument) {
                 return AnalyzerAttributeValidator.SourceMemberNotFound
             }
@@ -1856,8 +1875,11 @@ class AnalyzerAttributeValidator {
             return
         }
 
-        if !HasMatchingAttributeConstructor(attributeType, positionalArguments) {
+        outcome := MeasureClrAttributeConstructors(attributeType, positionalArguments)
+        if outcome == AnalyzerAttributeValidator.SourceMemberNotFound {
             ReportNoMatchingAttributeConstructor(attribute, attributeType, positionalArguments)
+        } else if outcome == AnalyzerAttributeValidator.SourceMemberAmbiguous {
+            ReportAmbiguousAttributeConstructor(attribute, GetAttributeDisplayName(attributeType))
         }
     }
 
@@ -1901,10 +1923,13 @@ class AnalyzerAttributeValidator {
         return false
     }
 
-    // ANY public constructor of the right arity whose parameters all accept the arguments. The FIRST
-    // match wins and no further constructor is measured, which matches the metadata question being
-    // asked — "can this attribute be constructed?" — rather than overload resolution's.
     static func HasMatchingAttributeConstructor(attributeType: Type, positionalArguments: List<AttributeArgumentValidationInfo>): bool {
+        return MeasureClrAttributeConstructors(attributeType, positionalArguments) != AnalyzerAttributeValidator.SourceMemberNotFound
+    }
+
+    static func MeasureClrAttributeConstructors(attributeType: Type, positionalArguments: List<AttributeArgumentValidationInfo>): int {
+        signatures := new List<Type[]>()
+        omittedCounts := new List<int>()
         instanceFlags := BindingFlags.Public | BindingFlags.Instance
         constructors := attributeType.GetConstructors(instanceFlags)
         for constructor in constructors {
@@ -1922,6 +1947,8 @@ class AnalyzerAttributeValidator {
                 nameIndex += 1
             }
             nextPositional := 0
+            matchedTypes := new Type[](positionalArguments.Count)
+            argumentIndex := 0
             for argumentInfo in positionalArguments {
                 parameterIndex := AttributeConstructorParameterSlot(names, claimed, argumentInfo.Name, nextPositional)
                 if argumentInfo.Name == null {
@@ -1933,6 +1960,8 @@ class AnalyzerAttributeValidator {
                 }
                 claimed[parameterIndex] = true
                 parameter := parameters[parameterIndex]
+                matchedTypes[argumentIndex] = parameter.ParameterType
+                argumentIndex += 1
                 if !IsAttributeArgumentCompatibleValue(parameter.ParameterType, argumentInfo) {
                     matches = false
                     break
@@ -1948,11 +1977,12 @@ class AnalyzerAttributeValidator {
             }
 
             if matches {
-                return true
+                signatures.Add(matchedTypes)
+                omittedCounts.Add(parameters.Length - positionalArguments.Count)
             }
         }
 
-        return false
+        return MeasureApplicableAttributeConstructors(positionalArguments, signatures, omittedCounts)
     }
 
     static func AttributeConstructorParameterSlot(parameterNames: string[], claimed: bool[], argumentName: string?, nextPositional: int): int {
@@ -1971,6 +2001,91 @@ class AnalyzerAttributeValidator {
             index += 1
         }
         return -1
+    }
+
+    static func MeasureApplicableAttributeConstructors(arguments: List<AttributeArgumentValidationInfo>, signatures: List<Type[]>, omittedCounts: List<int>): int {
+        if signatures.Count == 0 {
+            return AnalyzerAttributeValidator.SourceMemberNotFound
+        }
+        argumentTypes := new Type?[](arguments.Count)
+        index := 0
+        for argument in arguments {
+            if !argument.IsNull {
+                argumentTypes[index] = argument.ClrType
+            }
+            index += 1
+        }
+        best := BestAttributeConstructor(argumentTypes, signatures, omittedCounts)
+        return best >= 0 ? AnalyzerAttributeValidator.SourceMemberMatched : AnalyzerAttributeValidator.SourceMemberAmbiguous
+    }
+
+    // Candidate parameter types are in written argument order, including reordered named arguments.
+    // A candidate must beat every other viable candidate to be the unique best member.
+    static func BestAttributeConstructor(argumentTypes: Type?[], signatures: List<Type[]>, omittedCounts: List<int>): int {
+        count := signatures.Count
+        comparisons := new int[](count * count)
+        left := 0
+        while left < count {
+            right := left + 1
+            while right < count {
+                verdict := CompareAttributeConstructors(argumentTypes, signatures[left], signatures[right], omittedCounts[left], omittedCounts[right])
+                comparisons[left * count + right] = verdict
+                comparisons[right * count + left] = -verdict
+                right += 1
+            }
+            left += 1
+        }
+        best := AnalyzerOverloadSpecificity.FindMaximalIndexes(comparisons, count)
+        return best.Count == 1 ? best[0] : -1
+    }
+
+    static func CompareAttributeConstructors(argumentTypes: Type?[], left: Type[], right: Type[], leftOmitted: int, rightOmitted: int): int {
+        verdicts := new List<int>()
+        sawPreference := false
+        index := 0
+        while index < argumentTypes.Length {
+            actual := argumentTypes[index]
+            leftName := left[index].FullName
+            rightName := right[index].FullName
+            actualName: string? = null
+            if actual != null {
+                actualName = actual.FullName
+            }
+            leftIdentity := actualName != null && actualName == leftName
+            rightIdentity := actualName != null && actualName == rightName
+            leftConverts := AttributeTargetConverts(left[index], right[index])
+            rightConverts := AttributeTargetConverts(right[index], left[index])
+            verdict := AnalyzerOverloadSpecificity.CompareConversionTargets(leftIdentity, rightIdentity, leftConverts, rightConverts)
+            if verdict == 0 {
+                if IsSignedAttributeInteger(leftName) && IsUnsignedAttributeInteger(rightName) {
+                    verdict = -1
+                } else if IsUnsignedAttributeInteger(leftName) && IsSignedAttributeInteger(rightName) {
+                    verdict = 1
+                }
+            }
+            sawPreference = sawPreference || verdict != 0
+            verdicts.Add(verdict)
+            index += 1
+        }
+        if sawPreference {
+            return AnalyzerOverloadSpecificity.FoldArgumentVerdicts(verdicts)
+        }
+        if leftOmitted == 0 && rightOmitted > 0 {
+            return -1
+        }
+        return rightOmitted == 0 && leftOmitted > 0 ? 1 : 0
+    }
+
+    static func AttributeTargetConverts(source: Type, target: Type): bool {
+        return source.FullName == target.FullName || target.FullName == "System.Object" || AnalyzerConversionFacts.IsImplicitNumericReflectionConversion(source, target) || target.IsAssignableFrom(source)
+    }
+
+    static func IsSignedAttributeInteger(name: string?): bool {
+        return name == "System.SByte" || name == "System.Int16" || name == "System.Int32" || name == "System.Int64"
+    }
+
+    static func IsUnsignedAttributeInteger(name: string?): bool {
+        return name == "System.Byte" || name == "System.UInt16" || name == "System.UInt32" || name == "System.UInt64"
     }
 
     // HOW MANY ARGUMENTS A METADATA SIGNATURE INSISTS ON. Optional parameters are trailing by
@@ -2155,7 +2270,7 @@ class AnalyzerAttributeValidator {
             return true
         }
 
-        if MatchesRuntimeEnumUnderlyingType(parameterType, argumentType) {
+        if AnalyzerConversionFacts.IsImplicitNumericReflectionConversion(argumentType, parameterType) || MatchesRuntimeEnumUnderlyingType(parameterType, argumentType) {
             return true
         }
 
@@ -2237,6 +2352,11 @@ class AnalyzerAttributeValidator {
     // THE CONSTRUCTOR REFUSAL ANCHORS ON THE FIRST POSITIONAL ARGUMENT when there is one, and on the
     // attribute itself when there is none — `[Attr]` on an attribute with no parameterless
     // constructor has no argument to point at.
+    func ReportAmbiguousAttributeConstructor(attribute: AttributeNode, attributeDisplayName: string) {
+        span := AnalyzerDiagnosticSpanFacts.GetAttributeTypeDiagnosticSpan(attribute)
+        diagnostics.Report(ErrorCode.AmbiguousCall, "More than one constructor of attribute '" + attributeDisplayName + "' matches these arguments", span.Line, span.Column, "Use arguments that select a single constructor.", span.Length)
+    }
+
     func ReportNoMatchingAttributeConstructor(attribute: AttributeNode, attributeType: Type, positionalArguments: List<AttributeArgumentValidationInfo>) {
         ReportNoMatchingAttributeConstructorOn(attribute, GetAttributeDisplayName(attributeType), positionalArguments)
     }

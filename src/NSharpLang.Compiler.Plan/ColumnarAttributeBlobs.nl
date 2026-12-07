@@ -189,10 +189,10 @@ class ColumnarAttributeBlobs {
     }
 
     static func WriteUInt32(blob: List<byte>, value: int) {
-        Append(blob, value % 256)
-        Append(blob, (value / 256) % 256)
-        Append(blob, (value / 65536) % 256)
-        Append(blob, (value / 16777216) % 256)
+        Append(blob, value & 255)
+        Append(blob, (value >> 8) & 255)
+        Append(blob, (value >> 16) & 255)
+        Append(blob, (value >> 24) & 255)
     }
 
     // NumNamed is a plain UInt16, little-endian -- not a compressed integer.

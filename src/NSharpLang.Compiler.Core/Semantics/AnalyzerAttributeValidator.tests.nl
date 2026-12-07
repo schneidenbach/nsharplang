@@ -2229,3 +2229,26 @@ test "a camelCase member of a class is a field, and refuses a property-only attr
     assert harness.Errors.Count == 1
     assert harness.Errors[0].Message == "Attribute 'MarkerAttribute' cannot be applied to a field — it is declared for properties"
 }
+
+test "crossed attribute constructor conversions report ambiguity at the attribute name" {
+    left := new TypeReference[](2)
+    left[0] = AttrSimple("int")
+    left[1] = AttrSimple("long")
+    right := new TypeReference[](2)
+    right[0] = AttrSimple("long")
+    right[1] = AttrSimple("int")
+    members := new DeclaredMemberInfo[](2)
+    members[0] = AttrSourceConstructor("MarkerAttribute", left)
+    members[1] = AttrSourceConstructor("MarkerAttribute", right)
+    harness := AttrSourceHarness(members)
+    arguments := AttrArgs()
+    AttrArg(arguments, AttrInt("1"), null)
+    AttrArg(arguments, AttrInt("2"), null)
+
+    harness.Validator.ValidateAttributeArguments(AttrNodes(AttrNode("Marker", arguments)))
+
+    assert harness.Errors.Count == 1
+    assert harness.Errors[0].Code == ErrorCode.AmbiguousCall
+    assert harness.Errors[0].Line == 3
+    assert harness.Errors[0].Column == 1
+}
