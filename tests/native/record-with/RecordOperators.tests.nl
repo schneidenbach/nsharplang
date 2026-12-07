@@ -72,6 +72,26 @@ test "reference record equality operators compare values" {
     assert (a == b) == a.Equals(b)
 }
 
+func* CompareRecordsInIterator(left: OperatorPoint, right: OperatorPoint, pixel: OperatorPixel): IEnumerable<bool> {
+    yield left == right
+    different := left != right
+    yield different
+    yield pixel == new OperatorPixel { X: 1 }
+}
+
+test "iterator yields and locals use record equality operators" {
+    left := new OperatorPoint { X: 1, Y: 2 }
+    right := new OperatorPoint { X: 1, Y: 2 }
+    results := new List<bool>()
+    for result in CompareRecordsInIterator(left, right, new OperatorPixel { X: 1 }) {
+        results.Add(result)
+    }
+    assert results.Count == 3
+    assert results[0]
+    assert !results[1]
+    assert results[2]
+}
+
 test "reference record equality operators handle null on either side" {
     a := new OperatorPoint { X: 1, Y: 2 }
     n: OperatorPoint? = null
@@ -95,6 +115,12 @@ test "a base and a derived record are never equal under == in either order" {
     assert dog == sameDog
     assert !(dog == olderDog)
     assert animal == new OperatorAnimal { }
+
+    concreteDog := new OperatorDog { Age: 3 }
+    assert dog == concreteDog
+    assert concreteDog == dog
+    assert !(dog != concreteDog)
+    assert animal != concreteDog
 }
 
 test "record struct equality operators compare values" {
@@ -163,10 +189,28 @@ record OperatorPermutedDerived<U, W> : OperatorGenericBase<W> {
     X: U
 }
 
+record OperatorTransitiveDerived : OperatorPermutedDerived<string, int> {
+    Y: int
+}
+
 test "a record derived from a generic base record prints the base members closed over its arguments" {
     assert new OperatorClosedDerived { W: 2 }.ToString() == "OperatorClosedDerived { V = 0, W = 2 }"
     assert new OperatorPermutedDerived<string, int> { X: "x" }.ToString() == "OperatorPermutedDerived { V = 0, X = x }"
     assert new OperatorPermutedDerived<int, string> { X: 4 }.ToString() == "OperatorPermutedDerived { V = , X = 4 }"
+    assert new OperatorTransitiveDerived { Y: 2 }.ToString() == "OperatorTransitiveDerived { V = 0, X = , Y = 2 }"
+}
+
+record OperatorTextOverload {
+    X: int
+
+    func ToString(_prefix: string): string => _prefix + X.ToString()
+}
+
+test "a ToString overload coexists with the generated record override" {
+    value := new OperatorTextOverload { X: 2 }
+    assert value.ToString() == "OperatorTextOverload { X = 2 }"
+    assert $"{value}" == "OperatorTextOverload { X = 2 }"
+    assert value.ToString("x=") == "x=2"
 }
 
 record OperatorCustomEquals {

@@ -264,10 +264,10 @@ class AnalyzerMemberResolution {
                     return BuiltInTypes.Int
                 }
                 if memberName == "add" {
-                    return CreateSoaIntrinsic("add", BuiltInTypes.Int)
+                    return CreateParameterlessIntrinsic("add", BuiltInTypes.Int)
                 }
                 if memberName == "clear" {
-                    return CreateSoaIntrinsic("clear", BuiltInTypes.Void)
+                    return CreateParameterlessIntrinsic("clear", BuiltInTypes.Void)
                 }
                 if memberName == "ensureCapacity" {
                     return CreateSoaIntrinsicWithParameter("ensureCapacity", BuiltInTypes.Void, "capacity", BuiltInTypes.Int)
@@ -542,6 +542,9 @@ class AnalyzerMemberResolution {
             }
 
             declaredFunctionMember := ResolveDeclaredFunctionMember(sourceShape.DeclaredMembers, memberName, sourceGenericSubstitution, sourceShape.Owner)
+            if !includeStaticMembers && memberName == "ToString" && sourceShape.Owner as RecordTypeInfo != null {
+                declaredFunctionMember = IncludeRecordToString(declaredFunctionMember)
+            }
             mismatchedDeclaredFunctionMember: TypeInfo? = null
             if declaredFunctionMember != null {
                 resolvedFunctionMember := declaredFunctionMember
@@ -635,7 +638,7 @@ class AnalyzerMemberResolution {
             // so it is typed as the `string` it returns rather than as `object.ToString()`'s `string?`
             // — the same signature shape the nullable members are modelled with.
             if memberName == "ToString" {
-                return CreateSoaIntrinsic("ToString", BuiltInTypes.String)
+                return CreateParameterlessIntrinsic("ToString", BuiltInTypes.String)
             }
 
             anonymousObjectMember: TypeInfo = BuiltInTypes.Unknown
@@ -1329,6 +1332,32 @@ class AnalyzerMemberResolution {
         return member.TypeParameters.Length == member.TypeParameterCount && member.RequiredParameterCount >= 0 && member.RequiredParameterCount <= member.ParameterCount && member.ParameterNames.Length == member.ParameterCount && member.ParameterTypes.Length == member.ParameterCount && member.ParameterModifiers.Length == member.ParameterCount
     }
 
+    static func IncludeRecordToString(declaredMember: TypeInfo?): TypeInfo {
+        generated := CreateParameterlessIntrinsic("ToString", BuiltInTypes.String)
+        if declaredMember == null {
+            return generated
+        }
+
+        functions := new List<FunctionTypeInfo>()
+        single := declaredMember as FunctionTypeInfo
+        if single != null {
+            functions.Add(single)
+        } else {
+            group := declaredMember as NSharpMethodGroupInfo
+            if group == null {
+                return declaredMember
+            }
+            functions = NSharpMethodGroupInfoFactory.GetFunctions(group)
+        }
+        for function in functions {
+            if function.SourceParameterCount == 0 && FunctionHasArity(function, 0) {
+                return declaredMember
+            }
+        }
+        functions.Add(generated)
+        return NSharpMethodGroupInfoFactory.FromFunctions(functions)
+    }
+
     // `existing` WITH `object`'s PUBLIC INSTANCE METHODS OF THIS NAME JOINED TO IT, for a receiver whose
     // static type is an interface. Interface members hide a base member only by SIGNATURE, so an
     // `IFormattable` receiver keeps `object.ToString()` beside `ToString(string, IFormatProvider)`,
@@ -1627,7 +1656,7 @@ class AnalyzerMemberResolution {
     // `ensureCapacity` and `copyRow` have no declaration anywhere to resolve against — their
     // signatures are synthesised here and exist nowhere else. The three arities are spelled out
     // rather than defaulted because the intrinsics are a closed set of exactly these shapes.
-    static func CreateSoaIntrinsic(syntheticName: string, returnType: TypeInfo): FunctionTypeInfo {
+    static func CreateParameterlessIntrinsic(syntheticName: string, returnType: TypeInfo): FunctionTypeInfo {
         result := new FunctionTypeInfo()
         result.SyntheticName = syntheticName
         result.ParameterNames = new List<string>()

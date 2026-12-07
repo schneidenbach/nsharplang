@@ -425,8 +425,16 @@ class ColumnarRecordValueMemberPlanner {
     // `ToString` keeps it, and a record with a member whose type cannot be boxed (a pointer or a
     // by-ref) keeps `object.ToString` rather than printing part of itself.
     static func EmitRecordToString(def: ColumnarStructDef) {
-        if def.Methods.ContainsKey("ToString") || def.MethodOverloads.ContainsKey("ToString") {
-            return
+        overloads := new List<ColumnarInstanceMethodDef>()
+        if def.MethodOverloads.ContainsKey("ToString") {
+            overloads = def.MethodOverloads["ToString"]
+        } else if def.Methods.ContainsKey("ToString") {
+            overloads.Add(def.Methods["ToString"])
+        }
+        for candidate in overloads {
+            if candidate.ParamTypes.Length == 0 && !candidate.Builder.IsGenericMethod {
+                return
+            }
         }
 
         names := new List<string>()
@@ -485,9 +493,10 @@ class ColumnarRecordValueMemberPlanner {
         il.Emit(OpCodes.Ret)
 
         definition := new ColumnarInstanceMethodDef(method, new Type[](0), new int[](0), typeof(string))
-        overloads := new List<ColumnarInstanceMethodDef>()
         overloads.Add(definition)
-        def.Methods["ToString"] = definition
+        if !def.Methods.ContainsKey("ToString") {
+            def.Methods["ToString"] = definition
+        }
         def.MethodOverloads["ToString"] = overloads
     }
 
@@ -495,17 +504,6 @@ class ColumnarRecordValueMemberPlanner {
     // RECORD's members come first, read through the same `this`; a generic base is read through the
     // instantiation the derived record names. Answers false when a member's type cannot be printed.
     static func CollectPrintedMembers(def: ColumnarStructDef, selfType: Type, names: List<string>, members: List<MemberInfo>, memberTypes: List<Type>): bool {
-        baseDef := def.BaseDef
-        if baseDef != null && baseDef.IsRecord {
-            baseType := def.Builder.BaseType
-            if baseType == null || (baseDef.GenericParameters != null) != baseType.IsGenericType {
-                return false
-            }
-            if !CollectPrintedMembers(baseDef, baseType, names, members, memberTypes) {
-                return false
-            }
-        }
-
         closed := def.GenericParameters != null
         // A generic record's members are read through `selfType`, so their types are the declared ones
         // closed over `selfType`'s arguments: `V: T` read through `Base<int>` is an `int`, and through
@@ -520,6 +518,23 @@ class ColumnarRecordValueMemberPlanner {
             }
             typeArguments = selfType.GetGenericArguments()
             if typeArguments.Length != typeParameters.Length {
+                return false
+            }
+        }
+        baseDef := def.BaseDef
+        if baseDef != null && baseDef.IsRecord {
+            baseType := def.Builder.BaseType
+            if baseType == null {
+                return false
+            }
+            if closed {
+                closedBaseType: Type? = null
+                if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, baseType, out closedBaseType) || closedBaseType == null {
+                    return false
+                }
+                baseType = closedBaseType
+            }
+            if !CollectPrintedMembers(baseDef, baseType, names, members, memberTypes) {
                 return false
             }
         }

@@ -1196,7 +1196,7 @@ print alice           // Person { FirstName = Alice, LastName = Smith, Age = 30 
 ```
 
 The printed members are the public fields and readable properties, the base record's first.
-Declaring your own `ToString`, `==` or `!=` replaces the generated one. A record that declares its
+Declaring your own parameterless `ToString()`, `==` or `!=` replaces the generated one. A record that declares its
 own `Equals(other: R?)` is compared by that method: `==` and `!=` call it, and so does
 `Equals(object)`, which is what `List.Contains` and dictionary keys use.
 

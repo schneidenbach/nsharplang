@@ -8,9 +8,9 @@ import System.Reflection.Emit
 // Direct schema-v3 owner for the modelled primitive binary families: arithmetic (+ - * / %),
 // bitwise (& | ^), shifts (<< >>), ordering (< > <= >=), and equality (== !=) over the exact
 // numeric surface the CLR runs without conversions, plus decimal operator statics, string
-// concatenation, and one exact source-declared `+` operator. Every operand pair that does not
+// concatenation, and exact source-declared binary operators. Every operand pair that does not
 // reduce to that surface — mixed numeric widening, string chains, string/char concatenation,
-// string/Type/enum/record equality, unselected source operators, and the short-circuit / coalesce
+// built-in Type/enum/reference equality, unselected source operators, and the short-circuit / coalesce
 // families — remains a whole-subtree boundary served by its existing owner. Malformed syntax in an
 // admitted family rolls the candidate back to an empty, NotOwned plan.
 class ColumnarPrimitiveBinaryPlanner {
@@ -316,24 +316,18 @@ class ColumnarPrimitiveBinaryPlanner {
                 }
             }
 
-            // Only `+` selects one exact source-declared operator; every other operator over source
-            // operands is a whole-subtree exit served by the legacy source-operator branch.
-            if HasExactOperatorText(nodes, source, candidate, "+") {
-                sourceSelection := ColumnarSourceOperatorResolver.ResolveBinary("+", leftType, rightType, bindings.SourceTypeDefinitions)
-                if sourceSelection.IsSourceType {
-                    if !sourceSelection.IsSelected {
-                        plan.Rollback(checkpoint)
-                        return false
-                    }
-                    method := sourceSelection.Method
-                    if method == null {
-                        throw new InvalidOperationException("A selected source addition operator has no exact method handle.")
-                    }
-                    methodIndex := plan.AddMethodWithSignature(method, sourceSelection.DeclaringType, sourceSelection.ParameterTypes, sourceSelection.ReturnType, true, false)
-                    plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), methodIndex)
-                    resultType = sourceSelection.ReturnType
-                    return true
+            // Source operators, including synthesized record equality, use the same declaration
+            // resolver as ordinary emission. Only exact operands can reach the call at this point.
+            sourceSelection := ColumnarSourceOperatorResolver.ResolveBinary(nodes.Text(source, candidate), leftType, rightType, bindings.SourceTypeDefinitions)
+            if sourceSelection.IsSelected {
+                method := sourceSelection.Method
+                if method == null {
+                    throw new InvalidOperationException("A selected source binary operator has no exact method handle.")
                 }
+                methodIndex := plan.AddMethodWithSignature(method, sourceSelection.DeclaringType, sourceSelection.ParameterTypes, sourceSelection.ReturnType, true, false)
+                plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), methodIndex)
+                resultType = sourceSelection.ReturnType
+                return true
             }
 
             plan.Rollback(checkpoint)
