@@ -5968,6 +5968,13 @@ class ColumnarDirectCallPlanner {
             return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
         }
 
+        // `checked(expr)` / `unchecked(expr)` is its one child under an overflow context; the value
+        // dispatcher owns the flag flip, so the preflight only has to admit the child — which is
+        // almost always arithmetic, hence the wider operand question.
+        if kind == ColumnarExpressionNodeKind.CheckedContextExpression {
+            return nodes.ChildCount(node) == 1 && IsAdmittedBranchOperandSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
+        }
+
         if kind == ColumnarExpressionNodeKind.NewExpression || kind == ColumnarExpressionNodeKind.ObjectInitializerExpression || kind == ColumnarExpressionNodeKind.ArrayLiteralExpression {
             return ColumnarConstructionPlanner.IsAdmittedValueSyntax(nodes, source, node, depth)
         }

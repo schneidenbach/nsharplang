@@ -57,6 +57,381 @@ class ColumnarStoreTargetPlanner {
         return stored
     }
 
+    // `<target> op= <value>`, and `<target>++` / `<target>--` (a `valueNode` below zero steps by one).
+    // The receiver and the index are evaluated ONCE, as C# does: a member target duplicates its
+    // receiver (an address for struct storage, a reference otherwise), and an indexed target parks the
+    // receiver and the index in plan locals and reads them twice. The current value is read through
+    // the same member or `get_Item` a read selects, combined by the compound operator owner, and
+    // written back through the same field, setter or `set_Item` a plain store uses.
+    //
+    // A value that AWAITS cannot use the duplicated receiver, which would sit on the evaluation stack
+    // across the suspension: a member target spills instead (`TryAppendAwaitingCompoundMemberStore`),
+    // and an indexed target is refused.
+    static func TryAppendCompoundStore(nodes: ColumnarNodeTable, source: string, targetNode: int, operatorText: string, valueNode: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out declineReason: string): bool {
+        declineReason = "the compound assignment target is not a member or an indexer"
+        if nodes == null || source == null || bindings == null || plan == null || !ClaimsTarget(nodes, targetNode) {
+            return false
+        }
+        awaitsValue := valueNode >= 0 && ContainsAwait(nodes, valueNode)
+        if awaitsValue && nodes.Kind(targetNode) != ColumnarExpressionNodeKind.MemberAccessExpression {
+            declineReason = "a compound assignment to an indexer cannot await its value; compute the value into a local first"
+            return false
+        }
+
+        checkpoint := plan.CreateCheckpoint()
+        stored := false
+        if awaitsValue {
+            stored = TryAppendAwaitingCompoundMemberStore(nodes, source, targetNode, operatorText, valueNode, bindings, plan, out declineReason)
+        } else if nodes.Kind(targetNode) == ColumnarExpressionNodeKind.MemberAccessExpression {
+            stored = TryAppendCompoundMemberStore(nodes, source, targetNode, operatorText, valueNode, bindings, plan, out declineReason)
+        } else {
+            stored = TryAppendCompoundIndexStore(nodes, source, targetNode, operatorText, valueNode, bindings, plan, out declineReason)
+        }
+        if !stored {
+            plan.Rollback(checkpoint)
+        }
+        return stored
+    }
+
+    // The right operand and the operator: the written value at the target's type, or the one a step
+    // adds, then the compound operator owner, whose result must be the target's own type.
+    static func TryAppendCompoundTail(nodes: ColumnarNodeTable, source: string, operatorText: string, valueNode: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, targetType: Type, out declineReason: string): bool {
+        declineReason = ""
+        if valueNode < 0 {
+            if targetType == typeof(long) || targetType == typeof(ulong) {
+                plan.AppendInt64Instruction(ColumnarCodePlanContract.LdcI8(), plan.AddInt64((long)1))
+            } else if targetType == typeof(int) || targetType == typeof(uint) {
+                plan.AppendInt32Instruction(ColumnarCodePlanContract.LdcI4(), plan.AddInt32(1))
+            } else {
+                declineReason = "a step of a '" + targetType.Name + "' member or element is not yet lowered"
+                return false
+            }
+        } else if !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, targetType, out declineReason) {
+            return false
+        }
+        resultType := typeof(int)
+        if !ColumnarPrimitiveBinaryPlanner.TryAppendCompoundOperator(operatorText, targetType, bindings, plan, out resultType) || resultType != targetType {
+            declineReason = "a compound assignment of '" + targetType.Name + "' with '" + operatorText + "=' is not yet lowered"
+            return false
+        }
+        return true
+    }
+
+    static func TryAppendCompoundMemberStore(nodes: ColumnarNodeTable, source: string, targetNode: int, operatorText: string, valueNode: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out declineReason: string): bool {
+        declineReason = ""
+        memberName := nodes.Text(source, targetNode)
+        receiverNode := nodes.Child(targetNode, 0)
+        if ColumnarSourceStaticMemberPlanner.MayPlanRoot(nodes, source, targetNode, bindings) {
+            declineReason = "a compound assignment to the static member '" + memberName + "' is not yet lowered; write the plain form"
+            return false
+        }
+
+        receiverType := typeof(int)
+        if !TryDiscoverType(nodes, source, receiverNode, bindings, out receiverType) {
+            declineReason = "the assignment target's receiver could not be planned"
+            return false
+        }
+        receiverIsAddress := receiverType.IsValueType && !receiverType.IsGenericParameter && IsAddressableReceiver(nodes, source, receiverNode, bindings, receiverType)
+        if !receiverIsAddress && !IsObservableWriteReceiver(receiverType) {
+            declineReason = "a write through a '" + receiverType.Name + "' value would be lost; only a reference receiver or a struct variable can be assigned through"
+            return false
+        }
+
+        selection := ColumnarInstanceMemberPlanner.EmptySelection()
+        if !ColumnarInstanceMemberPlanner.TrySelect(receiverType, memberName, bindings, out selection) {
+            declineReason = "'" + receiverType.Name + "' has no member named '" + memberName + "' to assign"
+            return false
+        }
+        field := selection.Field
+        getter := selection.Getter
+        setter: MethodInfo? = null
+        if selection.Kind == ColumnarInstanceMemberKind.Field {
+            if field == null || field.IsInitOnly || field.IsLiteral {
+                declineReason = "'" + memberName + "' is read-only and cannot be assigned"
+                return false
+            }
+        } else if selection.Kind == ColumnarInstanceMemberKind.Property {
+            setter = SetterFor(selection)
+            if setter == null || getter == null {
+                declineReason = "the property '" + memberName + "' is not both readable and writable"
+                return false
+            }
+        } else {
+            declineReason = "'" + memberName + "' is not an assignable member"
+            return false
+        }
+
+        if receiverIsAddress {
+            addressType := typeof(int)
+            if !TryAppendReceiverAddress(nodes, source, receiverNode, bindings, plan, out addressType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(addressType, receiverType) {
+                declineReason = "the assignment target's struct storage could not be addressed"
+                return false
+            }
+        } else {
+            planned := typeof(int)
+            if !TryAppendValue(nodes, source, receiverNode, bindings, plan, out planned) {
+                declineReason = "the assignment target's receiver could not be planned"
+                return false
+            }
+        }
+        plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
+
+        accessorOpcode := (short)(receiverIsAddress ? ColumnarCodePlanContract.Call() : ColumnarCodePlanContract.Callvirt())
+        if selection.Kind == ColumnarInstanceMemberKind.Field {
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), plan.AddFieldWithSignature(field, selection.DeclaringType, selection.ResultType, false))
+        } else {
+            plan.AppendMethodInstruction(accessorOpcode, plan.AddMethod(must getter))
+        }
+        if !TryAppendCompoundTail(nodes, source, operatorText, valueNode, bindings, plan, selection.ResultType, out declineReason) {
+            return false
+        }
+        if selection.Kind == ColumnarInstanceMemberKind.Field {
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), plan.AddFieldWithSignature(field, selection.DeclaringType, selection.ResultType, false))
+        } else {
+            plan.AppendMethodInstruction(accessorOpcode, plan.AddMethod(must setter))
+        }
+        return true
+    }
+
+    // `<receiver>.<member> op= <value that awaits>`, in C#'s order: the receiver, then the member's
+    // CURRENT value, then the awaited value, then the write. Nothing can stay on the evaluation stack
+    // across the suspension, so what C# keeps there is spilled into fields of the state machine —
+    // the current value always, and a reference receiver too (a later write to the variable that
+    // held it must not redirect the store). A struct receiver is a variable chain whose address is
+    // simply taken again after the await, the same rule the plain store follows.
+    static func TryAppendAwaitingCompoundMemberStore(nodes: ColumnarNodeTable, source: string, targetNode: int, operatorText: string, valueNode: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out declineReason: string): bool {
+        declineReason = "a compound assignment whose value awaits needs a state machine to spill into"
+        emitter := bindings.IteratorMoveNextEmitter
+        if emitter == null {
+            return false
+        }
+        memberName := nodes.Text(source, targetNode)
+        receiverNode := nodes.Child(targetNode, 0)
+        if ColumnarSourceStaticMemberPlanner.MayPlanRoot(nodes, source, targetNode, bindings) {
+            declineReason = "a compound assignment to the static member '" + memberName + "' is not yet lowered; write the plain form"
+            return false
+        }
+        receiverType := typeof(int)
+        if !TryDiscoverType(nodes, source, receiverNode, bindings, out receiverType) {
+            declineReason = "the assignment target's receiver could not be planned"
+            return false
+        }
+        receiverIsAddress := receiverType.IsValueType && !receiverType.IsGenericParameter && IsAddressableReceiver(nodes, source, receiverNode, bindings, receiverType)
+        if receiverIsAddress && !IsStorageVariableChain(nodes, receiverNode) {
+            declineReason = "a struct element whose receiver has its own evaluation cannot be assigned from a value that awaits; compute the value into a local first"
+            return false
+        }
+        if !receiverIsAddress && !IsObservableWriteReceiver(receiverType) {
+            declineReason = "a write through a '" + receiverType.Name + "' value would be lost; only a reference receiver or a struct variable can be assigned through"
+            return false
+        }
+        selection := ColumnarInstanceMemberPlanner.EmptySelection()
+        if !ColumnarInstanceMemberPlanner.TrySelect(receiverType, memberName, bindings, out selection) {
+            declineReason = "'" + receiverType.Name + "' has no member named '" + memberName + "' to assign"
+            return false
+        }
+        field := selection.Field
+        getter := selection.Getter
+        setter: MethodInfo? = null
+        if selection.Kind == ColumnarInstanceMemberKind.Field {
+            if field == null || field.IsInitOnly || field.IsLiteral {
+                declineReason = "'" + memberName + "' is read-only and cannot be assigned"
+                return false
+            }
+        } else if selection.Kind == ColumnarInstanceMemberKind.Property {
+            setter = SetterFor(selection)
+            if setter == null || getter == null {
+                declineReason = "the property '" + memberName + "' is not both readable and writable"
+                return false
+            }
+        } else {
+            declineReason = "'" + memberName + "' is not an assignable member"
+            return false
+        }
+        accessorOpcode := (short)(receiverIsAddress ? ColumnarCodePlanContract.Call() : ColumnarCodePlanContract.Callvirt())
+
+        // The receiver and the member's current value.
+        receiverSpill := ""
+        if receiverIsAddress {
+            addressType := typeof(int)
+            if !TryAppendReceiverAddress(nodes, source, receiverNode, bindings, plan, out addressType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(addressType, receiverType) {
+                declineReason = "the assignment target's struct storage could not be addressed"
+                return false
+            }
+        } else {
+            planned := typeof(int)
+            if !TryAppendValue(nodes, source, receiverNode, bindings, plan, out planned) || !TryAppendSpillStore(emitter, plan, receiverType, out receiverSpill) {
+                declineReason = "the assignment target's receiver could not be planned"
+                return false
+            }
+            AppendSpillLoad(emitter, plan, receiverSpill)
+        }
+        if selection.Kind == ColumnarInstanceMemberKind.Field {
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), plan.AddFieldWithSignature(field, selection.DeclaringType, selection.ResultType, false))
+        } else {
+            plan.AppendMethodInstruction(accessorOpcode, plan.AddMethod(must getter))
+        }
+        currentSpill := ""
+        if !TryAppendSpillStore(emitter, plan, selection.ResultType, out currentSpill) {
+            declineReason = "the member's current value could not be kept across the await"
+            return false
+        }
+
+        // The awaited value, parked once it has resumed.
+        if !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, selection.ResultType, out declineReason) {
+            return false
+        }
+        parkedValue := plan.DeclarePlanLocal(plan.AddType(selection.ResultType))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), parkedValue)
+
+        // The receiver again, the combined value, the write.
+        if receiverIsAddress {
+            addressAfterAwait := typeof(int)
+            if !TryAppendReceiverAddress(nodes, source, receiverNode, bindings, plan, out addressAfterAwait) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(addressAfterAwait, receiverType) {
+                declineReason = "the assignment target's struct storage could not be addressed"
+                return false
+            }
+        } else {
+            AppendSpillLoad(emitter, plan, receiverSpill)
+        }
+        AppendSpillLoad(emitter, plan, currentSpill)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), parkedValue)
+        resultType := typeof(int)
+        if !ColumnarPrimitiveBinaryPlanner.TryAppendCompoundOperator(operatorText, selection.ResultType, bindings, plan, out resultType) || resultType != selection.ResultType {
+            declineReason = "a compound assignment of '" + selection.ResultType.Name + "' with '" + operatorText + "=' is not yet lowered"
+            return false
+        }
+        if selection.Kind == ColumnarInstanceMemberKind.Field {
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), plan.AddFieldWithSignature(field, selection.DeclaringType, selection.ResultType, false))
+        } else {
+            plan.AppendMethodInstruction(accessorOpcode, plan.AddMethod(must setter))
+        }
+        return true
+    }
+
+    // THE VALUE ON TOP OF THE STACK, MOVED INTO A FRESH SPILL FIELD OF THE STATE MACHINE (through a
+    // plan local, because the machine receiver has to go underneath it). The same spill fields the
+    // binary owner uses when its right operand awaits.
+    static func TryAppendSpillStore(emitter: ColumnarMoveNextEmit, plan: ColumnarCodePlan, valueType: Type, out spillName: string): bool {
+        spillName = ColumnarIteratorPlanner.SpillFieldName(emitter.NextSpill)
+        emitter.NextSpill += 1
+        spillField: FieldInfo? = null
+        if !emitter.Context.TryEnsureHoistedField(spillName, valueType, out spillField) || spillField == null {
+            return false
+        }
+        parked := plan.DeclarePlanLocal(plan.AddType(emitter.Context.StructuralTypeReferences.SelectRuntimeType(valueType), emitter.Context.StructuralTypeReferences))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), parked)
+        plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), emitter.ThisArg)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), parked)
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), plan.AddField(spillField))
+        return true
+    }
+
+    static func AppendSpillLoad(emitter: ColumnarMoveNextEmit, plan: ColumnarCodePlan, spillName: string) {
+        plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), emitter.ThisArg)
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), plan.AddField(emitter.Context.FieldForName(spillName)))
+    }
+
+    // A RECEIVER THAT ONLY NAMES STORAGE: a local, a parameter, `this`, or a field chain over one.
+    // Evaluating it has no effect, so when it is evaluated cannot be observed.
+    static func IsStorageVariableChain(nodes: ColumnarNodeTable, node: int): bool {
+        candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
+        if candidate < 0 {
+            return false
+        }
+        kind := nodes.Kind(candidate)
+        if kind == ColumnarExpressionNodeKind.IdentifierExpression || kind == ColumnarExpressionNodeKind.ThisExpression {
+            return nodes.ChildCount(candidate) == 0
+        }
+        if kind == ColumnarExpressionNodeKind.MemberAccessExpression && nodes.ChildCount(candidate) == 1 {
+            return IsStorageVariableChain(nodes, nodes.Child(candidate, 0))
+        }
+        return false
+    }
+
+    static func TryAppendCompoundIndexStore(nodes: ColumnarNodeTable, source: string, targetNode: int, operatorText: string, valueNode: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out declineReason: string): bool {
+        declineReason = ""
+        receiverNode := nodes.Child(targetNode, 0)
+        indexNode := nodes.Child(targetNode, 1)
+        receiverType := typeof(int)
+        if !TryDiscoverType(nodes, source, receiverNode, bindings, out receiverType) {
+            declineReason = "the indexed target's receiver could not be planned"
+            return false
+        }
+        if !ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(receiverType) && !IsObservableWriteReceiver(receiverType) {
+            declineReason = "a compound assignment through a '" + receiverType.Name + "' indexer is not yet lowered; only an array or a reference receiver can be indexed into"
+            return false
+        }
+
+        // The receiver and the index, each evaluated once and parked.
+        planned := typeof(int)
+        if !TryAppendValue(nodes, source, receiverNode, bindings, plan, out planned) {
+            declineReason = "the indexed target's receiver could not be planned"
+            return false
+        }
+        receiverLocal := plan.DeclarePlanLocal(plan.AddType(receiverType))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), receiverLocal)
+        indexType := typeof(int)
+        if !TryAppendValue(nodes, source, indexNode, bindings, plan, out indexType) {
+            declineReason = "the indexed target's index could not be planned"
+            return false
+        }
+
+        if ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(receiverType) {
+            if indexType != typeof(int) {
+                declineReason = "an array index must be an `int`"
+                return false
+            }
+            elementType := ColumnarRuntimeTypeFacts.RequiredElementType(receiverType)
+            indexLocal := plan.DeclarePlanLocal(plan.AddType(indexType))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), indexLocal)
+            elementTypeIndex := plan.AddType(elementType)
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), receiverLocal)
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), indexLocal)
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), receiverLocal)
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), indexLocal)
+            plan.AppendTypeInstruction(ColumnarCodePlanContract.Ldelem(), elementTypeIndex)
+            if !TryAppendCompoundTail(nodes, source, operatorText, valueNode, bindings, plan, elementType, out declineReason) {
+                return false
+            }
+            plan.AppendTypeInstruction(ColumnarCodePlanContract.Stelem(), elementTypeIndex)
+            return true
+        }
+
+        getterArguments := new Type[](1)
+        getterArguments[0] = indexType
+        getterSelection := ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(receiverType, "get_Item", getterArguments, false)
+        if !getterSelection.IsSelected || getterSelection.Method == null || getterSelection.ReturnType.IsByRef {
+            declineReason = "'" + receiverType.Name + "' has no readable indexer for a '" + indexType.Name + "' index"
+            return false
+        }
+        elementType := getterSelection.ReturnType
+        setterArguments := new Type[](2)
+        setterArguments[0] = getterSelection.ParameterTypes[0]
+        setterArguments[1] = elementType
+        setterSelection := ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(receiverType, "set_Item", setterArguments, false)
+        if !setterSelection.IsSelected || setterSelection.Method == null {
+            declineReason = "'" + receiverType.Name + "' has no indexer that writes back a '" + elementType.Name + "'"
+            return false
+        }
+        if indexType != getterSelection.ParameterTypes[0] && !ColumnarDirectCallPlanner.AppendArgumentConversion(plan, indexType, getterSelection.ParameterTypes[0], bindings.SourceTypeDefinitions) {
+            declineReason = "the index could not be converted to the indexer's '" + getterSelection.ParameterTypes[0].Name + "'"
+            return false
+        }
+        indexLocal := plan.DeclarePlanLocal(plan.AddType(getterSelection.ParameterTypes[0]))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), indexLocal)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), receiverLocal)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), indexLocal)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), receiverLocal)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), indexLocal)
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), plan.AddMethod(getterSelection.Method))
+        if !TryAppendCompoundTail(nodes, source, operatorText, valueNode, bindings, plan, elementType, out declineReason) {
+            return false
+        }
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), plan.AddMethod(setterSelection.Method))
+        return true
+    }
+
     // `<receiver>.<member> = <value>`. The member is selected by the READ owner, so a source field, an
     // inherited source field, a reflected field and a settable property all resolve exactly as they do
     // on the right-hand side; only the direction of the last row differs.
@@ -77,8 +452,22 @@ class ColumnarStoreTargetPlanner {
             declineReason = "the assignment target's receiver could not be planned"
             return false
         }
-        if !IsObservableWriteReceiver(receiverType) {
-            declineReason = "a write through a '" + receiverType.Name + "' value would be lost; only a reference receiver can be assigned through"
+        // A VALUE-TYPE receiver is written through its STORAGE, as C# does: `p.X = v` on a struct
+        // local, parameter, field or hoisted state-machine field stores into that variable's own
+        // field through its address. Only a value with no storage (a call result, a property read)
+        // is a copy, and that stays refused below.
+        receiverIsAddress := receiverType.IsValueType && !receiverType.IsGenericParameter && IsAddressableReceiver(nodes, source, receiverNode, bindings, receiverType)
+        if !receiverIsAddress && !IsObservableWriteReceiver(receiverType) {
+            declineReason = "a write through a '" + receiverType.Name + "' value would be lost; only a reference receiver or a struct variable can be assigned through"
+            return false
+        }
+        // A STRUCT RECEIVER'S ADDRESS CANNOT SIT ON THE STACK ACROSS A SUSPENSION, so a value that awaits
+        // is evaluated FIRST and parked, and the address is taken after it resumes. For a receiver that
+        // is a variable chain (`p.X`, `this.p.X`, `p.Inner.X`) the order is unobservable: naming a
+        // variable has no effect. A receiver with its own evaluation (`arr[i()].X`) is refused.
+        awaitsIntoStruct := receiverIsAddress && ContainsAwait(nodes, valueNode)
+        if awaitsIntoStruct && !IsStorageVariableChain(nodes, receiverNode) {
+            declineReason = "a struct element whose receiver has its own evaluation cannot be assigned from a value that awaits; compute the value into a local first"
             return false
         }
 
@@ -106,13 +495,62 @@ class ColumnarStoreTargetPlanner {
             return false
         }
 
-        planned := typeof(int)
-        if !TryAppendValue(nodes, source, receiverNode, bindings, plan, out planned) {
-            declineReason = "the assignment target's receiver could not be planned"
-            return false
+        // A REFERENCE receiver is evaluated first, as C# does, and kept in a spill field across the
+        // suspension rather than on the stack.
+        awaitsIntoReference := !receiverIsAddress && ContainsAwait(nodes, valueNode)
+        if awaitsIntoReference {
+            emitter := bindings.IteratorMoveNextEmitter
+            if emitter == null {
+                declineReason = "an assignment whose value awaits needs a state machine to spill into"
+                return false
+            }
+            plannedReceiver := typeof(int)
+            receiverSpill := ""
+            if !TryAppendValue(nodes, source, receiverNode, bindings, plan, out plannedReceiver) || !TryAppendSpillStore(emitter, plan, receiverType, out receiverSpill) {
+                declineReason = "the assignment target's receiver could not be planned"
+                return false
+            }
+            if !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, selection.ResultType, out declineReason) {
+                return false
+            }
+            parkedReferenceValue := plan.DeclarePlanLocal(plan.AddType(selection.ResultType))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), parkedReferenceValue)
+            AppendSpillLoad(emitter, plan, receiverSpill)
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), parkedReferenceValue)
+        } else if awaitsIntoStruct {
+            if !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, selection.ResultType, out declineReason) {
+                return false
+            }
+            parkedValue := plan.DeclarePlanLocal(plan.AddType(selection.ResultType))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), parkedValue)
+            addressAfterAwait := typeof(int)
+            if !TryAppendReceiverAddress(nodes, source, receiverNode, bindings, plan, out addressAfterAwait) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(addressAfterAwait, receiverType) {
+                declineReason = "the assignment target's struct storage could not be addressed"
+                return false
+            }
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), parkedValue)
+        } else {
+            if receiverIsAddress {
+                addressType := typeof(int)
+                if !TryAppendReceiverAddress(nodes, source, receiverNode, bindings, plan, out addressType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(addressType, receiverType) {
+                    declineReason = "the assignment target's struct storage could not be addressed"
+                    return false
+                }
+            } else {
+                planned := typeof(int)
+                if !TryAppendValue(nodes, source, receiverNode, bindings, plan, out planned) {
+                    declineReason = "the assignment target's receiver could not be planned"
+                    return false
+                }
+            }
+            if !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, selection.ResultType, out declineReason) {
+                return false
+            }
         }
-        if !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, selection.ResultType, out declineReason) {
-            return false
+
+        if receiverIsAddress && selection.Kind == ColumnarInstanceMemberKind.Property {
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(must setter))
+            return true
         }
 
         if selection.Kind == ColumnarInstanceMemberKind.Field {
@@ -270,6 +708,99 @@ class ColumnarStoreTargetPlanner {
             declineReason = "the indexed target's receiver could not be planned"
             return false
         }
+        return true
+    }
+
+    // WHETHER A VALUE-TYPE RECEIVER NAMES STORAGE. Decided by planning its address into a plan nobody
+    // executes, so the answer is exactly what `TryAppendReceiverAddress` will do.
+    static func IsAddressableReceiver(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, receiverType: Type): bool {
+        scratch := new ColumnarCodePlan()
+        scratch.EnablePlanLocalMirror(bindings.PlanLocalMirrorTypes())
+        scratch.PrepareMethodBody()
+        addressType := typeof(int)
+        return TryAppendReceiverAddress(nodes, source, node, bindings, scratch, out addressType) && RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(addressType, receiverType)
+    }
+
+    // THE ADDRESS OF A STRUCT VARIABLE: a local, a parameter, a field of the current instance or a
+    // hoisted state-machine field (`ColumnarBoundIdentifierPlanner.TryAppendAddressOf`), or a struct
+    // FIELD of such storage or of a reference, reached one `ldflda` at a time (`a.Inner.X = v`).
+    static func TryAppendReceiverAddress(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out elementType: Type): bool {
+        elementType = typeof(int)
+        candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
+        if candidate < 0 {
+            return false
+        }
+        if ColumnarBoundIdentifierPlanner.TryAppendAddressOf(nodes, source, candidate, bindings, plan, out elementType) {
+            return true
+        }
+        if nodes.Kind(candidate) == ColumnarExpressionNodeKind.IndexAccessExpression {
+            return TryAppendArrayElementAddress(nodes, source, candidate, bindings, plan, out elementType)
+        }
+        if nodes.Kind(candidate) != ColumnarExpressionNodeKind.MemberAccessExpression || nodes.ChildCount(candidate) != 1 {
+            return false
+        }
+
+        ownerNode := nodes.Child(candidate, 0)
+        ownerType := typeof(int)
+        if !TryDiscoverType(nodes, source, ownerNode, bindings, out ownerType) {
+            return false
+        }
+        selection := ColumnarInstanceMemberPlanner.EmptySelection()
+        if !ColumnarInstanceMemberPlanner.TrySelect(ownerType, nodes.Text(source, candidate), bindings, out selection) || selection.Kind != ColumnarInstanceMemberKind.Field {
+            return false
+        }
+        field := selection.Field
+        if field == null || field.IsInitOnly || field.IsLiteral || !selection.ResultType.IsValueType {
+            return false
+        }
+
+        if ownerType.IsValueType {
+            ownerAddress := typeof(int)
+            if !TryAppendReceiverAddress(nodes, source, ownerNode, bindings, plan, out ownerAddress) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(ownerAddress, ownerType) {
+                return false
+            }
+        } else if IsObservableWriteReceiver(ownerType) {
+            planned := typeof(int)
+            if !TryAppendValue(nodes, source, ownerNode, bindings, plan, out planned) {
+                return false
+            }
+        } else {
+            return false
+        }
+
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldflda(), plan.AddFieldWithSignature(field, selection.DeclaringType, selection.ResultType, false))
+        elementType = selection.ResultType
+        return true
+    }
+
+    // AN SZ-ARRAY ELEMENT IS STORAGE. `arr[i].X = v` writes the element in place through `ldelema`,
+    // as C# does; only an INDEXER result (`list[i].X`) is a copy, and that stays refused because no
+    // address exists for it.
+    static func TryAppendArrayElementAddress(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out elementType: Type): bool {
+        elementType = typeof(int)
+        if nodes.ChildCount(node) != 2 {
+            return false
+        }
+        arrayNode := nodes.Child(node, 0)
+        indexNode := nodes.Child(node, 1)
+        arrayType := typeof(int)
+        if !TryDiscoverType(nodes, source, arrayNode, bindings, out arrayType) || !ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType) {
+            return false
+        }
+        addressedType := ColumnarRuntimeTypeFacts.RequiredElementType(arrayType)
+        if !addressedType.IsValueType || addressedType.IsGenericParameter {
+            return false
+        }
+        plannedArray := typeof(int)
+        if !TryAppendValue(nodes, source, arrayNode, bindings, plan, out plannedArray) {
+            return false
+        }
+        indexType := typeof(int)
+        if !TryAppendValue(nodes, source, indexNode, bindings, plan, out indexType) || indexType != typeof(int) {
+            return false
+        }
+        plan.AppendTypeInstruction(ColumnarCodePlanContract.Ldelema(), plan.AddType(addressedType))
+        elementType = addressedType
         return true
     }
 

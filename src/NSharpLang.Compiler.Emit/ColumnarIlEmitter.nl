@@ -25095,25 +25095,7 @@ sealed class ColumnarIlEmitter {
     // tuple's FIELD read already walks around the same wall by rebinding the OPEN field with
     // `TypeBuilder.GetField`; this is the construction half of that one answer.
     private static func TryResolveValueTupleConstructor(tupleType: Type, elementTypes: Type[], out tupleConstructor: ConstructorInfo): bool {
-        tupleConstructor = null
-        if (!ColumnarTypeOfPlanner.IsSupportedValueTuple(tupleType)) {
-            return false
-        }
-        if (!RuntimeTypeShapeFacts.ContainsBuilderBoundType(tupleType)) {
-            let runtimeConstructor: System.Reflection.ConstructorInfo? = tupleType.GetConstructor(elementTypes)
-            if (runtimeConstructor == null) {
-                return false
-            }
-            tupleConstructor = runtimeConstructor
-            return true
-        }
-        openDefinition := tupleType.GetGenericTypeDefinition()
-        openConstructor := openDefinition.GetConstructor(openDefinition.GetGenericArguments())
-        if (openConstructor == null) {
-            return false
-        }
-        tupleConstructor = TypeBuilder.GetConstructor(tupleType, openConstructor)
-        return tupleConstructor != null
+        return ColumnarTupleLiteralPlanner.TryResolveConstructor(tupleType, elementTypes, out tupleConstructor)
     }
 
     private func TryGetPreflightBinaryExpressionType(node: int, out columnarResolvedType: Type): bool {

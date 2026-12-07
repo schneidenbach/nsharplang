@@ -425,6 +425,8 @@ class ColumnarCodePlanExecutor {
                 il.Emit(OpCodes.Newarr, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Stelem() {
                 il.Emit(OpCodes.Stelem, operandType)
+            } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+                il.Emit(OpCodes.Ldelema, operandType)
             } else {
                 il.Emit(OpCodes.Ldelem, operandType)
             }
@@ -1009,7 +1011,7 @@ class ColumnarCodePlanExecutor {
             if opCodeValue == ColumnarCodePlanContract.Initobj() {
                 return -1
             }
-            if opCodeValue == ColumnarCodePlanContract.Ldelem() {
+            if opCodeValue == ColumnarCodePlanContract.Ldelem() || opCodeValue == ColumnarCodePlanContract.Ldelema() {
                 return -1
             }
             if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -2258,6 +2260,17 @@ class ColumnarCodePlanExecutor {
             } else {
                 ApplyArrayElementLoad(opCodeValue, typeof(object), false, state, schemaName)
             }
+        } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+            elementAddressIndex := state.Pop()
+            if elementAddressIndex.IsAddress || !IsArrayIndex(elementAddressIndex.ValueType, elementAddressIndex.ValueKind, elementAddressIndex.LiteralKnown) {
+                throw new InvalidOperationException(schemaName + " ldelema requires an exact Int32 or literal I4 index.")
+            }
+            elementAddressArray := state.Pop()
+            addressedElementType := RequireSzArray(elementAddressArray.ValueType, elementAddressArray.IsAddress, schemaName)
+            if !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(plan.Types[operandIndex], addressedElementType) {
+                throw new InvalidOperationException(schemaName + " ldelema type operands must exactly match the array element type.")
+            }
+            state.Push(addressedElementType, true, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Stelem() || opCodeValue == ColumnarCodePlanContract.StelemI1() || opCodeValue == ColumnarCodePlanContract.StelemI2() || opCodeValue == ColumnarCodePlanContract.StelemI4() || opCodeValue == ColumnarCodePlanContract.StelemI8() || opCodeValue == ColumnarCodePlanContract.StelemR4() || opCodeValue == ColumnarCodePlanContract.StelemR8() || opCodeValue == ColumnarCodePlanContract.StelemRef() {
             if opCodeValue == ColumnarCodePlanContract.Stelem() {
                 ApplyArrayElementStore(opCodeValue, plan.Types[operandIndex], true, state, schemaName)
