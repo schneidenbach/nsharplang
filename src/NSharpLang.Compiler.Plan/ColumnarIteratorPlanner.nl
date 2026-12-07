@@ -1986,6 +1986,12 @@ class ColumnarIteratorPlanner {
                 }
             }
         }
+        if kind == ColumnarExpressionNodeKind.ArrayLiteralExpression && ContainsAwait(nodes, node) {
+            // An array literal with a suspending element holds the array in a machine field while
+            // its elements are evaluated (`ColumnarConstructionPlanner.TryAppendAwaitSpilledInferredArray`).
+            state.AddLocal(SpillFieldName(state.SpillCount), UnresolvedCanonical())
+            state.SpillCount += 1
+        }
         if kind == ColumnarExpressionNodeKind.IndexAccessExpression && nodes.ChildCount(node) == 2 && ContainsAwait(nodes, nodes.Child(node, 1)) {
             // Index evaluation follows receiver evaluation. If the selector suspends, preserve the
             // receiver in the same left-to-right order as a call receiver or earlier argument.
