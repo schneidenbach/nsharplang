@@ -3146,9 +3146,11 @@ mistyped local is NL202), plus `tests/native/census-lambda-inference/CensusExter
   property shape, so the metadata fixture stays in the compiler-owned resolver tests.
   Fields and events do not throw (the runtime keeps the most derived), so they stay on `GetField` /
   `GetEvent`. Fixed-name reads on compiler-known types (`Nullable<T>.HasValue`, `Task.CompletedTask`) were
-  left on `GetProperty`. An uncaught exception from any such lookup still surfaces as
-  `Error: Build failed: <message>` from the per-command `catch` in `CliIlBackend`, not as a positioned
-  diagnostic; `InternalErrorBoundary` (NL924) wraps only the process entry point.
+  left on `GetProperty`. An uncaught exception from any such lookup in the ANALYZER still surfaces as
+  `Error: Build failed: <message>` from the per-command `catch` in `CliIlBackend` (with the full
+  exception text under `NSHARP_STACK_TRACE=1`), not as a positioned diagnostic; inside the columnar
+  parse, planners and emitter the stage fault boundaries report NL924 diagnostics (#464), and
+  `InternalErrorBoundary` (NL924) wraps the process entry point.
   Both paths therefore select a derived attribute property before its hidden base property.
 * **Extension fallback** (GitHub #236, C# §12.8.10.2). `ResolveMember` returns the receiver's instance
   group whenever one has the name, so extensions were never candidates for such a call.

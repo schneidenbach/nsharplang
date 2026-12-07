@@ -266,6 +266,11 @@ A routed command exits with exactly the code the in-process command would have; 
 
 An unexpected exception escaping any command exits **`2`** and prints
 [NL924: internal compiler error](errors/NL924.md) to stderr. This is a bug in N#.
+An exception inside a compilation stage (parse, plan or emit) is reported as an NL924 *diagnostic*
+instead, naming the stage, the member and position being compiled and the exception; its stack trace
+is in the result's `internalError` object in `--json` output and is printed in text output when
+`NSHARP_STACK_TRACE=1` is set. The same switch adds the exception's full text to a command's
+one-line `... failed: <message>` error and to the process-boundary NL924.
 The process boundary uses the same plain diagnostic for text and JSON requests and leaves stdout
 untouched; check the exit status before treating stdout as a complete response. Ordinary errors
 handled by a command retain the exit codes and JSON envelopes documented above.
