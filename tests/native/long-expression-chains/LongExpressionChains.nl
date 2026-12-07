@@ -105,6 +105,7 @@ class ChainBox<T> {
     }
 
     func Wrap(): ChainBox<T> => new ChainBox<T>(Value)
+    func Replace(value: T): ChainBox<T> => new ChainBox<T>(value)
 }
 
 func GenericSourceChain300(start: int): int {
@@ -138,4 +139,12 @@ async func ChainOne(): Task<int> {
 async func AwaitHeadSum400(p: int): Task<int> {
     total := await ChainOne() + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p + p
     return total
+}
+
+// Keep the task pending at a call argument inside the chain so the live receiver must survive
+// suspension. The scratch plans used to type those receivers must never reserve the live spills.
+async func AwaitInGenericChain(gate: Task<int>): Task<int> {
+    box := new ChainBox<int>(0)
+    result := box.Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Replace(await gate).Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap().Wrap()
+    return result.Value
 }

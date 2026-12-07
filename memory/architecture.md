@@ -574,8 +574,10 @@ no republish there. Gap 4's `lastDeclaredName` local is an EMITTER route-around 
   the type-discovery answer (`TryGetPlannableValueType`), each call site's normal-form instance
   overload selection, and the primitive-binary admission gate; `ScopePlanningMemos` drops all three when
   the node table, source text or any binding fact changes (`ColumnarPlanningMemoStamp` holds every
-  binding map by reference identity and size). Inside a type-discovery scratch, a nested value whose
-  type the same binding set already discovered is loaded as a typed stand-in
+  binding map by reference identity and size, as well as the active state machine and semantic
+  model). Scratch plans model await results without allocating the live machine's spill fields.
+  Inside a type-discovery scratch, a nested value whose type the same binding set already
+  discovered is loaded as a typed stand-in
   (`ColumnarCodePlan.AppendTypedStandIn`, a mirror-like plan local that bars execution) instead of being
   appended again, so typing link k no longer re-appends the k links below it.
 - The emitter keeps raw preflight answers, refusals included, in `_preflightStableTypes` for as long as

@@ -1,5 +1,7 @@
 namespace NSharpLang.LongExpressionChains.Tests
 
+import System.Threading.Tasks
+
 // The bodies under test are in `LongExpressionChains.nl`; this project compiling at all is the
 // compile-time guard, and every test pins the value its chain runs to.
 
@@ -79,4 +81,12 @@ test "a 400-operand chain of interpolated string lengths sums every length" {
 
 test "an await at the head of a 400-operand chain adds every operand after it" {
     assert AwaitHeadSum400(2).Result == 801
+}
+
+test "a generic call chain preserves its receiver across a pending await argument" {
+    gate := new TaskCompletionSource<int>()
+    result := AwaitInGenericChain(gate.Task)
+    assert !result.IsCompleted
+    gate.SetResult(91)
+    assert result.Result == 91
 }

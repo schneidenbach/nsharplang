@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
+import NSharpLang.Compiler
 
 
 // Live raw facts for recursive N# fragment planning. The legacy emitter may pass these existing
@@ -45,6 +46,10 @@ class ColumnarFragmentBindings {
     // parameters are installed first; an enclosing type parameter with the same name must never
     // replace that more-local binding.
     typeParameters: Dictionary<string, Type>
+    // The interface constraints copied onto synthesized async state-machine parameters. Generic
+    // parameter TypeBuilder handles cannot always answer GetGenericParameterConstraints before bake,
+    // so constrained calls consume this exact owner-supplied map.
+    GenericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]>
     // The production emitter passes this live view. Registry aliases may expose the same
     // definition more than once, so member selection deduplicates by definition identity.
     SourceTypeDefinitions: IEnumerable<ColumnarStructDef>
@@ -58,11 +63,6 @@ class ColumnarFragmentBindings {
     // Live checked/unchecked context routed mechanically from the emitter. Only checked integral
     // add/sub/mul select the overflow opcode variants; every other family ignores this flag.
     OverflowCheckingEnabled: bool
-    // A synthesized async-lambda method keeps the language's current blocking-await semantics, but
-    // its values still travel through the ordinary recursive expression planner. This capability is
-    // enabled only for that method scope; every other fragment binding set continues to reject kind
-    // 53, so an enclosing iterator's await remains owned by its suspension planner.
-    BlockingAwaitEnabled: bool
     // A `MoveNextCore` expression scope installs its active machine emitter only while appending one
     // source value. Recursive expression owners use it to lower an `await` at its written position
     // into a real state-machine suspension; ordinary method and lambda scopes leave it null.
@@ -86,6 +86,9 @@ class ColumnarFragmentBindings {
     // host routes these; direct-call planning consults them to own a bare sibling invocation.
     // declaredCallableNames still carries the same name set for the callable-root guards.
     SiblingCallables: Dictionary<string, ColumnarSiblingCallFacts>
+    // THE ANALYZER'S MODEL FOR THIS SOURCE FILE. Resumable call binding uses its already-resolved
+    // contextual-lambda parameter types so emission does not guess between delegate overloads.
+    SemanticModel: SemanticModel?
     // THE ANSWERS OF `ColumnarDirectCallPlanner.TryGetPlannableValueType` FOR THIS BINDING SET. A
     // receiver or an argument is typed in a scratch plan and then appended again for real, and that
     // append types ITS receiver the same way, so without a memo a chain `a.F().G().H()` re-typed every
@@ -122,12 +125,12 @@ class ColumnarFragmentBindings {
         ThisIsCapturedReceiver = false
         CurrentInstance = null
         typeParameters = new Dictionary<string, Type>(StringComparer.Ordinal)
+        GenericInterfaceConstraints = new Dictionary<Type, Type[]>()
         SourceTypeDefinitions = new List<ColumnarStructDef>()
         ExactSourceTypes = new Dictionary<string, Type>(StringComparer.Ordinal)
         StructuralTypeReferences = new ColumnarStructuralTypeReferenceTable()
         EnclosingTypeDefinition = null
         OverflowCheckingEnabled = false
-        BlockingAwaitEnabled = false
         IteratorMoveNextEmitter = null
         SourceUnionDefinitions = new List<ColumnarUnionDef>()
         TupleNames = new Dictionary<string, string[]>(StringComparer.Ordinal)
@@ -138,6 +141,7 @@ class ColumnarFragmentBindings {
         this.declaredCallableNames = declaredCallableNames
         this.visibleLocalCallableNames = visibleLocalCallableNames
         SiblingCallables = new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal)
+        SemanticModel = null
         ValueTypeDiscoveryMemo = new Dictionary<string, ColumnarValueTypeDiscovery>(StringComparer.Ordinal)
         RuntimeInstanceSelectionMemo = new Dictionary<string, ColumnarRuntimeInstanceSelectionMemoEntry>(StringComparer.Ordinal)
         PrimitiveBinaryAdmissionMemo = new Dictionary<long, bool>()
@@ -243,6 +247,17 @@ class ColumnarFragmentBindings {
             result.StructuralTypeReferences = structuralTypeReferences
         }
         return result
+    }
+
+    func SetGenericInterfaceConstraints(parameters: Type[], constraints: Type[][]) {
+        if parameters == null || constraints == null {
+            throw new InvalidOperationException("Generic interface constraints require the parameter and constraint rows.")
+        }
+        GenericInterfaceConstraints = ColumnarGenericConstraintPlanner.BuildGenericInterfaceConstraintMap(
+            parameters,
+            constraints,
+            new Dictionary<Type, Type[]>()
+        )
     }
 
     func SetEnclosingTypeDefinition(enclosingTypeDefinition: ColumnarStructDef?) {
@@ -747,11 +762,15 @@ sealed class ColumnarPlanningMemoStamp {
             Object.ReferenceEquals(Maps[16], bindings.EnclosingTypeDefinition) &&
             Object.ReferenceEquals(Maps[17], bindings.TypeParameterMap()) &&
             Object.ReferenceEquals(Maps[18], bindings.Enums) &&
-            Object.ReferenceEquals(Maps[19], bindings.StructuralTypeReferences)
+            Object.ReferenceEquals(Maps[19], bindings.StructuralTypeReferences) &&
+            Object.ReferenceEquals(Maps[20], bindings.IteratorMoveNextEmitter) &&
+            Object.ReferenceEquals(Maps[21], bindings.SemanticModel) &&
+            Object.ReferenceEquals(Maps[22], (object)bindings.GenericInterfaceConstraints) &&
+            Counts[14] == bindings.GenericInterfaceConstraints.Count
     }
 
     static func MapsOf(bindings: ColumnarFragmentBindings): object?[] {
-        maps := new object?[](20)
+        maps := new object?[](23)
         maps[0] = bindings.ParameterOrdinals
         maps[1] = bindings.ParameterTypes
         maps[2] = bindings.Locals
@@ -772,11 +791,14 @@ sealed class ColumnarPlanningMemoStamp {
         maps[17] = bindings.TypeParameterMap()
         maps[18] = bindings.Enums
         maps[19] = bindings.StructuralTypeReferences
+        maps[20] = bindings.IteratorMoveNextEmitter
+        maps[21] = bindings.SemanticModel
+        maps[22] = bindings.GenericInterfaceConstraints
         return maps
     }
 
     static func CountsOf(bindings: ColumnarFragmentBindings): int[] {
-        counts := new int[](14)
+        counts := new int[](15)
         counts[0] = bindings.ParameterOrdinals.Count
         counts[1] = bindings.ParameterTypes.Count
         counts[2] = bindings.Locals.Count
@@ -791,6 +813,7 @@ sealed class ColumnarPlanningMemoStamp {
         counts[11] = bindings.SiblingCallables.Count
         counts[12] = bindings.ExactSourceTypes.Count
         counts[13] = bindings.Enums.Count
+        counts[14] = bindings.GenericInterfaceConstraints.Count
         return counts
     }
 
@@ -799,11 +822,8 @@ sealed class ColumnarPlanningMemoStamp {
         if bindings.ThisIsCapturedReceiver {
             flags = flags + 1
         }
-        if bindings.BlockingAwaitEnabled {
-            flags = flags + 2
-        }
         if bindings.OverflowCheckingEnabled {
-            flags = flags + 4
+            flags = flags + 2
         }
         return flags
     }
