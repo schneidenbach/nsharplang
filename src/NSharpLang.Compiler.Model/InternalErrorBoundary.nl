@@ -11,6 +11,10 @@ class InternalErrorBoundary {
             return action()
         } catch error: Exception {
             Console.Error.WriteLine(Render(error, ""))
+            // The stack is for the report; it is printed only when asked for (`NSHARP_STACK_TRACE=1`).
+            if CompilerFault.StackTraceRequested() {
+                Console.Error.WriteLine(error.ToString())
+            }
             return ExitCode()
         }
     }

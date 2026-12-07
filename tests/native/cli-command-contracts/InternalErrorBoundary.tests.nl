@@ -94,3 +94,13 @@ test "nlc run preserves a user program's exit 2 without reporting NL924" {
         Directory.Delete(directory, true)
     }
 }
+
+test "NSHARP_STACK_TRACE=1 adds the exception's full text after the NL924 boundary report" {
+    source := "import System\nimport NSharpLang.Cli\nfunc main(): int {\n    Environment.SetEnvironmentVariable(\"NSHARP_STACK_TRACE\", \"1\")\n    action: Func<int> = () => FailInvariant()\n    return InternalErrorBoundary.Execute(action)\n}\nfunc FailInvariant(): int {\n    throw new InvalidOperationException(\"AnalyzerScopeStack requires a non-empty scope stack before Peek.\")\n}\n"
+    run := InternalBoundaryProbe(source)
+    report := "error NL924: Internal compiler error.\nThis is a bug in N#, not in your code.\nAnalyzerScopeStack requires a non-empty scope stack before Peek.\nException: System.InvalidOperationException\nReport this failure: https://schneidenbach.github.io/nsharplang/docs/errors/NL924" + Environment.NewLine
+    assert run.ExitCode == 2
+    assert run.Stdout == "", run.Stdout
+    assert run.Stderr.StartsWith(report + "System.InvalidOperationException: AnalyzerScopeStack requires a non-empty scope stack before Peek.", StringComparison.Ordinal), run.Stderr
+    assert run.Stderr.Contains("at Program.FailInvariant()", StringComparison.Ordinal), run.Stderr
+}
