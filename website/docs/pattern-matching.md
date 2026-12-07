@@ -5,7 +5,7 @@ title: Pattern Matching
 
 # Pattern Matching in N#
 
-N# provides powerful pattern matching with compile-time exhaustiveness checking for every `match` — unions, enums, nullables, `bool`, integers and tuples of them.
+N# provides powerful pattern matching with compile-time exhaustiveness checking for every `match` — unions, enums, nullables, `bool`, integers and `char`.
 
 ## Table of Contents
 
@@ -395,11 +395,11 @@ value := match response {
 }
 ```
 
-### Scalars and tuples
+### Exhaustiveness for scalar values
 
-The same rule holds for a `bool`, an integer type, a `char` and a tuple of them: the unguarded arms
-have to cover every value the type can hold. Relational patterns that tile the range count, so no
-wildcard is needed here:
+The same rule holds for a `bool`, an integer type and a `char`: the unguarded arms have to cover
+every value the type can hold. Relational patterns that tile the range count, so no wildcard is
+needed here:
 
 ```n#
 bracket := match age {
@@ -408,17 +408,22 @@ bracket := match age {
     < 65 => "adult",
     >= 65 => "senior"
 }
-
-both := match (a, b) {
-    (true, true) => 1,
-    (true, false) => 2,
-    (false, _) => 3
-}
 ```
 
 A gap is a compile-time error that names a value no arm matches — `match n { < 0 => …, > 0 => … }`
 reports `missing: 0`. A `when` guard never counts toward coverage, and a `string`, `double` or
 class scrutinee needs a catch-all. See [NL501](./errors/NL501.md).
+
+`nlc check` applies the same test to a tuple of these, column by column, with literal and `_`
+positions: `(true, true)`, `(true, false)` and `(false, _)` cover every `(bool, bool)`. A nullable
+scrutinee is covered by a `null` arm plus arms that cover every present value — `match p { null =>
+…, (1, _) => … }` over `(int, int)?` reports the present values it misses.
+
+:::note
+The code generator does not emit `match` arms with positional tuple patterns yet: a program that
+uses one passes `nlc check` but `nlc build` declines it (NL103). Until it does, match the tuple's
+elements one at a time.
+:::
 
 ### Using Wildcard to Opt-Out
 

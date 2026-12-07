@@ -614,9 +614,9 @@ test "a NULLABLE match needs both the absent and the present arm — the corpus 
     assert harness.Errors.Count == 3
 }
 
-test "the PRESENT half of a nullable is covered by four pattern kinds, not only a binding" {
-    // A type test, an object pattern, a positional pattern and a list pattern all mean "there is a
-    // value here", so any of them pairs with a `null` arm to make the match exhaustive.
+test "the PRESENT half of a nullable is covered by any arm that matches every present value" {
+    // A binding, a type test the inner type always passes, an empty object pattern, `not null` and
+    // `[..]` each match every non-null value, so any of them pairs with a `null` arm.
     harness := MatchExhaustivenessDefault()
     nullableType := new NullableTypeInfo(BuiltInTypes.String)
     nullArm := MatchArm(new LiteralPattern(new NullLiteralExpression(1, 1), 1, 1))
@@ -635,21 +635,104 @@ test "the PRESENT half of a nullable is covered by four pattern kinds, not only 
     harness.Exhaustiveness.Check(objectShape, nullableType)
     assert objectShape.IsExhaustive
 
-    positional := MatchOf(MatchArms2(
+    notNull := MatchOf(MatchArms2(
         nullArm,
-        MatchArm(new PositionalPattern(new List<Pattern>(), 1, 1))
+        MatchArm(new NotPattern(new LiteralPattern(new NullLiteralExpression(1, 1), 1, 1), 1, 1))
     ))
-    harness.Exhaustiveness.Check(positional, nullableType)
-    assert positional.IsExhaustive
+    harness.Exhaustiveness.Check(notNull, nullableType)
+    assert notNull.IsExhaustive
 
-    listShape := MatchOf(MatchArms2(
+    sliceElements := new List<Pattern>()
+    sliceElements.Add(new SlicePattern(null, 1, 1))
+    anyList := MatchOf(MatchArms2(
         nullArm,
-        MatchArm(new ListPattern(new List<Pattern>(), 1, 1))
+        MatchArm(new ListPattern(sliceElements, 1, 1))
     ))
-    harness.Exhaustiveness.Check(listShape, nullableType)
-    assert listShape.IsExhaustive
+    harness.Exhaustiveness.Check(anyList, new NullableTypeInfo(new ArrayTypeInfo(BuiltInTypes.Int)))
+    assert anyList.IsExhaustive
 
     assert harness.Errors.Count == 0
+}
+
+test "a present-value arm that matches only SOME values does not cover the present half" {
+    // The old reading counted any positional, list or type pattern as "present", so `{ null, (1, _) }`
+    // over `(int, int)?` passed check and could fall through at run time. The present half is now the
+    // inner type's own value-space question.
+    harness := MatchExhaustivenessDefault()
+    nullArm := MatchArm(new LiteralPattern(new NullLiteralExpression(1, 1), 1, 1))
+    pairType := new NullableTypeInfo(MatchTupleType2(BuiltInTypes.Int, BuiltInTypes.Int))
+
+    oneRow := new List<Pattern>()
+    oneRow.Add(new LiteralPattern(new IntLiteralExpression("1", 1, 1), 1, 1))
+    oneRow.Add(MatchIdent("_"))
+    oneArm := MatchOf(MatchArms2(nullArm, MatchArm(new PositionalPattern(oneRow, 1, 1))))
+    harness.Exhaustiveness.Check(oneArm, pairType)
+    assert !oneArm.IsExhaustive
+    assert MatchOnlyMessage(harness.Errors) == "This nullable match doesn't cover present (int, int) (such as (0, 0)) — handle both 'null' and a non-null value arm"
+
+    bothBound := new List<Pattern>()
+    bothBound.Add(MatchIdent("x"))
+    bothBound.Add(MatchIdent("y"))
+    total := MatchOf(MatchArms3(nullArm, MatchArm(new PositionalPattern(oneRow, 1, 1)), MatchArm(new PositionalPattern(bothBound, 1, 1))))
+    harness.Exhaustiveness.Check(total, pairType)
+    assert total.IsExhaustive
+
+    // An empty list pattern matches only the empty list.
+    emptyList := MatchOf(MatchArms2(nullArm, MatchArm(new ListPattern(new List<Pattern>(), 1, 1))))
+    harness.Exhaustiveness.Check(emptyList, new NullableTypeInfo(new ArrayTypeInfo(BuiltInTypes.Int)))
+    assert !emptyList.IsExhaustive
+
+    assert harness.Errors.Count == 2
+}
+
+test "a nullable scalar's present half is measured like the scalar itself" {
+    harness := MatchExhaustivenessDefault()
+    nullArm := MatchArm(new LiteralPattern(new NullLiteralExpression(1, 1), 1, 1))
+    nullableInt := new NullableTypeInfo(BuiltInTypes.Int)
+
+    tiled := MatchOf(MatchArms3(
+        nullArm,
+        MatchArm(new RelationalPattern("<", new IntLiteralExpression("0", 1, 1), 1, 1)),
+        MatchArm(new RelationalPattern(">=", new IntLiteralExpression("0", 1, 1), 1, 1))
+    ))
+    harness.Exhaustiveness.Check(tiled, nullableInt)
+    assert tiled.IsExhaustive
+    assert harness.Errors.Count == 0
+
+    gap := MatchOf(MatchArms2(nullArm, MatchArm(new RelationalPattern("<", new IntLiteralExpression("0", 1, 1), 1, 1))))
+    harness.Exhaustiveness.Check(gap, nullableInt)
+    assert !gap.IsExhaustive
+    assert MatchOnlyMessage(harness.Errors) == "This nullable match doesn't cover present int (such as 0) — handle both 'null' and a non-null value arm"
+}
+
+test "grouping separates relational patterns without changing coverage" {
+    harness := MatchExhaustivenessDefault()
+    positive := new RelationalPattern(">", new IntLiteralExpression("0", 1, 1), 1, 1)
+    group := new List<Pattern>()
+    group.Add(positive)
+    grouped := new PositionalPattern(group, 1, 1)
+    matchExpression := MatchOf(MatchArms2(MatchArm(grouped), MatchArm(new NotPattern(grouped, 1, 1))))
+    harness.Exhaustiveness.Check(matchExpression, BuiltInTypes.Int)
+    assert matchExpression.IsExhaustive
+    assert harness.Errors.Count == 0
+}
+
+test "a nullable bool can cover null in an or-pattern" {
+    harness := MatchExhaustivenessDefault()
+    absent := new LiteralPattern(new NullLiteralExpression(1, 1), 1, 1)
+    yes := new LiteralPattern(new BoolLiteralExpression(true, 1, 1), 1, 1)
+    no := new LiteralPattern(new BoolLiteralExpression(false, 1, 1), 1, 1)
+    matchExpression := MatchOf(MatchArms2(MatchArm(new OrPattern(absent, yes, 1, 1)), MatchArm(no)))
+    harness.Exhaustiveness.Check(matchExpression, new NullableTypeInfo(BuiltInTypes.Bool))
+    assert matchExpression.IsExhaustive
+    assert harness.Errors.Count == 0
+}
+
+func MatchTupleType2(first: TypeInfo, second: TypeInfo): TupleTypeInfo {
+    elements := new List<TupleTypeElementInfo>()
+    elements.Add(new TupleTypeElementInfo(null, first))
+    elements.Add(new TupleTypeElementInfo(null, second))
+    return new TupleTypeInfo(elements)
 }
 
 test "a DOTTED identifier covers neither half of a nullable" {
@@ -805,6 +888,54 @@ test "`not 0` and `0` cover an int between them" {
     harness.Exhaustiveness.Check(complement, BuiltInTypes.Int)
     assert complement.IsExhaustive
     assert harness.Errors.Count == 0
+}
+
+test "a tuple match closed by an all-binding arm is settled without cutting every column" {
+    // 1,500 `(i, _)` arms, 1,500 `(_, j)` arms and a final `(x, y)`: the walk used to cut both columns
+    // at every literal and cost time cubic in the arm count (about 3 minutes at 3,200 of each).
+    harness := MatchExhaustivenessDefault()
+    cases := new List<MatchCase>()
+    index := 0
+    while index < 1500 {
+        left := new List<Pattern>()
+        left.Add(new LiteralPattern(new IntLiteralExpression(index.ToString(), 1, 1), 1, 1))
+        left.Add(MatchIdent("_"))
+        cases.Add(MatchArm(new PositionalPattern(left, 1, 1)))
+        index = index + 1
+    }
+
+    index = 0
+    while index < 1500 {
+        right := new List<Pattern>()
+        right.Add(MatchIdent("_"))
+        right.Add(new LiteralPattern(new IntLiteralExpression(index.ToString(), 1, 1), 1, 1))
+        cases.Add(MatchArm(new PositionalPattern(right, 1, 1)))
+        index = index + 1
+    }
+
+    closing := new List<Pattern>()
+    closing.Add(MatchIdent("x"))
+    closing.Add(new LiteralPattern(new IntLiteralExpression("7", 1, 1), 1, 1))
+    cases.Add(MatchArm(new PositionalPattern(closing, 1, 1)))
+    catchAll := new List<Pattern>()
+    catchAll.Add(MatchIdent("x"))
+    catchAll.Add(MatchIdent("y"))
+    cases.Add(MatchArm(new PositionalPattern(catchAll, 1, 1)))
+
+    started := DateTime.UtcNow
+    matchExpression := MatchOf(cases)
+    harness.Exhaustiveness.Check(matchExpression, MatchTupleType2(BuiltInTypes.Int, BuiltInTypes.Int))
+    elapsed := DateTime.UtcNow - started
+    assert matchExpression.IsExhaustive
+    assert harness.Errors.Count == 0
+    assert elapsed.TotalSeconds < 5.0, "tuple walk took " + elapsed.TotalSeconds.ToString() + "s"
+
+    // The same arms WITHOUT the closing catch-all still leave a gap, and it is still named.
+    cases.RemoveAt(cases.Count - 1)
+    gapMatch := MatchOf(cases)
+    harness.Exhaustiveness.Check(gapMatch, MatchTupleType2(BuiltInTypes.Int, BuiltInTypes.Int))
+    assert !gapMatch.IsExhaustive
+    assert MatchOnlyMessage(harness.Errors).Contains("missing: (-1, -1)")
 }
 
 test "a string has no enumerable value space, so only a catch-all covers it" {

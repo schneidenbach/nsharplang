@@ -47,6 +47,19 @@ class AnalyzerMatchValueSpace {
     // The witness of a value no unguarded arm matches, already spelled for a diagnostic, or null
     // when the arms cover the whole of `valueType`.
     func FindUncoveredValue(matchExpression: MatchExpression, valueType: TypeInfo): string? {
+        patterns := new List<Pattern>()
+        for matchCase in matchExpression.Cases {
+            if matchCase.Guard == null {
+                patterns.Add(matchCase.Pattern)
+            }
+        }
+
+        return FindUncoveredValueOf(patterns, valueType)
+    }
+
+    // The same question over a list of UNGUARDED patterns the caller has already chosen — the nullable
+    // walk asks it of the arms that can match a present value.
+    func FindUncoveredValueOf(patterns: List<Pattern>, valueType: TypeInfo): string? {
         columnTypes := new List<TypeInfo>()
         tupleType := valueType as TupleTypeInfo
         if tupleType != null && tupleType.Elements.Count > 0 {
@@ -58,12 +71,8 @@ class AnalyzerMatchValueSpace {
         }
 
         rows := new List<Pattern[]>()
-        for matchCase in matchExpression.Cases {
-            if matchCase.Guard != null {
-                continue
-            }
-
-            row := RowFor(matchCase.Pattern, valueType, tupleType, columnTypes.Count)
+        for pattern in patterns {
+            row := RowFor(pattern, valueType, tupleType, columnTypes.Count)
             if row != null {
                 rows.Add(row)
             }
@@ -81,10 +90,23 @@ class AnalyzerMatchValueSpace {
         return "(" + string.Join(", ", witness) + ")"
     }
 
+    // The AST represents a parenthesized pattern as a one-element positional pattern.
+    static func Ungroup(pattern: Pattern): Pattern {
+        while true {
+            positional := pattern as PositionalPattern
+            if positional == null || positional.Patterns.Count != 1 {
+                return pattern
+            }
+
+            pattern = positional.Patterns[0]
+        }
+    }
+
     // ONE ARM AS A ROW OF COLUMN PATTERNS. A whole-value catch-all fills every column with `_`; a
     // tuple's positional pattern supplies one pattern per element when its arity agrees. Any other
     // arm over a tuple matches no row the walk can read, so it contributes nothing.
     func RowFor(pattern: Pattern, valueType: TypeInfo, tupleType: TupleTypeInfo?, columnCount: int): Pattern[]? {
+        pattern = Ungroup(pattern)
         if tupleType == null || tupleType.Elements.Count == 0 {
             single := new Pattern[](1)
             single[0] = pattern
@@ -138,7 +160,23 @@ class AnalyzerMatchValueSpace {
             return false
         }
 
+        // A ROW THAT IS A CATCH-ALL IN EVERY REMAINING COLUMN COVERS WHATEVER IS LEFT, so the walk stops
+        // here rather than cutting the columns into pieces that row would accept anyway. Without this
+        // a tuple match closed by `(x, y) =>` cost time cubic in its arm count.
         columnType := columnTypes[column]
+        catchAllCount := 0
+        rowIndex := 0
+        while rowIndex < rows.Count {
+            if IsIrrefutable(rows[rowIndex][column], columnType) {
+                catchAllCount = catchAllCount + 1
+                if IsIrrefutableFrom(rows[rowIndex], columnTypes, column + 1) {
+                    return true
+                }
+            }
+
+            rowIndex = rowIndex + 1
+        }
+
         domain := DomainFor(columnType, rows, column)
         sets := new List<AnalyzerValueRangeSet>()
         cuts := new List<long>()
@@ -148,6 +186,10 @@ class AnalyzerMatchValueSpace {
             sets.Add(rowSet)
             rowSet.AddBoundaries(cuts, domain.Minimum, domain.Maximum)
         }
+
+        // Every piece that only the catch-all rows accept poses the SAME question over the remaining
+        // columns, so it is answered once.
+        catchAllOnlyCovered := false
 
         cuts.Sort()
         index := 0
@@ -169,21 +211,41 @@ class AnalyzerMatchValueSpace {
             }
 
             accepting := new List<Pattern[]>()
-            rowIndex := 0
-            while rowIndex < rows.Count {
-                if sets[rowIndex].Contains(pieceLow) {
-                    accepting.Add(rows[rowIndex])
+            acceptingIndex := 0
+            while acceptingIndex < rows.Count {
+                if sets[acceptingIndex].Contains(pieceLow) {
+                    accepting.Add(rows[acceptingIndex])
                 }
 
-                rowIndex = rowIndex + 1
+                acceptingIndex = acceptingIndex + 1
             }
 
-            if !IsCovered(accepting, columnTypes, column + 1, witness) {
-                witness[column] = domain.ValueText(AnalyzerValueRangeSet.ClosestToZero(pieceLow, pieceHigh))
-                return false
+            onlyCatchAll := accepting.Count == catchAllCount
+            if !(onlyCatchAll && catchAllOnlyCovered) {
+                if !IsCovered(accepting, columnTypes, column + 1, witness) {
+                    witness[column] = domain.ValueText(AnalyzerValueRangeSet.ClosestToZero(pieceLow, pieceHigh))
+                    return false
+                }
+
+                if onlyCatchAll {
+                    catchAllOnlyCovered = true
+                }
             }
 
             index = next
+        }
+
+        return true
+    }
+
+    func IsIrrefutableFrom(row: Pattern[], columnTypes: List<TypeInfo>, column: int): bool {
+        index := column
+        while index < columnTypes.Count {
+            if !IsIrrefutable(row[index], columnTypes[index]) {
+                return false
+            }
+
+            index = index + 1
         }
 
         return true
@@ -248,6 +310,7 @@ class AnalyzerMatchValueSpace {
     }
 
     static func CollectLiteralKeys(pattern: Pattern, keys: List<string>) {
+        pattern = Ungroup(pattern)
         literal := pattern as LiteralPattern
         if literal != null {
             key := LiteralKey(literal.Literal)
@@ -291,12 +354,17 @@ class AnalyzerMatchValueSpace {
     }
 
     func TrySetFor(pattern: Pattern, columnType: TypeInfo, domain: AnalyzerValueDomain): AnalyzerValueRangeSet? {
+        pattern = Ungroup(pattern)
         if IsIrrefutable(pattern, columnType) {
             return AnalyzerValueRangeSet.Range(domain.Minimum, domain.Maximum)
         }
 
         literal := pattern as LiteralPattern
         if literal != null {
+            if literal.Literal is NullLiteralExpression && !(columnType is NullableTypeInfo) {
+                return AnalyzerValueRangeSet.Empty()
+            }
+
             point: long = 0
             if domain.TryLiteralValue(literal.Literal, out point) {
                 return AnalyzerValueRangeSet.Range(point, point)
@@ -329,12 +397,8 @@ class AnalyzerMatchValueSpace {
         if either != null {
             leftSet := TrySetFor(either.Left, columnType, domain)
             rightSet := TrySetFor(either.Right, columnType, domain)
-            if leftSet == null {
-                return rightSet
-            }
-
-            if rightSet == null {
-                return leftSet
+            if leftSet == null || rightSet == null {
+                return null
             }
 
             return leftSet.Union(rightSet)
@@ -396,6 +460,7 @@ class AnalyzerMatchValueSpace {
     // type always passes; a positional or property pattern whose every part is itself a catch-all;
     // either side of an `or` that is one.
     func IsIrrefutable(pattern: Pattern, valueType: TypeInfo): bool {
+        pattern = Ungroup(pattern)
         identifier := pattern as IdentifierPattern
         if identifier != null {
             return identifier.Name == "_" || !identifier.Name.Contains('.')
@@ -448,6 +513,22 @@ class AnalyzerMatchValueSpace {
         either := pattern as OrPattern
         if either != null {
             return IsIrrefutable(either.Left, valueType) || IsIrrefutable(either.Right, valueType)
+        }
+
+        // `not null` matches every value the walk is asked about, on the same footing as a type test
+        // the type always passes (which also refuses null): a nullable scrutinee's null is settled
+        // before this walk sees its present values, and C# likewise treats `not null` as total over a
+        // non-nullable type.
+        negated := pattern as NotPattern
+        if negated != null {
+            negatedLiteral := negated.Pattern as LiteralPattern
+            return !(valueType is NullableTypeInfo) && negatedLiteral != null && negatedLiteral.Literal is NullLiteralExpression
+        }
+
+        // `[..]` (or `[..rest]`) matches every list, whatever its length.
+        listPattern := pattern as ListPattern
+        if listPattern != null {
+            return listPattern.Elements.Count == 1 && listPattern.Elements[0] is SlicePattern
         }
 
         return false
