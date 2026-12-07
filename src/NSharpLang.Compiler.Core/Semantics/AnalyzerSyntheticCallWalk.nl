@@ -86,18 +86,23 @@ class AnalyzerSyntheticCallWalk {
     // The same question for an OVERLOAD GROUP: does any candidate that survives the scoring gate
     // reach the inference walk's receiver arm? A candidate the arity tables reject never gets
     // there, so asking `NeedsReceiverType` alone would over-answer and analyse a receiver the
-    // current walk never touches.
+    // current walk never touches. TWO surviving `this` candidates need it too: the receiver is
+    // argument zero of the comparison that separates them (`CompareReceiverConversions`).
     func AnyCandidateNeedsReceiverType(candidates: IReadOnlyList<FunctionTypeInfo>, call: CallExpression, argTypes: IReadOnlyList<TypeInfo>): bool {
+        receiverCandidates := 0
         for candidate in candidates {
             placement: int[] = new int[0]
             if TryGetScoringPlacement(candidate, call, argTypes, out placement) {
                 if NeedsReceiverType(candidate, call) {
                     return true
                 }
+                if AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(candidate, call) == 1 {
+                    receiverCandidates = receiverCandidates + 1
+                }
             }
         }
 
-        return false
+        return receiverCandidates > 1
     }
 
     // THE BEST-MATCHING OVERLOAD among N#-declared candidates, or null when none applies.
@@ -153,7 +158,7 @@ class AnalyzerSyntheticCallWalk {
             column := 0
             while column < count {
                 if row != column {
-                    comparisons[row * count + column] = CompareNSharpCandidates(applicable[row], applicable[column], scores[row], scores[column], comparisonsByCandidate[row], comparisonsByCandidate[column], call, argTypes)
+                    comparisons[row * count + column] = CompareNSharpCandidates(applicable[row], applicable[column], scores[row], scores[column], comparisonsByCandidate[row], comparisonsByCandidate[column], call, argTypes, receiverType)
                 }
 
                 column = column + 1
@@ -180,7 +185,7 @@ class AnalyzerSyntheticCallWalk {
     //
     // The score decides first for the same reason it does in the reflected world: it is the
     // applicability ladder, and specificity separates the candidates it rated the same.
-    func CompareNSharpCandidates(left: FunctionTypeInfo, right: FunctionTypeInfo, leftScore: int, rightScore: int, leftComparisons: SyntheticArgumentComparison?[], rightComparisons: SyntheticArgumentComparison?[], call: CallExpression, argTypes: IReadOnlyList<TypeInfo>): int {
+    func CompareNSharpCandidates(left: FunctionTypeInfo, right: FunctionTypeInfo, leftScore: int, rightScore: int, leftComparisons: SyntheticArgumentComparison?[], rightComparisons: SyntheticArgumentComparison?[], call: CallExpression, argTypes: IReadOnlyList<TypeInfo>, receiverType: TypeInfo?): int {
         if leftScore != rightScore {
             if leftScore > rightScore {
                 return AnalyzerOverloadSpecificity.LeftIsBetter
@@ -228,13 +233,15 @@ class AnalyzerSyntheticCallWalk {
             ))
         }
 
+        verdicts.Add(CompareReceiverConversions(left, right, call, receiverType))
+
         conversionVerdict := AnalyzerOverloadSpecificity.FoldArgumentVerdicts(verdicts)
         if conversionVerdict != AnalyzerOverloadSpecificity.NeitherIsBetter {
             return conversionVerdict
         }
 
-        leftGenericParameterCost := AnalyzerSyntheticCallFacts.GetGenericParameterCost(left, call, argTypes)
-        rightGenericParameterCost := AnalyzerSyntheticCallFacts.GetGenericParameterCost(right, call, argTypes)
+        leftGenericParameterCost := AnalyzerSyntheticCallFacts.GetGenericParameterCost(left, call, argTypes) + ReceiverGenericParameterCost(left, call)
+        rightGenericParameterCost := AnalyzerSyntheticCallFacts.GetGenericParameterCost(right, call, argTypes) + ReceiverGenericParameterCost(right, call)
         if leftGenericParameterCost != rightGenericParameterCost {
             if leftGenericParameterCost < rightGenericParameterCost {
                 return AnalyzerOverloadSpecificity.LeftIsBetter
@@ -267,6 +274,65 @@ class AnalyzerSyntheticCallWalk {
                 right.TypeParameters
             )
         )
+    }
+
+    // THE RECEIVER IS ARGUMENT ZERO (website/docs/functions.md, "Which overload a call means"). For a
+    // call written `receiver.Name(...)` against two `this` functions, the receiver's conversion to
+    // each candidate's `this` parameter is compared exactly as a written argument's is, so `this
+    // string` beats `this object` for a `string` and `this B` beats `this A` for a `B`. Answers
+    // `NeitherIsBetter` when the comparison does not apply: a candidate without a receiver
+    // parameter, an unknown receiver, or a generic candidate, whose receiver parameter is compared
+    // by the generic-parameter cost below instead.
+    func CompareReceiverConversions(left: FunctionTypeInfo, right: FunctionTypeInfo, call: CallExpression, receiverType: TypeInfo?): int {
+        if receiverType == null || BuiltInTypes.IsUnknown(receiverType) {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+        if AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(left, call) != 1 || AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(right, call) != 1 {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+        if HasTypeParameters(left) || HasTypeParameters(right) {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+        leftParameters := left.ParameterTypes
+        rightParameters := right.ParameterTypes
+        if leftParameters == null || rightParameters == null || leftParameters.Count == 0 || rightParameters.Count == 0 {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+        leftExpected := leftParameters[0]
+        rightExpected := rightParameters[0]
+        if leftExpected == null || rightExpected == null || BuiltInTypes.IsUnknown(leftExpected) || BuiltInTypes.IsUnknown(rightExpected) {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+
+        return AnalyzerOverloadSpecificity.CompareConversionTargets(
+            TypeInfoIdentityFacts.AreEqual(leftExpected, receiverType),
+            TypeInfoIdentityFacts.AreEqual(rightExpected, receiverType),
+            assignability.IsAssignable(rightExpected, leftExpected),
+            assignability.IsAssignable(leftExpected, rightExpected)
+        )
+    }
+
+    static func HasTypeParameters(functionType: FunctionTypeInfo): bool {
+        typeParameters := functionType.TypeParameters
+        return typeParameters != null && typeParameters.Count > 0
+    }
+
+    // A receiver parameter written as a bare type parameter (`this value: T`) matched by binding that
+    // parameter, which is less specific than a written receiver type — the same cost a written
+    // argument bound to a bare `T` carries.
+    static func ReceiverGenericParameterCost(functionType: FunctionTypeInfo, call: CallExpression): int {
+        if AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call) != 1 {
+            return 0
+        }
+        typeParameters := functionType.TypeParameters
+        sourceParameterTypes := functionType.SourceParameterTypes
+        if typeParameters == null || typeParameters.Count == 0 || sourceParameterTypes == null || sourceParameterTypes.Count == 0 {
+            return 0
+        }
+        if AnalyzerOverloadFacts.IsDirectFunctionTypeParameterReference(sourceParameterTypes[0], typeParameters) {
+            return 1
+        }
+        return 0
     }
 
     // How many parameters the CALLER supplies for this candidate — the receiver offset comes off.
@@ -404,7 +470,31 @@ class AnalyzerSyntheticCallWalk {
             }
         }
 
-        return score
+        return score + GetReceiverMatchScore(functionType, call, receiverType)
+    }
+
+    // The receiver's share of the score: it is argument zero, so `"s".Describe()` rates `this string`
+    // above `this object` exactly as a written `string` argument would. Only a non-generic `this`
+    // parameter is scored — a generic one is bound by inference and is compared by the
+    // generic-parameter cost — and a receiver that does not convert adds nothing, because whether
+    // the receiver may call the function at all was already decided by the member lookup.
+    func GetReceiverMatchScore(functionType: FunctionTypeInfo, call: CallExpression, receiverType: TypeInfo?): int {
+        if receiverType == null || BuiltInTypes.IsUnknown(receiverType) || HasTypeParameters(functionType) {
+            return 0
+        }
+        if AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call) != 1 {
+            return 0
+        }
+        parameterTypes := functionType.ParameterTypes
+        if parameterTypes == null || parameterTypes.Count == 0 {
+            return 0
+        }
+        expectedType := parameterTypes[0]
+        if expectedType == null || BuiltInTypes.IsUnknown(expectedType) || !assignability.IsAssignable(expectedType, receiverType) {
+            return 0
+        }
+
+        return overloadScoring.GetNSharpMatchScore(expectedType, receiverType)
     }
 
     // A lambda is applicable only when its parameter count matches the candidate delegate. Every

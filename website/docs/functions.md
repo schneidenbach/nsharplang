@@ -2618,6 +2618,25 @@ func examples(items: List<Query>, words: string[], text: string, map: Dictionary
 The element type may be a type your own project declares — `List<Query>` above is an
 `IEnumerable<Query>` exactly as `List<string>` is an `IEnumerable<string>`.
 
+When several `this` functions share a name, the receiver is **argument zero** of the call and is
+compared exactly like a written argument under [Which overload a call means](#which-overload-a-call-means):
+
+```n#
+func Describe(this _value: object): string => "object"
+func Describe(this _value: string): string => "string"
+func Label(this _value: string, _key: int): string => "int key"
+func Label(this _value: string, _key: string): string => "string key"
+func Pick(this _value: object, _other: string): string => "first"
+func Pick(this _value: string, _other: object): string => "second"
+
+func examples(count: int) {
+    "s".Describe()   // "string": `string` is the receiver's own type
+    count.Describe() // "object": only `this object` accepts an `int`
+    "s".Label(1)     // "int key": the receiver ties, the written argument decides
+    // "s".Pick("t") is NL414: the receiver prefers the second, the argument the first
+}
+```
+
 A lambda argument is typed by the selected parameter, so the compiler chooses the method first and
 types the lambda afterwards when the other arguments or an explicit type-argument list identify one
 candidate. Same-arity delegate targets that need the lambda body to choose between them remain

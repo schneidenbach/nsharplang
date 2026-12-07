@@ -7,7 +7,7 @@ test "the written argument selects among receiver-style overloads in either decl
 }
 
 test "the receiver's own type selects among receiver-style overloads" {
-    assert ReceiverSelected() == "str,int"
+    assert ReceiverSelected() == "str,int,str,str,obj,obj,str,int,long"
 }
 
 test "a derived receiver selects the derived overload and an upcast one the base" {

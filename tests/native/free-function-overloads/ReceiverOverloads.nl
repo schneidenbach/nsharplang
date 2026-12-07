@@ -17,9 +17,18 @@ func TaggedFlipped(this _o: string, _k: int): string => "int"
 func Counted(this _o: string): string => "zero"
 func Counted(this _o: string, k: int): string => $"one:{k}"
 
-// The receiver alone decides between unrelated receivers.
+// The receiver alone decides: unrelated receivers, a reference widening, and a numeric widening.
 func Kind(this _o: string): string => "str"
 func Kind(this _o: int): string => "int"
+
+func Boxed(this _o: object): string => "obj"
+func Boxed(this _o: string): string => "str"
+
+func BoxedFlipped(this _o: string): string => "str"
+func BoxedFlipped(this _o: object): string => "obj"
+
+func Widened(this _n: long): string => "long"
+func Widened(this _n: int): string => "int"
 
 class ReceiverBase { }
 class ReceiverDerived: ReceiverBase { }
@@ -62,7 +71,9 @@ func ArgumentSelected(): string {
 }
 
 func ReceiverSelected(): string {
-    return "s".Kind() + "," + 5.Kind()
+    n := 5
+    big: long = 7
+    return "s".Kind() + "," + 5.Kind() + "," + "s".Boxed() + "," + "s".BoxedFlipped() + "," + n.Boxed() + "," + n.BoxedFlipped() + "," + Boxed("s") + "," + n.Widened() + "," + big.Widened()
 }
 
 func HierarchySelected(): string {

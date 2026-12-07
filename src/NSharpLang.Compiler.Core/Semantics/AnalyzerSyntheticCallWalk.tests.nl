@@ -524,6 +524,81 @@ test "an unbreakable tie is reported as an ambiguous call" {
     assert errors[0].Message == "The call to 'f' is ambiguous"
 }
 
+// ------------------------------------------------------------------ the receiver is argument zero
+
+// `this receiver: <first>`, optionally followed by one more parameter — a NON-generic
+// receiver-style declaration.
+func WalkReceiverPlain(first: TypeInfo, firstSource: string, second: TypeInfo?, secondSource: string): FunctionTypeInfo {
+    parameterTypes := new List<TypeInfo>()
+    parameterTypes.Add(first)
+    sources := new List<TypeReference>()
+    sources.Add(new SimpleTypeReference(firstSource))
+    if second != null {
+        parameterTypes.Add(second)
+        sources.Add(new SimpleTypeReference(secondSource))
+    }
+    signature := WalkSignature(parameterTypes)
+    signature.SourceHasReceiverParameter = true
+    signature.SourceParameterTypes = sources
+    return signature
+}
+
+test "two surviving receiver-style candidates need the receiver type and one does not" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    viaObject := WalkReceiverPlain(BuiltInTypes.Object, "object", null, "")
+    viaString := WalkReceiverPlain(BuiltInTypes.String, "string", null, "")
+    noArguments := new List<TypeInfo>()
+
+    assert owner.AnyCandidateNeedsReceiverType(WalkCandidates2(viaObject, viaString), WalkMemberCall(WalkArgs()), noArguments)
+    assert !owner.AnyCandidateNeedsReceiverType(WalkCandidates(viaString), WalkMemberCall(WalkArgs()), noArguments)
+
+    // A bare call supplies the first parameter positionally: there is no receiver to read.
+    assert !owner.AnyCandidateNeedsReceiverType(WalkCandidates2(viaObject, viaString), WalkBareCall(WalkArgs1("a")), WalkTypes1(BuiltInTypes.String))
+    assert errors.Count == 0
+}
+
+// Issue #370: `"s".Describe()` against `this object` and `this string` was NL414, because the only
+// position that separates the two — the receiver — was never compared.
+test "the receiver's conversion separates two receiver-style overloads in either order" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    viaObject := WalkReceiverPlain(BuiltInTypes.Object, "object", null, "")
+    viaString := WalkReceiverPlain(BuiltInTypes.String, "string", null, "")
+
+    assert owner.BindNSharpCall(WalkCandidates2(viaObject, viaString), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.String) == viaString
+    assert owner.BindNSharpCall(WalkCandidates2(viaString, viaObject), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.String) == viaString
+
+    // An `object` receiver converts only to `this object`; the string candidate stays out of the score.
+    assert owner.BindNSharpCall(WalkCandidates2(viaString, viaObject), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.Object) == viaObject
+    assert errors.Count == 0
+}
+
+test "an identity receiver beats a widening receiver" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    viaLong := WalkReceiverPlain(BuiltInTypes.Long, "long", null, "")
+    viaInt := WalkReceiverPlain(BuiltInTypes.Int, "int", null, "")
+
+    assert owner.BindNSharpCall(WalkCandidates2(viaLong, viaInt), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.Int) == viaInt
+    assert owner.BindNSharpCall(WalkCandidates2(viaLong, viaInt), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.Long) == viaLong
+    assert errors.Count == 0
+}
+
+// The receiver is compared like any argument, so a receiver that prefers one candidate and a
+// written argument that prefers the other cancel out — C# reports the same call ambiguous.
+test "a receiver and an argument that disagree make the call ambiguous" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    objectThenString := WalkReceiverPlain(BuiltInTypes.Object, "object", BuiltInTypes.String, "string")
+    stringThenObject := WalkReceiverPlain(BuiltInTypes.String, "string", BuiltInTypes.Object, "object")
+
+    owner.BindNSharpCall(WalkCandidates2(objectThenString, stringThenObject), WalkMemberCall(WalkArgs1("a")), WalkTypes1(BuiltInTypes.String), BuiltInTypes.String)
+
+    assert errors.Count == 1
+    assert errors[0].Code == ErrorCode.AmbiguousCall
+}
+
 // THE WRITTEN SIGNATURES ARE THE LAST TIE-BREAK, and the only one that can answer a pair whose
 // PARAMETER TYPES the resolver could not tell apart. `Pick<T>(f: Func<T>)` and
 // `Pick<T>(f: Func<List<T>>)` accept `() => new List<int>()` identically, neither writes a BARE `T`
