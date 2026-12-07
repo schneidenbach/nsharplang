@@ -209,3 +209,51 @@ class Kennel {
         return spots[i]
     }
 }
+
+// A MEMBER WRITE WHOSE ROOT IS THE CURRENT INSTANCE'S OWN FIELD OR PROPERTY, named bare. `state` in
+// `state.Depth = v` is `this.state`: a reference-typed expression whose object is the storage. It used
+// to decline as `emit.statement.block-child` (node kind 23) while `this.state.Depth = v` emitted.
+class WalkState {
+    Depth: int
+    name: string = ""
+}
+
+class Walker {
+    state: WalkState
+    Current: WalkState {
+        get { return state }
+    }
+
+    constructor() {
+        state = new WalkState()
+    }
+
+    func Step(): string {
+        state.Depth = 3
+        state.name = "n"
+        Current.Depth = Current.Depth + 1
+        state.Depth = state.Depth * 10
+        return state.name + state.Depth.ToString()
+    }
+
+    func Shadowed(): int {
+        state := new WalkState()
+        state.Depth = 99
+        return this.state.Depth
+    }
+}
+
+// A WRITE TO A MEMBER OF A CLOSED INSTANTIATION OF A SOURCE GENERIC TYPE — `Box<int>` here, `Box<T>`
+// inside a generic body. Reads of `b.Value` emitted; the write declined until the member was found on
+// the open definition and rebound onto the instantiation.
+class GenericBox<T> {
+    Value: T
+    count: int
+}
+
+func FillBox<T>(v: T): GenericBox<T> {
+    b := new GenericBox<T>()
+    b.Value = v
+    b.count = 1
+    return b
+}

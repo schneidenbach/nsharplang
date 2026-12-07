@@ -10880,6 +10880,41 @@ sealed class ColumnarIlEmitter {
                             return true
                         }
                     }
+                    // A CLOSED INSTANTIATION OF ONE OF THIS COMPILATION'S GENERIC TYPES — `Box<int>`, or
+                    // `Box<T>` inside a generic body. The receiver is a `TypeBuilderInstantiation`, not
+                    // the definition's builder, so the member is found on the open definition and its
+                    // handle rebound onto the instantiation, exactly as a read of the same member is; the
+                    // stored value is written AS the member's type with the instantiation's arguments
+                    // substituted. Without this arm `b.Value = v` declined while `b.Value` read fine.
+                    let closedWriteDef: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
+                    let closedWriteArgs: System.Type[]? = null
+                    if (writeOwnerDef == null && writeChain.ReceiverType != null && TryGetClosedReceiverDef(writeChain.ReceiverType, out closedWriteDef, out closedWriteArgs) && closedWriteDef != null && closedWriteArgs != null) {
+                        let closedOpenField: System.Reflection.Emit.FieldBuilder? = null
+                        if (closedWriteDef.Fields.TryGetValue(memberName, out closedOpenField) && closedOpenField != null && !closedOpenField.IsStatic && !closedOpenField.IsInitOnly) {
+                            if (!EmitMemberWriteLocator(writeChain)) {
+                                return false
+                            }
+                            let closedFieldValueType: System.Type = null
+                            if (!TryEmitAssignableValue(Child(expr, 1), ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(closedOpenField.FieldType, closedWriteArgs), out closedFieldValueType)) {
+                                return false
+                            }
+                            _il.Emit(OpCodes.Stfld, TypeBuilder.GetField(writeChain.ReceiverType, closedOpenField))
+                            return true
+                        }
+                        let closedOpenProperty: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
+                        if (closedWriteDef.IsReference && closedWriteDef.Properties.TryGetValue(memberName, out closedOpenProperty) && closedOpenProperty != null && closedOpenProperty.Setter != null && !closedOpenProperty.IsInitOnly) {
+                            if (!EmitMemberWriteLocator(writeChain)) {
+                                return false
+                            }
+                            let closedPropertyValueType: System.Type = null
+                            if (!TryEmitAssignableValue(Child(expr, 1), ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(closedOpenProperty.PropertyType, closedWriteArgs), out closedPropertyValueType)) {
+                                return false
+                            }
+                            _il.Emit(OpCodes.Callvirt, TypeBuilder.GetMethod(writeChain.ReceiverType, closedOpenProperty.Setter))
+                            return true
+                        }
+                        return false
+                    }
                     // A REFLECTED OWNER — a type from a referenced assembly, including an N#-compiled
                     // record in one. The write is the same write: the member resolves by ORDINARY
                     // reflection instead of through a source definition, and a writable instance field
@@ -31581,6 +31616,24 @@ sealed class ColumnarIlEmitter {
             hopNodes.Add(cursor)
             cursor = UnwrapParenthesizedNode(Child(cursor, 0))
         }
+        // A BARE NAME THAT IS A MEMBER OF THE CURRENT INSTANCE — `state.Depth = v` where `state` is a
+        // field or property of `this` — is not a variable root, but it is an EXPRESSION root like any
+        // other: `this.state` of reference type yields the object that IS the storage, so it is
+        // evaluated once and written through, exactly as `this.state.Depth = v` is.
+        if (_nodes.Kind(cursor) == ColumnarExpressionNodeKind.IdentifierExpression && IsImplicitInstanceMemberRoot(ColumnarNodeTextFacts.Text(_nodes, _source, cursor))) {
+            let memberRootType: System.Type? = null
+            let memberRootIsElement: bool = false
+            if (!TryResolveExpressionWriteRoot(cursor, out memberRootType, out memberRootIsElement)) {
+                return false
+            }
+            let memberRootHops: List<System.Reflection.Emit.FieldBuilder>? = null
+            let memberRootReceiverType: System.Type? = null
+            if (!TryResolveMemberWriteHops(hopNodes, memberRootType, out memberRootHops, out memberRootReceiverType)) {
+                return false
+            }
+            chain = new ColumnarMemberWriteChain(null, -1, memberRootType, memberRootHops, memberRootReceiverType, cursor, memberRootIsElement)
+            return true
+        }
         if (_nodes.Kind(cursor) != ColumnarExpressionNodeKind.IdentifierExpression) {
             let expressionRootType: System.Type? = null
             let expressionRootIsElement: bool = false
@@ -31679,6 +31732,21 @@ sealed class ColumnarIlEmitter {
         }
         rootType = valueType
         return true
+    }
+
+    // Whether a bare name read in this body is an instance member of the current type rather than a
+    // variable: no local, parameter or captured variable of that name shadows it, and the current
+    // type's own member chain declares it as an instance field or property.
+    private func IsImplicitInstanceMemberRoot(name: string): bool {
+        if (_currentStruct == null || _locals.ContainsKey(name) || _paramOrdinals.ContainsKey(name) || _liftedLocals.ContainsKey(name) || (_boxedCaptures != null && _boxedCaptures.ContainsKey(name))) {
+            return false
+        }
+        let rootField: System.Reflection.Emit.FieldBuilder? = null
+        if (ColumnarSourceMemberChainResolver.TryFindFieldOnChain(_currentStruct, name, out rootField) && rootField != null) {
+            return true
+        }
+        let rootProperty: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
+        return TryFindPropertyOnChain(_currentStruct, name, out rootProperty) && rootProperty != null
     }
 
     private func UnwrapParenthesizedNode(node: int): int {

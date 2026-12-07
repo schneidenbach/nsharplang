@@ -178,3 +178,27 @@ test "a field write through an instance method's call result changes the returne
     kennel.RenameFirstThroughCall("first")
     assert kennel.NameAt(0) == "first"
 }
+
+// ---- ROOTS THAT ARE THE CURRENT INSTANCE'S MEMBERS, AND CLOSED SOURCE GENERICS (#468) -------------
+test "a member write through a bare field or property of this writes the shared object" {
+    w := new Walker()
+    assert w.Step() == "n40"
+    assert w.Current.Depth == 40
+}
+
+test "a local that shadows the field takes the write, and the field is untouched" {
+    w := new Walker()
+    w.Step()
+    assert w.Shadowed() == 40
+}
+
+test "a property and a field of a closed source generic are written outside and inside a generic body" {
+    b := new GenericBox<int>()
+    b.Value = 4
+    b.count = 2
+    assert b.Value + b.count == 6
+    s := FillBox("x")
+    assert s.Value == "x"
+    assert s.count == 1
+    assert FillBox(7).Value == 7
+}
