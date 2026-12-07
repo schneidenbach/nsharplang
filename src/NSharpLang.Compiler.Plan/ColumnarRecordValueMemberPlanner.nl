@@ -137,22 +137,28 @@ class ColumnarRecordValueMemberPlanner {
     // `EqualityContract`), then the left operand's virtual `Equals(object)`. The runtime-type test keeps
     // `==` symmetric across record inheritance: a base and a derived record held as the base type are
     // never equal, in either order, whatever the left operand's `Equals` would say about a subclass.
-    // A record that declares its own `Equals` gets exactly `object.Equals(left, right)` over it, as C#
-    // calls a user-declared `Equals` without the contract test. A record STRUCT has no subclasses; it
-    // calls its own `Equals(object)` through a constrained call on the left operand's address with the
-    // right operand boxed — the synthesized `Equals` when the record has one, and the user's when it
-    // declares its own.
+    //
+    // A record that declares its own TYPED `Equals(other: R?)` is compared by THAT method, exactly as C#
+    // compiles `==` on such a record: `(object)left == right || (left is not null && left.Equals(right))`
+    // for a class, and `left.Equals(right)` for a struct. `a.Equals(b)` and `a == b` therefore never
+    // disagree. A record that declares only `Equals(object)` gets `object.Equals(left, right)` (class) or
+    // the constrained `Equals(object)` call (struct), which reach the user's override.
     static func EmitRecordEqualityOperators(def: ColumnarStructDef) {
+        selfType := RecordSelfType(def)
+        typedEquals := UserTypedEquals(def, selfType)
+        if typedEquals != null {
+            EmitObjectEqualsForwarder(def, selfType, typedEquals)
+        }
+
         if def.StaticMethods.ContainsKey("op_Equality") || def.StaticMethods.ContainsKey("op_Inequality") {
             return
         }
 
-        selfType := RecordSelfType(def)
-        EmitRecordEqualityOperator(def, selfType, "op_Equality", false)
-        EmitRecordEqualityOperator(def, selfType, "op_Inequality", true)
+        EmitRecordEqualityOperator(def, selfType, typedEquals, "op_Equality", false)
+        EmitRecordEqualityOperator(def, selfType, typedEquals, "op_Inequality", true)
     }
 
-    static func EmitRecordEqualityOperator(def: ColumnarStructDef, selfType: Type, name: string, negate: bool) {
+    static func EmitRecordEqualityOperator(def: ColumnarStructDef, selfType: Type, typedEquals: ColumnarInstanceMethodDef?, name: string, negate: bool) {
         parameterTypes := new Type[](2)
         parameterTypes[0] = selfType
         parameterTypes[1] = selfType
@@ -165,7 +171,9 @@ class ColumnarRecordValueMemberPlanner {
         method.DefineParameter(1, ParameterAttributes.None, "left")
         method.DefineParameter(2, ParameterAttributes.None, "right")
         il := method.GetILGenerator()
-        if def.IsReference {
+        if typedEquals != null {
+            EmitTypedEqualsComparison(il, def, selfType, typedEquals)
+        } else if def.IsReference {
             if UserDeclaresEquals(def) {
                 il.Emit(OpCodes.Ldarg_0)
                 il.Emit(OpCodes.Ldarg_1)
@@ -190,6 +198,167 @@ class ColumnarRecordValueMemberPlanner {
         overloads := new List<ColumnarStaticMethodDef>()
         overloads.Add(definition)
         def.StaticMethods[name] = overloads
+    }
+
+    // THE RECORD'S OWN `Equals(other: R?)`, when its source declares one: the instance `Equals` taking
+    // exactly one value parameter of the record's own type (`R?` on a struct is `Nullable<R>`).
+    static func UserTypedEquals(def: ColumnarStructDef, selfType: Type): ColumnarInstanceMethodDef? {
+        if def.RecordEquals != null {
+            return null
+        }
+        overloads: List<ColumnarInstanceMethodDef>? = null
+        if !def.MethodOverloads.TryGetValue("Equals", out overloads) || overloads == null {
+            single: ColumnarInstanceMethodDef? = null
+            if !def.Methods.TryGetValue("Equals", out single) || single == null {
+                return null
+            }
+            overloads = new List<ColumnarInstanceMethodDef>()
+            overloads.Add(single)
+        }
+        for candidate in overloads {
+            if candidate.Builder == null || candidate.Builder.IsStatic || candidate.ReturnType != typeof(bool) || candidate.ParamTypes.Length != 1 {
+                continue
+            }
+            if candidate.ParamModifierKinds.Length > 0 && candidate.ParamModifierKinds[0] != 0 {
+                continue
+            }
+            parameterType := candidate.ParamTypes[0]
+            if IsRecordSelfType(parameterType, def, selfType) || (!def.IsReference && IsNullableOfRecordSelf(parameterType, def, selfType)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    static func IsRecordSelfType(candidate: Type, def: ColumnarStructDef, selfType: Type): bool {
+        if candidate == null {
+            return false
+        }
+        if Object.ReferenceEquals(candidate, selfType) || Object.ReferenceEquals(candidate, def.Builder) {
+            return true
+        }
+        if def.GenericParameters == null || !candidate.IsGenericType || candidate.IsGenericTypeDefinition || !Object.ReferenceEquals(candidate.GetGenericTypeDefinition(), def.Builder) {
+            return false
+        }
+        arguments := candidate.GetGenericArguments()
+        if arguments.Length != def.GenericParameterNames.Length {
+            return false
+        }
+        for i := 0; i < arguments.Length; i++ {
+            if !Object.ReferenceEquals(arguments[i], def.GenericParameters[def.GenericParameterNames[i]]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func IsNullableOfRecordSelf(candidate: Type, def: ColumnarStructDef, selfType: Type): bool {
+        if candidate == null || !candidate.IsGenericType || candidate.IsGenericTypeDefinition || candidate.GetGenericTypeDefinition() != ColumnarTypeEquivalenceFacts.RequiredNullableDefinition() {
+            return false
+        }
+        return IsRecordSelfType(candidate.GetGenericArguments()[0], def, selfType)
+    }
+
+    // The user's typed `Equals` as a body of `selfType` calls it: on a generic record, through the
+    // record's own instantiation.
+    static func TypedEqualsHandle(def: ColumnarStructDef, selfType: Type, typedEquals: ColumnarInstanceMethodDef): MethodInfo {
+        if def.GenericParameters == null {
+            return typedEquals.Builder
+        }
+        return TypeBuilder.GetMethod(selfType, typedEquals.Builder)
+    }
+
+    // Loads the operator's right operand as the typed `Equals` parameter takes it: as is, or wrapped in
+    // `Nullable<R>` for a record struct whose `Equals` takes `R?`.
+    static func EmitTypedEqualsArgument(il: ILGenerator, def: ColumnarStructDef, selfType: Type, typedEquals: ColumnarInstanceMethodDef) {
+        parameterType := typedEquals.ParamTypes[0]
+        if !def.IsReference && IsNullableOfRecordSelf(parameterType, def, selfType) {
+            constructorTypes := new Type[](1)
+            constructorTypes[0] = selfType
+            nullableDefinition := ColumnarTypeEquivalenceFacts.RequiredNullableDefinition()
+            nullableType := nullableDefinition.MakeGenericType(constructorTypes)
+            nullableConstructor := TypeBuilder.GetConstructor(nullableType, nullableDefinition.GetConstructors()[0])
+            il.Emit(OpCodes.Newobj, nullableConstructor)
+        }
+    }
+
+    // `==` over the user's typed `Equals`, leaving the bool on the stack. Class:
+    // `ldarg.0; ldarg.1; beq T; ldarg.0; brfalse F; ldarg.0; ldarg.1; callvirt Equals(R); br D;
+    //  T: ldc.i4.1; br D; F: ldc.i4.0; D:`. Struct: `ldarga.s 0; ldarg.1; [newobj R?]; call Equals`.
+    static func EmitTypedEqualsComparison(il: ILGenerator, def: ColumnarStructDef, selfType: Type, typedEquals: ColumnarInstanceMethodDef) {
+        equalsMethod := TypedEqualsHandle(def, selfType, typedEquals)
+        if !def.IsReference {
+            il.Emit(OpCodes.Ldarga_S, (byte)0)
+            il.Emit(OpCodes.Ldarg_1)
+            EmitTypedEqualsArgument(il, def, selfType, typedEquals)
+            il.Emit(OpCodes.Call, equalsMethod)
+            return
+        }
+
+        returnTrue := il.DefineLabel()
+        returnFalse := il.DefineLabel()
+        done := il.DefineLabel()
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Beq, returnTrue)
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Brfalse, returnFalse)
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Callvirt, equalsMethod)
+        il.Emit(OpCodes.Br, done)
+        il.MarkLabel(returnTrue)
+        il.Emit(OpCodes.Ldc_I4_1)
+        il.Emit(OpCodes.Br, done)
+        il.MarkLabel(returnFalse)
+        il.Emit(OpCodes.Ldc_I4_0)
+        il.MarkLabel(done)
+    }
+
+    // A RECORD WITH ITS OWN `Equals(other: R?)` ALSO ANSWERS `Equals(object)` WITH IT, the override C#
+    // synthesizes for every record (§15.16.3): `Equals(object obj) => Equals(obj as R)`. Without it
+    // `object.Equals(a, b)`, `List.Contains` and a dictionary key compared two such records by
+    // reference while `a.Equals(b)` compared their values. A record that declares `Equals(object)`
+    // itself keeps it. The override is not registered among the record's callable methods: source calls
+    // `Equals` with the overloads the record declares, and this one is reached by virtual dispatch.
+    static func EmitObjectEqualsForwarder(def: ColumnarStructDef, selfType: Type, typedEquals: ColumnarInstanceMethodDef) {
+        overloads: List<ColumnarInstanceMethodDef>? = null
+        if def.MethodOverloads.TryGetValue("Equals", out overloads) && overloads != null {
+            for candidate in overloads {
+                if candidate.ParamTypes.Length == 1 && candidate.ParamTypes[0] == typeof(object) {
+                    return
+                }
+            }
+        }
+
+        parameterTypes := new Type[](1)
+        parameterTypes[0] = typeof(object)
+        method := def.Builder.DefineMethod("Equals", (MethodAttributes)198, typeof(bool), parameterTypes)
+        method.DefineParameter(1, ParameterAttributes.None, "obj")
+        il := method.GetILGenerator()
+        equalsMethod := TypedEqualsHandle(def, selfType, typedEquals)
+        if def.IsReference {
+            il.Emit(OpCodes.Ldarg_0)
+            il.Emit(OpCodes.Ldarg_1)
+            il.Emit(OpCodes.Isinst, selfType)
+            il.Emit(OpCodes.Callvirt, equalsMethod)
+            il.Emit(OpCodes.Ret)
+            return
+        }
+
+        returnFalse := il.DefineLabel()
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Isinst, selfType)
+        il.Emit(OpCodes.Brfalse, returnFalse)
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Unbox_Any, selfType)
+        EmitTypedEqualsArgument(il, def, selfType, typedEquals)
+        il.Emit(OpCodes.Call, equalsMethod)
+        il.Emit(OpCodes.Ret)
+        il.MarkLabel(returnFalse)
+        il.Emit(OpCodes.Ldc_I4_0)
+        il.Emit(OpCodes.Ret)
     }
 
     static func UserDeclaresEquals(def: ColumnarStructDef): bool {
@@ -338,6 +507,22 @@ class ColumnarRecordValueMemberPlanner {
         }
 
         closed := def.GenericParameters != null
+        // A generic record's members are read through `selfType`, so their types are the declared ones
+        // closed over `selfType`'s arguments: `V: T` read through `Base<int>` is an `int`, and through
+        // `Base<W>` inside `Mid<U, W>` it is Mid's `W`. Boxing the declared `T` instead names a type
+        // parameter that does not exist in the reading body, which is invalid IL.
+        typeParameters := new Type[](0)
+        typeArguments := new Type[](0)
+        if closed {
+            typeParameters = new Type[def.GenericParameterNames.Length]
+            for p := 0; p < typeParameters.Length; p++ {
+                typeParameters[p] = def.GenericParameters[def.GenericParameterNames[p]]
+            }
+            typeArguments = selfType.GetGenericArguments()
+            if typeArguments.Length != typeParameters.Length {
+                return false
+            }
+        }
         // FieldOrder is source metadata and may name a member that has no field builder of its own;
         // only a declared field is printed from this list.
         for fieldName in def.FieldOrder {
@@ -354,6 +539,13 @@ class ColumnarRecordValueMemberPlanner {
             fieldType := field.FieldType
             if fieldType.IsPointer || fieldType.IsByRef {
                 return false
+            }
+            if closed {
+                closedFieldType: Type? = null
+                if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, fieldType, out closedFieldType) || closedFieldType == null {
+                    return false
+                }
+                fieldType = closedFieldType
             }
             names.Add(fieldName)
             if closed {
@@ -373,6 +565,13 @@ class ColumnarRecordValueMemberPlanner {
             propertyType := property.PropertyType
             if propertyType.IsPointer || propertyType.IsByRef {
                 return false
+            }
+            if closed {
+                closedPropertyType: Type? = null
+                if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, propertyType, out closedPropertyType) || closedPropertyType == null {
+                    return false
+                }
+                propertyType = closedPropertyType
             }
             names.Add(entry.Key)
             if closed {

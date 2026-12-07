@@ -1185,8 +1185,8 @@ older := person with { Age: 31 }
 Records compare by value. `==` and `!=` call the record's `Equals`, so two records with the same
 member values are equal even when they are different objects, and `null` compares equal only to
 `null`. A record and an instance of a record derived from it are never `==`, in either order, even
-when every member they share is equal. A record prints its type name and its public members, in declaration order, the way C#
-does:
+when every member they share is equal. A record prints its type name and its public members, in
+declaration order, the way C# does:
 
 ```n#
 alice := new Person { FirstName: "Alice", LastName: "Smith", Age: 30 }
@@ -1196,8 +1196,24 @@ print alice           // Person { FirstName = Alice, LastName = Smith, Age = 30 
 ```
 
 The printed members are the public fields and readable properties, the base record's first.
-Declaring your own `ToString`, `==` or `!=` replaces the generated one. A generic record does
-not yet get a member-wise `Equals`, so its `==` compares references, just as its `Equals` does.
+Declaring your own `ToString`, `==` or `!=` replaces the generated one. A record that declares its
+own `Equals(other: R?)` is compared by that method: `==` and `!=` call it, and so does
+`Equals(object)`, which is what `List.Contains` and dictionary keys use.
+
+```n#
+record Version {
+    Major: int
+    Label: string
+
+    func Equals(other: Version?): bool => other != null && other.Major == Major
+    override func GetHashCode(): int => Major
+}
+
+print new Version { Major: 1, Label: "a" } == new Version { Major: 1, Label: "b" }   // True
+```
+
+A generic record class does not yet get a member-wise `Equals`, so its `==` compares references,
+just as its `Equals` does.
 
 A `with` member is written like an object-initializer member, so `null`, a plain value for a `T?`
 member, `a ?? b` over nullable values and `flag ? v : null` are all valid replacements. `with` also

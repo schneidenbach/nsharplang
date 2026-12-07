@@ -150,3 +150,85 @@ test "records carry public static equality operators" {
         }
     }
 }
+
+record OperatorGenericBase<T> {
+    V: T
+}
+
+record OperatorClosedDerived : OperatorGenericBase<int> {
+    W: int
+}
+
+record OperatorPermutedDerived<U, W> : OperatorGenericBase<W> {
+    X: U
+}
+
+test "a record derived from a generic base record prints the base members closed over its arguments" {
+    assert new OperatorClosedDerived { W: 2 }.ToString() == "OperatorClosedDerived { V = 0, W = 2 }"
+    assert new OperatorPermutedDerived<string, int> { X: "x" }.ToString() == "OperatorPermutedDerived { V = 0, X = x }"
+    assert new OperatorPermutedDerived<int, string> { X: 4 }.ToString() == "OperatorPermutedDerived { V = , X = 4 }"
+}
+
+record OperatorCustomEquals {
+    X: int
+    Y: int
+
+    func Equals(other: OperatorCustomEquals?): bool => other != null && other.X == X
+    override func GetHashCode(): int => X
+}
+
+record struct OperatorCustomStructEquals {
+    X: int
+    Y: int
+
+    func Equals(other: OperatorCustomStructEquals): bool => other.X == X
+    override func GetHashCode(): int => X
+}
+
+test "== and != on a record with its own typed Equals call that Equals" {
+    c1 := new OperatorCustomEquals { X: 1, Y: 1 }
+    c2 := new OperatorCustomEquals { X: 1, Y: 2 }
+    c3 := new OperatorCustomEquals { X: 2, Y: 1 }
+    n: OperatorCustomEquals? = null
+    assert c1.Equals(c2)
+    assert c1 == c2
+    assert !(c1 != c2)
+    assert !(c1 == c3)
+    assert c1 != c3
+    assert !(c1 == n)
+    assert !(n == c1)
+    assert n == null
+}
+
+test "a record with its own typed Equals answers Equals(object) with it" {
+    c1 := new OperatorCustomEquals { X: 1, Y: 1 }
+    c2 := new OperatorCustomEquals { X: 1, Y: 2 }
+    assert Object.Equals(c1, c2)
+    items := new List<OperatorCustomEquals>()
+    items.Add(c2)
+    assert items.Contains(c1)
+    assert !Object.Equals(c1, "text")
+}
+
+test "== on a record struct with its own typed Equals calls that Equals" {
+    s1 := new OperatorCustomStructEquals { X: 1, Y: 1 }
+    s2 := new OperatorCustomStructEquals { X: 1, Y: 2 }
+    s3 := new OperatorCustomStructEquals { X: 3, Y: 2 }
+    assert s1 == s2
+    assert s1 != s3
+    assert Object.Equals(s1, s2)
+}
+
+record struct OperatorGenericPair<T> {
+    A: T
+    B: T
+}
+
+test "generic record struct equality operators compare values" {
+    p := new OperatorGenericPair<int> { A: 1, B: 2 }
+    q := new OperatorGenericPair<int> { A: 1, B: 2 }
+    r := new OperatorGenericPair<int> { A: 1, B: 3 }
+    assert p == q
+    assert !(p != q)
+    assert p != r
+}
