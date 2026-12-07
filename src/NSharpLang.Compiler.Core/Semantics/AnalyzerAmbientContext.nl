@@ -1359,7 +1359,9 @@ class AnalyzerAmbientContext {
             // The classification is read from the STATE's oracle, which is the only place this owner
             // can reach one, and handed down rather than looked up again inside the report.
             conversion := state.Assignability.ClassifyUserDefinedConversion(expected, returnedType)
+            errorsBefore := diagnosticsValue.ErrorCount
             ReportReturnValueMismatch(state.Statement, returnedType, expected, conversion)
+            diagnosticsValue.MarkReturnConversionFailuresSince(errorsBefore)
         }
     }
 
