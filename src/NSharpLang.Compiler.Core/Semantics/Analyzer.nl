@@ -1557,7 +1557,14 @@ class Analyzer: IDisposable {
                 DriveParameterDeclarations(DeclarationPolicy.BeginParameterDeclarations((must step.Parameters), step.Line, step.Column))
             }
             if kind == 7 {
-                AnalyzeStatement((must step.Body))
+                body := step.Body as BlockStatement
+                if body != null {
+                    AnalyzeStatement(body)
+                    DefiniteAssignment.CheckLocals(body, null)
+                    if !BuiltInTypes.IsUnknown(step.CarriedType) {
+                        FunctionBodies.CheckBlockReturn(body, step.CarriedType, body.Line, body.Column, 1, 1)
+                    }
+                }
             }
             if kind == 8 {
                 SemanticModel.RecordTypeMember((must step.ContainingType), (must step.Name), step.CarriedType)
@@ -2423,6 +2430,7 @@ class Analyzer: IDisposable {
                     Scopes.RecordVariable(SemanticModel, (must step.Name), step.CarriedType)
                 }
                 if kind == 5 {
+                    body := step.Body as BlockStatement
                     bodyFrame := Ambient.EnterNestedBody(null, step.CarriedType, state.Lambda.IsAsync)
                     try {
                         AnalyzeStatement((must step.Body))
@@ -2433,6 +2441,16 @@ class Analyzer: IDisposable {
                     // The boundary is what collected the block's `return` types, so its answer is read
                     // AFTER it has closed — which is also the only point at which it is complete.
                     answer = Ambient.LastInferredNestedBodyReturnType()
+                    if body != null {
+                        DefiniteAssignment.CheckLocalsWithParameters(body, null, state.Lambda.Parameters)
+                        returnType := step.CarriedType
+                        if BuiltInTypes.IsUnknown(returnType) && answer != null {
+                            returnType = answer
+                        }
+                        if !BuiltInTypes.IsUnknown(returnType) {
+                            FunctionBodies.CheckBlockReturn(body, returnType, state.Lambda.Line, state.Lambda.Column, 2, 2)
+                        }
+                    }
                 }
                 if kind == 6 {
                     PopScope()

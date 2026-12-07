@@ -899,12 +899,11 @@ class AnalyzerDeclarationWalkers {
         }
 
         if phase == 47 {
-            // Definite assignment belongs to the constructor's declaring class. `CurrentClass` may
-            // still name an enclosing class while a nested struct, record or interface is walked, so
-            // use the dedicated owner slot. A constructor that chains has handed the duty over: the
-            // fields it does not set are the other constructor's to set.
+            definiteAssignment.CheckLocalsWithParameters(ctor.Body, null, ctor.Parameters)
             currentClass := ambient.CurrentConstructorDeclaringClass
-            if currentClass != null && ctor.Initializer == null {
+            initializerCall := ctor.Initializer as CallExpression
+            chainsToThis := initializerCall != null && (initializerCall.Callee as ThisExpression) != null
+            if currentClass != null && !chainsToThis {
                 definiteAssignment.CheckConstructorFields(ctor, currentClass)
             }
 

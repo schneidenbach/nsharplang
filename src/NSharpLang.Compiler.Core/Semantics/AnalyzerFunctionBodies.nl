@@ -604,16 +604,9 @@ class AnalyzerFunctionBodies {
         return returnType
     }
 
-    // PHASE 6 — A BLOCK BODY'S ONE REMAINING RULE. Definite assignment runs AFTER the statements have
-    // been walked, because it reads what the walk recorded. A local function has no missing-return
-    // rule of its own: that rule belongs to the top-level declaration, and `Analyzer.cs` never
-    // applied it here.
+    // PHASE 6 — Local functions use the same block rules as declared functions.
     func AdvanceBlockBodyRules(state: FunctionBodyState): FunctionBodyRequest? {
-        body := state.Declaration.Body
-        if body != null {
-            definiteAssignmentValue.CheckLocals(body, state.Declaration)
-        }
-
+        CheckFunctionBlockBody(state)
         state.Phase = 8
         return null
     }
@@ -849,40 +842,41 @@ class AnalyzerFunctionBodies {
         return null
     }
 
-    // PHASE 17 — A BLOCK BODY'S TWO RULES. Definite assignment runs first and reads what the walk
-    // recorded. THE MISSING-RETURN RULE IS THIS FORM'S ALONE: a local function never had it. It is
-    // silent for a function that returns nothing, silent for a GENERATOR — which produces its values
-    // with `yield` and never returns one — silent for an `async` function whose declared type is a
-    // unit task, asked BOTH of the resolved type and of the written reference so an unresolvable
-    // `Task` still counts, and silent when every path already returns.
+    // PHASE 17 — Finish the declared function's block.
     func AdvanceDeclarationBlockBodyRules(state: FunctionBodyState): FunctionBodyRequest? {
         state.Phase = 19
+        CheckFunctionBlockBody(state)
+        return null
+    }
+
+    func CheckFunctionBlockBody(state: FunctionBodyState) {
         declaration := state.Declaration
         body := declaration.Body
         if body == null {
-            return null
+            return
         }
-
         definiteAssignmentValue.CheckLocals(body, declaration)
-        returnType := state.ReturnType
-        if BuiltInTypes.Is(returnType, BuiltInTypes.Void) {
-            return null
+        if AnalyzerAmbientContext.HasModifier(declaration, Modifiers.Generator) || IsAsyncUnitTaskDeclaration(declaration, state.ReturnType) {
+            return
+        }
+        CheckBlockReturn(body, state.ReturnType, declaration.Line, declaration.Column, declaration.Name.Length + 5, 0)
+    }
+
+    func CheckBlockReturn(body: BlockStatement, returnType: TypeInfo, line: int, column: int, length: int, detailLength: int) {
+        if BuiltInTypes.Is(returnType, BuiltInTypes.Void) || AnalyzerStatementTermination.AlwaysReturns(body, terminatingCallsValue) {
+            return
         }
 
-        if AnalyzerAmbientContext.HasModifier(declaration, Modifiers.Generator) {
-            return null
+        returnTypeName := TypeText(returnType)
+        sourceSnippet := diagnosticsValue.SourceSnippet(line)
+        currentFilePath := diagnosticsValue.CurrentFilePath
+        if sourceSnippet != null && currentFilePath != null {
+            diagnosticsValue.ReportBuilt(ErrorMessageBuilder.MissingReturn(currentFilePath, line, column, sourceSnippet, length, returnTypeName))
+            return
         }
 
-        if IsAsyncUnitTaskDeclaration(declaration, returnType) {
-            return null
-        }
-
-        if AnalyzerStatementTermination.AlwaysReturns(body, terminatingCallsValue) {
-            return null
-        }
-
-        ReportMissingReturn(declaration, returnType)
-        return null
+        subject := detailLength == 0 ? "This function" : "This body"
+        diagnosticsValue.Report(ErrorCode.MissingReturn, subject + " should return '" + returnTypeName + "', but not all code paths return a value — make sure every branch ends with a 'return'", line, column, null, detailLength)
     }
 
     // AN `async` FUNCTION THAT OWES NO VALUE. `async func f(): Task` returns a task carrying nothing,
@@ -899,21 +893,6 @@ class AnalyzerFunctionBodies {
         }
 
         return TaskLikeTypeFacts.IsUnitTaskLikeTypeReference(declaration.ReturnType)
-    }
-
-    // THE MISSING-RETURN REPORT, IN BOTH ITS SHAPES. The rich builder underlines `func ` plus the
-    // name — five characters plus the identifier — on the declaration's own line, and the detail-only
-    // shape is what a file with no readable source text gets. They are one report through one door.
-    func ReportMissingReturn(declaration: FunctionDeclaration, returnType: TypeInfo) {
-        returnTypeName := TypeText(returnType)
-        sourceSnippet := diagnosticsValue.SourceSnippet(declaration.Line)
-        currentFilePath := diagnosticsValue.CurrentFilePath
-        if sourceSnippet != null && currentFilePath != null {
-            diagnosticsValue.ReportBuilt(ErrorMessageBuilder.MissingReturn(currentFilePath, declaration.Line, declaration.Column, sourceSnippet, declaration.Name.Length + 5, returnTypeName))
-            return
-        }
-
-        diagnosticsValue.Report(ErrorCode.MissingReturn, "This function should return '" + returnTypeName + "', but not all code paths return a value — make sure every branch ends with a 'return'", declaration.Line, declaration.Column, null, 0)
     }
 
     // PHASE 18 — A TOP-LEVEL DECLARATION'S EXPRESSION BODY. Same phase number, same rules: the two

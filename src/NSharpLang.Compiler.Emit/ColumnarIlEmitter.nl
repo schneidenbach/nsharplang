@@ -30988,7 +30988,7 @@ sealed class ColumnarIlEmitter {
             // and reaches them first; this is every other pair, including a source-defined base and
             // an interface a class implements, which declined here and made a written `(Square)shape`
             // an NL103 at the initializer.
-            if (!targetType.IsGenericParameter && !targetType.IsValueType && !(must sourceType).IsValueType && !sourceType.IsGenericParameter && ColumnarReferenceConversionFacts.TryEmitReferenceConversion(targetType, sourceType)) {
+            if (!targetType.IsGenericParameter && !targetType.IsValueType && !sourceType.IsValueType && !sourceType.IsGenericParameter && ColumnarReferenceConversionFacts.TryEmitReferenceConversion(targetType, sourceType)) {
                 _il.Emit(OpCodes.Castclass, targetType)
                 return true
             }
@@ -30998,7 +30998,7 @@ sealed class ColumnarIlEmitter {
         // three legal sources C# gives it: `object`, `System.ValueType`, and an interface the
         // boxed type implements. `unbox.any` is the opcode for all three, and it is the same one
         // the non-scalar target arm already emits for a source-defined struct.
-        if (targetType.IsValueType && !(must sourceType).IsValueType && !sourceType.IsGenericParameter && (sourceType == typeof(object) || sourceType == typeof(ValueType) || sourceType.IsInterface)) {
+        if (targetType.IsValueType && !sourceType.IsValueType && !sourceType.IsGenericParameter && (sourceType == typeof(object) || sourceType == typeof(ValueType) || sourceType.IsInterface)) {
             _il.Emit(OpCodes.Unbox_Any, targetType)
             return true
         }

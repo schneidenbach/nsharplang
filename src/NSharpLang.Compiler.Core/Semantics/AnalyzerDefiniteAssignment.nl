@@ -182,6 +182,10 @@ class AnalyzerDefiniteAssignment {
     // switch) and treating loop bodies conservatively (they may run zero times).
     // The squiggle lands on the offending READ of the variable.
     func CheckLocals(body: BlockStatement, declaration: FunctionDeclaration?) {
+        CheckLocalsWithParameters(body, declaration, null)
+    }
+
+    func CheckLocalsWithParameters(body: BlockStatement, declaration: FunctionDeclaration?, bodyParameters: List<Parameter>?) {
         state := new DefiniteAssignmentState()
 
         // AN `out` PARAMETER ARRIVES UNASSIGNED AND MUST LEAVE ASSIGNED. It is seeded as a CANDIDATE,
@@ -191,11 +195,15 @@ class AnalyzerDefiniteAssignment {
         anchorLine := body.Line
         anchorColumn := body.Column
         anchorLength := 1
+        parameters := bodyParameters
         if declaration != null {
             anchorLine = declaration.Line
             anchorColumn = declaration.Column
             anchorLength = Math.Max(1, declaration.Name.Length)
-            for parameter in declaration.Parameters {
+            parameters = declaration.Parameters
+        }
+        if parameters != null {
+            for parameter in parameters {
                 if parameter.Modifier == ParameterModifier.Out {
                     state.Candidates.Add(parameter.Name)
                     state.Assigned.Remove(parameter.Name)
@@ -213,8 +221,8 @@ class AnalyzerDefiniteAssignment {
         // `return` at all reaches its caller with the slot still empty, so the last exit is checked
         // too. There is no statement to point at, so the squiggle goes on the PARAMETER that was
         // never filled — the one thing on the line the reader has to change.
-        if declaration != null {
-            for parameter in declaration.Parameters {
+        if parameters != null {
+            for parameter in parameters {
                 if parameter.Modifier == ParameterModifier.Out && !state.Assigned.Contains(parameter.Name) && parameter.Line > 0 {
                     anchorLine = parameter.Line
                     anchorColumn = parameter.Column

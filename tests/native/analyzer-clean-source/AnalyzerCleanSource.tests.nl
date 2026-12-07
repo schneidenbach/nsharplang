@@ -17358,7 +17358,7 @@ test "020 s34 analyzer clean source: `AspNetCore_ChainedConfiguration` is analys
 }
 
 test "020 s34 analyzer clean source: `AspNetCore_EntityFramework_DbContext` parses to 2 classes behind 1 import and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.AspNetCore_EntityFramework_DbContext)" {
-    source := "\n            import Microsoft.EntityFrameworkCore\n\n            class AppDbContext : DbContext {\n                Employees: DbSet<Employee>\n\n                constructor(options: DbContextOptions<AppDbContext>) : base(options) {\n                }\n            }\n\n            class Employee {\n                Id: int\n                Name: string\n            }\n        "
+    source := "\n            import Microsoft.EntityFrameworkCore\n\n            class AppDbContext : DbContext {\n                Employees: DbSet<Employee>\n\n                constructor(options: DbContextOptions<AppDbContext>) : base(options) {\n                    Employees = this.Set<Employee>()\n                }\n            }\n\n            class Employee {\n                Id: int\n                Name: string\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=1;ClassDeclaration:AppDbContext;ClassDeclaration:Employee;"
@@ -22822,4 +22822,20 @@ test "the right operand of or cannot establish a null fact on the skipped path" 
 test "a maybe-null output stays maybe-null when the call result is stored" {
     source := "import System.Collections.Generic\n\nfunc main() {\n    d := new Dictionary<string, string>()\n    v := \"\"\n    found := d.TryGetValue(\"missing\", out v)\n    print \"found = \" + found.ToString()\n    print \"length = \" + v.Length.ToString()\n}\n"
     assert AcCensus(AcAnalyze(source)) == "NL905:PossibleNullAccess@8:25+1;"
+}
+
+test "block lambdas returning a value must reach a return on every path" {
+    source := "import System\nfunc main() {\n    f: Func<int> = () => { }\n    print f()\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL305:MissingReturn@3:20+2;"
+}
+
+test "body checks apply to getters, constructors, local functions, and block lambdas" {
+    source := "import System\n\nclass C {\n    P: int {\n        get {\n        }\n    }\n\n    constructor() {\n        let z: string\n        print z.Length.ToString()\n    }\n}\n\nfunc main() {\n    func local(): int {\n    }\n\n    f: Func<int> = () => {\n        let q: string\n        print q.Length.ToString()\n    }\n    print local().ToString()\n    print f().ToString()\n    print new C().P.ToString()\n}\n"
+    census := AcCensus(AcAnalyzeWithSource(source))
+    assert census == "NL305:MissingReturn@5:13+1;NL304:DefiniteAssignmentError@11:15+1;NL305:MissingReturn@16:5+10;NL304:DefiniteAssignmentError@21:15+1;NL305:MissingReturn@19:20+2;", census
+}
+
+test "calling a base constructor does not initialize fields of the derived class" {
+    source := "class Root {\n    constructor(value: int) {\n        print value\n    }\n}\n\nclass Child: Root {\n    Message: string\n\n    constructor(): base(2) {\n    }\n}\n\nfunc main() {\n    print new Child().Message\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL304:DefiniteAssignmentError@10:5+11;"
 }
