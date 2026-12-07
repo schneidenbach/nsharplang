@@ -4263,14 +4263,55 @@ sealed class ColumnarIlEmitter {
         }
         argCount := _nodes.ChildCount(callIdx) - 1
         selection := SelectOrdinaryRuntimeCall(callIdx, receiverType, member, argCount, false)
+        inheritedLookupType := ValueReceiverInheritedLookupType(receiverType)
+        if (!selection.IsSelected && inheritedLookupType != null) {
+            selection = SelectOrdinaryRuntimeCall(callIdx, inheritedLookupType, member, argCount, false)
+        }
         if (!selection.IsSelected || selection.Method == null || !CanEmitOrdinaryRuntimeCallArguments(callIdx, selection)) {
             return false
         }
-        if (receiverType.IsValueType && !RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType)) {
+        if (receiverType.IsValueType && !CanBindValueReceiver(receiverType, selection.DeclaringType)) {
             return false
         }
         columnarResolvedType = selection.ReturnType
         return true
+    }
+
+    // WHERE A VALUE RECEIVER'S INHERITED MEMBERS ARE LOOKED UP. Runtime member resolution answers a
+    // value type only for the methods it declares itself, so a member it inherits — `GetType` from
+    // `System.Object`, an un-overridden `System.ValueType` or `System.Enum` member — is asked of its
+    // base type, which is a reference type and so sees `System.Object`'s surface too. A receiver this
+    // compilation is still building has no reflectable base and is answered by the source tiers.
+    private func ValueReceiverInheritedLookupType(receiverType: Type): Type? {
+        if (!receiverType.IsValueType || receiverType.IsGenericParameter || RuntimeTypeShapeFacts.ContainsBuilderBoundType(receiverType)) {
+            return null
+        }
+        return receiverType.BaseType
+    }
+
+    // A VALUE RECEIVER BINDS a method its own type declares, through its address, or a method it
+    // INHERITS from a reference type (`System.Object`'s `GetType`, a `System.ValueType` or `System.Enum`
+    // member it does not override), through the boxed value. The box is what C# emits for the
+    // non-virtual inherited call and what `constrained.` amounts to for a virtual one the type does not
+    // override, so `5.GetType()` boxes and calls `object.GetType`. A method declared on some OTHER
+    // value type is no member of this receiver at all.
+    private func CanBindValueReceiver(receiverType: Type, declaringType: Type): bool {
+        if (RuntimeTypeShapeFacts.ExactTypeShapeMatches(declaringType, receiverType)) {
+            return true
+        }
+        return declaringType != null && !declaringType.IsValueType && !RuntimeTypeShapeFacts.ContainsBuilderBoundType(receiverType) && declaringType.IsAssignableFrom(receiverType)
+    }
+
+    // The receiver value on the stack becomes the `this` the bound method takes: its address for an
+    // own method, the boxed value for an inherited one (see `CanBindValueReceiver`).
+    private func EmitValueReceiverFor(receiverType: Type, declaringType: Type) {
+        if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(declaringType, receiverType)) {
+            _il.Emit(OpCodes.Box, receiverType)
+            return
+        }
+        spilledReceiver := _il.DeclareLocal(receiverType)
+        _il.Emit(OpCodes.Stloc, spilledReceiver)
+        _il.Emit(OpCodes.Ldloca, spilledReceiver)
     }
 
     // The instance form. THE RECEIVER VALUE IS ALREADY ON THE STACK, so a value receiver has to be
@@ -4278,18 +4319,18 @@ sealed class ColumnarIlEmitter {
     private func TryEmitOrdinaryRuntimeInstanceCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         selection := SelectOrdinaryRuntimeCall(callIdx, receiverType, member, argCount, false)
+        inheritedLookupType := ValueReceiverInheritedLookupType(receiverType)
+        if (!selection.IsSelected && inheritedLookupType != null) {
+            selection = SelectOrdinaryRuntimeCall(callIdx, inheritedLookupType, member, argCount, false)
+        }
         if (!selection.IsSelected || selection.Method == null || !CanEmitOrdinaryRuntimeCallArguments(callIdx, selection)) {
             return false
         }
         if (receiverType.IsValueType) {
-            // A method the value type INHERITS would need a box or a `constrained.` prefix, which is a
-            // different dispatch; only the type's own declarations bind here.
-            if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType)) {
+            if (!CanBindValueReceiver(receiverType, selection.DeclaringType)) {
                 return false
             }
-            spilledReceiver := _il.DeclareLocal(receiverType)
-            _il.Emit(OpCodes.Stloc, spilledReceiver)
-            _il.Emit(OpCodes.Ldloca, spilledReceiver)
+            EmitValueReceiverFor(receiverType, selection.DeclaringType)
         }
         return EmitOrdinaryRuntimeCallArgumentsAndDispatch(callIdx, selection, out columnarResolvedType)
     }
@@ -29666,18 +29707,18 @@ sealed class ColumnarIlEmitter {
             argumentTypes[a] = argumentType
         }
         selection := ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(receiverType, member, argumentTypes, false)
+        inheritedLookupType := ValueReceiverInheritedLookupType(receiverType)
+        if (!selection.IsSelected && inheritedLookupType != null) {
+            selection = ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(inheritedLookupType, member, argumentTypes, false)
+        }
         if (!selection.IsSelected || selection.Method == null || !CanEmitOrdinaryRuntimeCallArguments(callIdx, selection)) {
             return false
         }
         if (receiverType.IsValueType) {
-            // A method the value type INHERITS would need a box or a `constrained.` prefix, which is a
-            // different dispatch; only the type's own declarations bind here.
-            if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType)) {
+            if (!CanBindValueReceiver(receiverType, selection.DeclaringType)) {
                 return false
             }
-            spilledReceiver := _il.DeclareLocal(receiverType)
-            _il.Emit(OpCodes.Stloc, spilledReceiver)
-            _il.Emit(OpCodes.Ldloca, spilledReceiver)
+            EmitValueReceiverFor(receiverType, selection.DeclaringType)
         }
         return EmitOrdinaryRuntimeCallArgumentsAndDispatch(callIdx, selection, out columnarResolvedType)
     }
