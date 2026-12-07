@@ -298,6 +298,7 @@ class ColumnarInstanceMemberPlanner {
     // depth the way C#'s own addressable-expression emitter composes them:
     //
     //   a LOCAL or PARAMETER (or a field of the current instance)  -> `ldloca` / `ldarga` / `ldarg`
+    //   a CAPTURED local lifted into a `StrongBox<T>`               -> the box, then `ldflda Value`
     //   a STATIC FIELD (`Holder.shared`)                            -> `ldsflda`
     //   an ARRAY ELEMENT of a value type (`points[i]`)              -> the array, the index, `ldelema`
     //   an INSTANCE FIELD of a value type (`h.outer.counter`)       -> the owner, then `ldflda`, where
@@ -341,6 +342,9 @@ class ColumnarInstanceMemberPlanner {
             bindingType := typeof(int)
             directStorage := false
             byRefParameter := false
+            if ColumnarBoundIdentifierPlanner.TryAppendCapturedValueAddress(nodes, source, candidate, bindings, plan, out storageType) {
+                return true
+            }
             if !ColumnarBoundIdentifierPlanner.TryGetReceiverType(nodes, source, candidate, bindings, out bindingType, out directStorage, out byRefParameter) || !directStorage {
                 return TryAppendEnclosingStaticFieldAddress(nodes, source, candidate, bindings, plan, out storageType)
             }

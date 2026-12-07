@@ -132,6 +132,21 @@ owners agree:
 Tests: `tests/native/member-write-receivers/MutatingReceivers.tests.nl`,
 `ColumnarCodePlanElementAddress.tests.nl`.
 
+## Captured structs changed in place (#296)
+
+A lambda snapshots a capture by value unless something writes it. A struct is also written by a call
+on it or a member write through it, so `ColumnarClosureBindingPlanner.ComputeValueMutationLiftCandidates`
+nominates captured names that are call receivers (`IsNameCallReceiver`) or structurally written; the
+emitter lifts them into `StrongBox<T>` only when the declared type is an in-place-mutable struct
+(`ShouldLiftCapture` / `IsInPlaceMutableValueType`: not a class, primitive, enum or generic parameter).
+Source structs are liftable (`IsLiftableValueType` no longer refuses type builders). Calls address the
+box's `Value` (`ColumnarBoundIdentifierPlanner.TryAppendCapturedValueAddress`; the emitter's
+`EmitAddressOfByRefTarget`), and member writes take a captured root in `TryResolveMemberWriteChain`.
+An unlifted struct that a call changes still declines at capture rather than snapshot.
+Known decline (pre-existing): a lambda that both captures a lifted local and calls a struct method on
+a field of `this`. Tests: `tests/native/census-closures/MutatedStructCaptures.tests.nl`,
+`ColumnarClosureValueMutation.tests.nl`.
+
 ## Attribute placement
 
 N# has no `[field:]`/`[property:]` prefix, so `[AttributeUsage]` decides

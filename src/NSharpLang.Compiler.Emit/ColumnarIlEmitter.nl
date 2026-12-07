@@ -148,6 +148,8 @@ sealed class ColumnarIlEmitter {
     private static readonly s_noGenericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]> = CreateNoGenericInterfaceConstraints()
     private static readonly s_noTypeParameters: Dictionary<string, Type> = CreateNoTypeParameters()
     private _liftedCandidates: HashSet<string>?
+    // Captured names a call or member write changes in place (#296); lifted when their type is a struct.
+    private _valueMutationLiftCandidates: HashSet<string>?
     private readonly _liftedLocals: Dictionary<string, (Box: LocalBuilder, ValueType: Type)>
     private readonly _localFuncs: Dictionary<string, (Method: MethodBuilder, ParamTypes: Type[], ReturnType: Type)>?
     // The GENERIC local functions this body can see. They are kept apart from the map above because an
@@ -743,9 +745,11 @@ sealed class ColumnarIlEmitter {
     // bare-identifier assignment get LIFTED into a shared StrongBox<T> (the legacy emitter's box-lift model) —
     // the box reference is what closures snapshot, so mutation is shared in both directions.
     // _liftedCandidates is the EmitBody pre-scan verdict (drives DECLARATION shape); _liftedLocals holds
-    // the live boxes (drives every read/write — checked BEFORE locals/params). Structural writes
-    // (foreach vars, deconstructions) and member/index-receiver uses are NOT lifted: those names simply
-    // never enter _liftedLocals, and their capture or usage declines exactly as in L3a.
+    // the live boxes (drives every read/write — checked BEFORE locals/params). A STRUCT capture that a
+    // call or member write changes in place (`p.Inc()`, `p.X = 5`) is lifted the same way
+    // (_valueMutationLiftCandidates, #296), and its calls and member writes address the box's `Value`.
+    // Other structural writes (foreach vars, deconstructions) are NOT lifted: those names never enter
+    // _liftedLocals, and their capture declines exactly as in L3a.
 
     // LOCAL FUNCTIONS (L4-i): name -> the synthesized `<parent>g__{n}` static (declared before the body
     // emits, so self/mutual recursion and parent calls all forward-reference MethodBuilders that bake at
@@ -2023,10 +2027,13 @@ sealed class ColumnarIlEmitter {
                 return false
             }
             // written but unlifted (structural write / unliftable / pre-declaration use).
+            // A STRUCT a call changes in place is written too (#296): a snapshot would let the call
+            // and the lambda see two different values, so an unlifted one declines rather than copy.
+            calledInPlace := ColumnarClosureBindingPlanner.IsNameCallReceiver(_nodes, _source, _bodyRoot, writtenCaptureNames)
             let capturedLocal: System.Reflection.Emit.LocalBuilder? = null
             if (_locals.TryGetValue(captureName, out capturedLocal)) {
                 captureType := capturedLocal.LocalType
-                if (!ColumnarTypeOfPlanner.IsSupportedType(captureType) || !ColumnarSemanticTypeRegistryBridge.IsValidSynthesizedMethodSignatureType(captureType, null)) {
+                if (!ColumnarTypeOfPlanner.IsSupportedType(captureType) || !ColumnarSemanticTypeRegistryBridge.IsValidSynthesizedMethodSignatureType(captureType, null) || (calledInPlace && IsInPlaceMutableValueType(captureType))) {
                     return false
                 }
                 snapshotNames.Add(captureName)
@@ -2037,7 +2044,7 @@ sealed class ColumnarIlEmitter {
             // A capture typed by (or embedding) a generic METHOD parameter would put an out-of-context
             // MVAR into the display class's field signature — unencodable CLI metadata that saves but
             // throws TypeLoadException at load (adversarial-review finding, probe-confirmed). Decline.
-            if (!ColumnarTypeOfPlanner.IsSupportedType(captureType) || !ColumnarSemanticTypeRegistryBridge.IsValidSynthesizedMethodSignatureType(captureType, null)) {
+            if (!ColumnarTypeOfPlanner.IsSupportedType(captureType) || !ColumnarSemanticTypeRegistryBridge.IsValidSynthesizedMethodSignatureType(captureType, null) || (calledInPlace && IsInPlaceMutableValueType(captureType))) {
                 return false
             }
             snapshotNames.Add(captureName)
@@ -8723,6 +8730,25 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // Whether a captured name declares as a shared `StrongBox<T>`: a bare-assigned capture of any
+    // liftable type, or a capture changed in place (a call or member write on it) whose type is a
+    // STRUCT -- a class local's storage is its reference, which nothing there changes.
+    private func ShouldLiftCapture(name: string, valueType: Type): bool {
+        if (!IsLiftableCaptureStorageType(valueType)) {
+            return false
+        }
+        if (_liftedCandidates != null && _liftedCandidates.Contains(name)) {
+            return true
+        }
+        return _valueMutationLiftCandidates != null && _valueMutationLiftCandidates.Contains(name) && IsInPlaceMutableValueType(valueType)
+    }
+
+    // A struct a call or member write can change in place. A primitive or enum has no fields a member
+    // write reaches and no method that writes its own storage.
+    private func IsInPlaceMutableValueType(valueType: Type): bool {
+        return !valueType.IsGenericParameter && !valueType.IsByRef && !IsReferenceWriteLink(valueType) && !valueType.IsPrimitive && !valueType.IsEnum
+    }
+
     private func IsLiftableCaptureStorageType(valueType: Type): bool {
         if ColumnarClosureBindingPlanner.IsLiftableValueType(valueType) {
             return true
@@ -8854,10 +8880,13 @@ sealed class ColumnarIlEmitter {
         // (declared as shared StrongBox<T>); lifted PARAMS box-init here so every later read/write — in
         // the body or any closure — goes through the one box.
         liftedCandidates := _liftedCandidates
+        valueMutationLiftCandidates := _valueMutationLiftCandidates
         try {
             ColumnarClosureBindingPlanner.ComputeLiftedCandidates(_nodes, _source, bodyRoot, ref liftedCandidates)
+            ColumnarClosureBindingPlanner.ComputeValueMutationLiftCandidates(_nodes, _source, bodyRoot, ref valueMutationLiftCandidates)
         } finally {
             _liftedCandidates = liftedCandidates
+            _valueMutationLiftCandidates = valueMutationLiftCandidates
         }
         // A LOCAL FUNCTION CAPTURES THE SAME WAY A LAMBDA DOES. Every name this body's local functions
         // read or write is lifted into a shared box whether or not anything writes it, because the
@@ -8879,14 +8908,21 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Stfld, enclosingThisCaptureField)
             }
         }
+        liftParamNames := new SortedSet<string>(StringComparer.Ordinal)
         if (_liftedCandidates != null) {
-            for liftedParam in _liftedCandidates {
+            liftParamNames.UnionWith(_liftedCandidates)
+        }
+        if (_valueMutationLiftCandidates != null) {
+            liftParamNames.UnionWith(_valueMutationLiftCandidates)
+        }
+        if (liftParamNames.Count > 0) {
+            for liftedParam in liftParamNames {
                 let liftedOrdinal: int = 0
                 if (!_paramOrdinals.TryGetValue(liftedParam, out liftedOrdinal)) {
                     continue
                 }
                 liftedParamType := _paramTypes[liftedParam]
-                if (!IsLiftableCaptureStorageType(liftedParamType)) {
+                if (liftedParamType.IsByRef || !ShouldLiftCapture(liftedParam, liftedParamType)) {
                     continue
                 }
                 // stays a plain param; a later capture of it declines (written, unlifted).
@@ -8978,10 +9014,13 @@ sealed class ColumnarIlEmitter {
         }
         _bodyRoot = bodyRoot
         liftedCandidates := _liftedCandidates
+        valueMutationLiftCandidates := _valueMutationLiftCandidates
         try {
             ColumnarClosureBindingPlanner.ComputeLiftedCandidates(_nodes, _source, bodyRoot, ref liftedCandidates)
+            ColumnarClosureBindingPlanner.ComputeValueMutationLiftCandidates(_nodes, _source, bodyRoot, ref valueMutationLiftCandidates)
         } finally {
             _liftedCandidates = liftedCandidates
+            _valueMutationLiftCandidates = valueMutationLiftCandidates
         }
         for i := 0; i < ordinals.Count; i++ {
             ordinal := ordinals[i]
@@ -9732,7 +9771,7 @@ sealed class ColumnarIlEmitter {
                 // A lifted candidate takes the shared box here for the same reason every other one
                 // does: a local function that captures the name reads it through the display's box,
                 // and a later write must be seen on both sides.
-                if (_liftedCandidates != null && _liftedCandidates.Contains(name) && IsLiftableCaptureStorageType(lambdaType)) {
+                if (ShouldLiftCapture(name, lambdaType)) {
                     lambdaBoxType := typeof(System.Runtime.CompilerServices.StrongBox<int>).GetGenericTypeDefinition().MakeGenericType([lambdaType])
                     lambdaBox := _il.DeclareLocal(lambdaBoxType)
                     _il.Emit(OpCodes.Newobj, ColumnarClosureBindingPlanner.StrongBoxConstructor(lambdaType))
@@ -9758,7 +9797,7 @@ sealed class ColumnarIlEmitter {
             // L3b: a lifted candidate (captured by some lambda AND bare-assigned) declares as a shared
             // StrongBox<T> — the init value is on the stack; wrap it. A non-liftable type stays plain
             // (a later capture of it declines — written, unlifted).
-            if (_liftedCandidates != null && _liftedCandidates.Contains(name) && IsLiftableCaptureStorageType(initType)) {
+            if (ShouldLiftCapture(name, initType)) {
                 liftBoxType := typeof(System.Runtime.CompilerServices.StrongBox<int>).GetGenericTypeDefinition().MakeGenericType([initType])
                 liftBox := _il.DeclareLocal(liftBoxType)
                 _il.Emit(OpCodes.Newobj, ColumnarClosureBindingPlanner.StrongBoxConstructor(initType))
@@ -9902,7 +9941,7 @@ sealed class ColumnarIlEmitter {
             // and a local function that captures the name needs the box whatever produced it. (A
             // lambda whose own body names the local it initialises still declines: the box does not
             // exist while that body emits, so the name resolves to nothing.)
-            if (_liftedCandidates != null && _liftedCandidates.Contains(declaredName) && IsLiftableCaptureStorageType(declaredType)) {
+            if (ShouldLiftCapture(declaredName, declaredType)) {
                 typedBoxType := typeof(System.Runtime.CompilerServices.StrongBox<int>).GetGenericTypeDefinition().MakeGenericType([declaredType])
                 typedBox := _il.DeclareLocal(typedBoxType)
                 _il.Emit(OpCodes.Newobj, ColumnarClosureBindingPlanner.StrongBoxConstructor(declaredType))
@@ -31069,7 +31108,7 @@ sealed class ColumnarIlEmitter {
     // its writes, while a later iteration gets a different variable and cannot change earlier ones.
     // The element value is already on the stack.
     private func StoreForeachIterationValue(varName: string, valueType: Type): void {
-        if (_liftedCandidates != null && _liftedCandidates.Contains(varName) && IsLiftableCaptureStorageType(valueType)) {
+        if (ShouldLiftCapture(varName, valueType)) {
             boxType := typeof(System.Runtime.CompilerServices.StrongBox<int>).GetGenericTypeDefinition().MakeGenericType([valueType])
             boxLocal := _il.DeclareLocal(boxType)
             _il.Emit(OpCodes.Newobj, ColumnarClosureBindingPlanner.StrongBoxConstructor(valueType))
@@ -31480,10 +31519,33 @@ sealed class ColumnarIlEmitter {
             return true
         }
         rootName := ColumnarNodeTextFacts.Text(_nodes, _source, cursor)
-        if (_liftedLocals.ContainsKey(rootName) || (_boxedCaptures != null && _boxedCaptures.ContainsKey(rootName))) {
-            return false
+        // A CAPTURED root lives in a shared `StrongBox<T>` (#296): a struct one is addressed through
+        // the box's `Value` field, so `p.X = 5` on either side of the lambda writes the one variable;
+        // a class one is loaded, its object being the storage.
+        let capturedRootType: System.Type? = null
+        let liftedRootBox: System.Reflection.Emit.LocalBuilder? = null
+        let liftedRootValueType: System.Type? = null
+        let liftedRoot: (Box: System.Reflection.Emit.LocalBuilder, ValueType: System.Type) = (liftedRootBox, liftedRootValueType)
+        let boxedRootField: System.Reflection.FieldInfo? = null
+        let boxedRootValueType: System.Type? = null
+        let boxedRoot: (BoxField: System.Reflection.FieldInfo, ValueType: System.Type) = (boxedRootField, boxedRootValueType)
+        if (_boxedCaptures != null && _boxedCaptures.TryGetValue(rootName, out boxedRoot)) {
+            capturedRootType = boxedRoot.ValueType
+        } else if (_liftedLocals.TryGetValue(rootName, out liftedRoot)) {
+            capturedRootType = liftedRoot.ValueType
         }
-        // lifted/captured roots stay declined — the capture-mutation family is conservative.
+        if (capturedRootType != null) {
+            if (capturedRootType.IsGenericParameter) {
+                return false
+            }
+            let capturedHops: List<System.Reflection.Emit.FieldBuilder>? = null
+            let capturedReceiverType: System.Type? = null
+            if (!TryResolveMemberWriteHops(hopNodes, capturedRootType, out capturedHops, out capturedReceiverType)) {
+                return false
+            }
+            chain = new ColumnarMemberWriteChain(null, -1, capturedRootType, capturedHops, capturedReceiverType, cursor, !IsReferenceWriteLink(capturedRootType))
+            return true
+        }
         rootLocal: LocalBuilder? = null
         rootParamOrdinal := -1
         let rootType: System.Type = null
@@ -31641,13 +31703,8 @@ sealed class ColumnarIlEmitter {
     private func EmitMemberWriteExpressionRoot(chain: ColumnarMemberWriteChain): bool {
         root := chain.RootExpression
         if (chain.RootElementAddress && _nodes.Kind(root) == ColumnarExpressionNodeKind.IdentifierExpression) {
-            let staticRootField: System.Reflection.FieldInfo? = null
-            let staticRootType: System.Type? = null
-            if (!TryFindBareStaticStorageField(ColumnarNodeTextFacts.Text(_nodes, _source, root), out staticRootField, out staticRootType) || !TypesEquivalent(staticRootType, chain.RootType)) {
-                return false
-            }
-            _il.Emit(OpCodes.Ldsflda, staticRootField)
-            return true
+            // A captured box's `Value` or a bare static field: the variable's own address.
+            return EmitAddressOfByRefTarget(root, chain.RootType)
         }
         if (chain.RootElementAddress) {
             let arrayType: System.Type? = null

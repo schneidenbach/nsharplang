@@ -1194,6 +1194,25 @@ print next()    // 1
 print next()    // 2
 ```
 
+A **struct** is written by more than `=`: a method called on it changes its fields in place, and so
+does a member assignment. Either one, on either side of the lambda, changes the one shared variable,
+exactly as in C#:
+
+```n#
+struct Tally {
+    count: int
+    func Inc() { count = count + 1 }
+}
+
+tally := new Tally()
+bump := () => tally.Inc()
+bump()
+bump()
+tally.count += 10
+read := () => tally.count
+print read()    // 12
+```
+
 **A zero-parameter lambda needs no target to take a shape from.** Its return type is whatever the body
 answers, so `:=` is enough — and the body reads the scope around it exactly as any other lambda's
 does:
