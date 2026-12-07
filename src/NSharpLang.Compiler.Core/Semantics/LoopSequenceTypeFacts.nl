@@ -33,6 +33,11 @@ class LoopSequenceTypeFacts {
         }
 
         if requireAsync {
+            asyncPattern := ForeachPatternFacts.FindAsyncPattern(clrType)
+            if asyncPattern != null {
+                return asyncPattern.ElementType
+            }
+
             asyncInterface := ForeachPatternFacts.FindAsyncSequenceInterface(clrType)
             if asyncInterface == null {
                 return null

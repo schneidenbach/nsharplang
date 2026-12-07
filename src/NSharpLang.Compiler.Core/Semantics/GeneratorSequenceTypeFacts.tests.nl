@@ -62,17 +62,20 @@ func GenSeqInfos2(first: TypeInfo, second: TypeInfo): List<TypeInfo> {
 // order, expanded out of the `[Theory]` the C# used.
 test "generator sequence type facts accept every sequence return type" {
     assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IEnumerable", GenSeqInfos1(BuiltInTypes.Int)), false)
-    assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("System.Collections.Generic.ICollection", GenSeqInfos1(BuiltInTypes.Int)), false)
-    assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("List", GenSeqInfos1(BuiltInTypes.Int)), false)
-    assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IList`1", GenSeqInfos1(BuiltInTypes.Int)), false)
-    assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("System.Collections.Generic.IReadOnlyCollection`1", GenSeqInfos1(BuiltInTypes.Int)), false)
-    assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IReadOnlyList", GenSeqInfos1(BuiltInTypes.Int)), false)
+    assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("System.Collections.Generic.IEnumerable`1", GenSeqInfos1(BuiltInTypes.Int)), false)
     assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IAsyncEnumerable", GenSeqInfos1(BuiltInTypes.Int)), true)
     assert GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("System.Collections.Generic.IAsyncEnumerable`1", GenSeqInfos1(BuiltInTypes.Int)), true)
 }
 
-// Successor to GeneratorSequenceTypeFacts_RejectsNonSequenceReturnTypes — all five of its rows.
+// Successor to GeneratorSequenceTypeFacts_RejectsNonSequenceReturnTypes — all five of its rows, plus
+// the materialized collections (#409): a `func*` is a lazy machine, so it cannot promise a `Count`, an
+// indexer or `Add`, and C# refuses these iterator returns too (CS1624).
 test "generator sequence type facts refuse every non sequence return type" {
+    assert !GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("System.Collections.Generic.ICollection", GenSeqInfos1(BuiltInTypes.Int)), false)
+    assert !GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("List", GenSeqInfos1(BuiltInTypes.Int)), false)
+    assert !GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IList`1", GenSeqInfos1(BuiltInTypes.Int)), false)
+    assert !GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("System.Collections.Generic.IReadOnlyCollection`1", GenSeqInfos1(BuiltInTypes.Int)), false)
+    assert !GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IReadOnlyList", GenSeqInfos1(BuiltInTypes.Int)), false)
     assert !GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IEnumerator", GenSeqInfos1(BuiltInTypes.Int)), false)
     assert !GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IAsyncEnumerable", GenSeqInfos1(BuiltInTypes.Int)), false)
     assert !GeneratorSequenceTypeFacts.IsSequenceReturnType(new GenericTypeInfo("IEnumerable", GenSeqInfos1(BuiltInTypes.Int)), true)
@@ -100,16 +103,19 @@ test "generator sequence type facts refuse the wrong arity in both modes" {
 // ---- the inner table ----------------------------------------------------------------------------
 
 // NOT IN THE DELETED FILE. `IsGeneratorSequenceTypeName` is the table itself, and the C# only ever
-// reached it through a constructed type. All six accepted sync names, exhaustively.
-test "generator sequence type facts admit exactly six synchronous sequence names" {
-    assert GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("List", 1, false)
+// reached it through a constructed type. The one accepted sync name, and every collection name a
+// `func*` used to be allowed to declare and could never build (#409).
+test "generator sequence type facts admit exactly one synchronous sequence name" {
     assert GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("IEnumerable", 1, false)
-    assert GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("ICollection", 1, false)
-    assert GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("IList", 1, false)
-    assert GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("IReadOnlyCollection", 1, false)
-    assert GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("IReadOnlyList", 1, false)
+    assert GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("System.Collections.Generic.IEnumerable`1", 1, false)
 
-    // The near misses, one per accepted name, and the async name in the sync mode.
+    assert !GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("List", 1, false)
+    assert !GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("ICollection", 1, false)
+    assert !GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("IList", 1, false)
+    assert !GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("IReadOnlyCollection", 1, false)
+    assert !GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("IReadOnlyList", 1, false)
+
+    // The near misses and the async name in the sync mode.
     assert !GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("LinkedList", 1, false)
     assert !GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("IEnumerator", 1, false)
     assert !GeneratorSequenceTypeFacts.IsGeneratorSequenceTypeName("Collection", 1, false)
@@ -169,11 +175,11 @@ test "generator sequence type facts normalise the namespace and the arity suffix
 // Successor to GeneratorSequenceTypeFacts_OwnsDiagnosticText — all four of its assertions, with
 // the two `Assert.Contains` substring checks tightened to the WHOLE sentence.
 test "generator sequence type facts own both diagnostic sentences whole" {
-    assert GeneratorSequenceTypeFacts.ExpectedSequenceKind(false) == "a synchronous enumerable sequence type"
-    assert GeneratorSequenceTypeFacts.ExpectedSequenceKind(true) == "an async enumerable sequence type"
+    assert GeneratorSequenceTypeFacts.ExpectedSequenceKind(false) == "`IEnumerable<T>`"
+    assert GeneratorSequenceTypeFacts.ExpectedSequenceKind(true) == "`IAsyncEnumerable<T>`"
     assert GeneratorSequenceTypeFacts.ReturnTypeSuggestion(false).Contains("IEnumerable<T>")
     assert GeneratorSequenceTypeFacts.ReturnTypeSuggestion(true).Contains("IAsyncEnumerable<T>")
 
-    assert GeneratorSequenceTypeFacts.ReturnTypeSuggestion(false) == "Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`."
+    assert GeneratorSequenceTypeFacts.ReturnTypeSuggestion(false) == "Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it."
     assert GeneratorSequenceTypeFacts.ReturnTypeSuggestion(true) == "Use `IAsyncEnumerable<T>` for `async func*`."
 }

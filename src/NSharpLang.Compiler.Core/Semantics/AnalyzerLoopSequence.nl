@@ -395,7 +395,7 @@ class AnalyzerLoopSequence {
     // THE `await foreach` COLLECTION'S ELEMENT TYPE. Same shape, different question: only an async
     // sequence answers, so an array or a `List<T>` reaches the report here.
     func ResolveAwaitForeachElementType(collection: Expression, collectionType: TypeInfo): TypeInfo {
-        return ResolveLoopElementType(collection, collectionType, true, "await foreach", "async enumerable", "An await foreach collection must be an IAsyncEnumerable<T>; a synchronous sequence is iterated with plain foreach.")
+        return ResolveLoopElementType(collection, collectionType, true, "await foreach", "async enumerable", "An await foreach collection needs an accessible GetAsyncEnumerator() whose result has a readable Current and a MoveNextAsync() that awaits to bool, as IAsyncEnumerable<T> does; a synchronous sequence is iterated with plain foreach.")
     }
 
     func ResolveLoopElementType(collection: Expression, collectionType: TypeInfo, requireAsync: bool, loopKind: string, expectedKind: string, suggestion: string): TypeInfo {
@@ -513,14 +513,15 @@ class AnalyzerLoopSequence {
     // as a reflected one: the enumerator pattern first, then the sequence interfaces it names. The
     // pattern arm is what lets a user type iterate WITHOUT implementing `IEnumerable<T>`, which is
     // the C# rule and the reason `for row in table` works for a type that only wants a struct
-    // enumerator. `await foreach` skips the pattern: N# resolves an async sequence through
-    // `IAsyncEnumerable<T>` alone.
+    // enumerator. `await foreach` asks the async pattern the same way — a parameterless
+    // `GetAsyncEnumerator()` whose result has a readable `Current` and a `MoveNextAsync()` awaiting to
+    // `bool` — before `IAsyncEnumerable<T>`; a reflected type binds it through
+    // `ForeachPatternFacts.FindAsyncPattern`, which is what admits `ConfigureAwait(false)` and
+    // `WithCancellation(token)`.
     func GetDeclaredLoopSequenceElementType(declaration: TypeInfo, substitution: Dictionary<string, TypeInfo>?, requireAsync: bool, depth: int): TypeInfo? {
-        if !requireAsync {
-            patternElement := GetDeclaredPatternElementType(declaration, substitution, depth)
-            if patternElement != null {
-                return patternElement
-            }
+        patternElement := requireAsync ? GetDeclaredAsyncPatternElementType(declaration, substitution, depth) : GetDeclaredPatternElementType(declaration, substitution, depth)
+        if patternElement != null {
+            return patternElement
         }
 
         interfaceElement := GetDeclaredInterfaceElementType(declaration, substitution, requireAsync, depth)
@@ -570,6 +571,155 @@ class AnalyzerLoopSequence {
 
         enumeratorType := typeSubstitutionValue.ResolveTypeForSourceOwner(returnReference, getEnumerator.Owner, getEnumerator.Substitution)
         return GetEnumeratorCurrentType(enumeratorType, depth)
+    }
+
+    // THE ASYNC PATTERN ON A DECLARED TYPE: a parameterless `GetAsyncEnumerator()` whose result is an
+    // async enumerator. A `GetAsyncEnumerator(token)` with a required parameter is not the pattern —
+    // C# calls it only through the `IAsyncEnumerable<T>` the type implements, which the interface arm
+    // after this one answers.
+    func GetDeclaredAsyncPatternElementType(declaration: TypeInfo, substitution: Dictionary<string, TypeInfo>?, depth: int): TypeInfo? {
+        getAsyncEnumerator := FindDeclaredParameterlessFunction(declaration, substitution, "GetAsyncEnumerator", depth)
+        if getAsyncEnumerator == null {
+            return null
+        }
+
+        returnReference := getAsyncEnumerator.Member.ReturnType
+        if returnReference == null {
+            return null
+        }
+
+        enumeratorType := typeSubstitutionValue.ResolveTypeForSourceOwner(returnReference, getAsyncEnumerator.Owner, getAsyncEnumerator.Substitution)
+        return GetAsyncEnumeratorCurrentType(enumeratorType, depth)
+    }
+
+    // WHAT AN ASYNC ENUMERATOR'S `Current` IS, once `MoveNextAsync` has proved it is one. A reflected
+    // enumerator (`IAsyncEnumerator<T>`) answers through the shared pattern facts; a declared one from
+    // its own members.
+    func GetAsyncEnumeratorCurrentType(enumeratorType: TypeInfo, depth: int): TypeInfo? {
+        if depth > 16 {
+            return null
+        }
+
+        resolved := NormalizeShapeType(enumeratorType)
+        generic := resolved as GenericTypeInfo
+        if generic != null {
+            definition := typeSubstitutionValue.ResolveGenericDefinition(generic)
+            if definition == null {
+                return null
+            }
+
+            reflectionDefinition := definition as ReflectionTypeInfo
+            if reflectionDefinition != null {
+                openCurrent := ReflectedAsyncEnumeratorCurrentType(reflectionDefinition.Type)
+                if openCurrent == null {
+                    return null
+                }
+
+                return AnalyzerReflectionTypeOverride.ForGenericArguments(reflectionDefinition.Type, generic).Answer(openCurrent)
+            }
+
+            if !LoopSequenceTypeFacts.IsDeclaredShape(definition) {
+                return null
+            }
+
+            return GetDeclaredAsyncEnumeratorCurrentType(definition, declarationContextValue.CreateGenericSubstitution(definition, generic.TypeArguments), depth)
+        }
+
+        reflectionType := resolved as ReflectionTypeInfo
+        if reflectionType != null {
+            openCurrent := ReflectedAsyncEnumeratorCurrentType(reflectionType.Type)
+            if openCurrent == null {
+                return null
+            }
+
+            return AnalyzerReflectionTypeConversion.ConvertReflectionType(openCurrent)
+        }
+
+        if LoopSequenceTypeFacts.IsDeclaredShape(resolved) {
+            return GetDeclaredAsyncEnumeratorCurrentType(resolved, null, depth)
+        }
+
+        return null
+    }
+
+    func ReflectedAsyncEnumeratorCurrentType(clrType: Type): Type? {
+        moveNextAsync := ForeachPatternFacts.FindParameterlessInstanceMethod(clrType, "MoveNextAsync")
+        if moveNextAsync == null || !ForeachPatternFacts.IsBoolean(ForeachPatternFacts.AwaitedResultType(moveNextAsync.ReturnType)) {
+            return null
+        }
+
+        currentGetter := ForeachPatternFacts.FindCurrentGetter(clrType)
+        if currentGetter == null {
+            return null
+        }
+
+        currentType := currentGetter.ReturnType
+        if currentType.IsByRef {
+            return currentType.GetElementType()
+        }
+
+        return currentType
+    }
+
+    func GetDeclaredAsyncEnumeratorCurrentType(declaration: TypeInfo, substitution: Dictionary<string, TypeInfo>?, depth: int): TypeInfo? {
+        moveNextAsync := FindDeclaredParameterlessFunction(declaration, substitution, "MoveNextAsync", depth)
+        if moveNextAsync == null || moveNextAsync.Member.ReturnType == null {
+            return null
+        }
+
+        moveNextType := typeSubstitutionValue.ResolveTypeForSourceOwner(moveNextAsync.Member.ReturnType, moveNextAsync.Owner, moveNextAsync.Substitution)
+        if !AwaitsToBoolean(moveNextType) {
+            return null
+        }
+
+        current := FindDeclaredReadableMember(declaration, substitution, "Current", depth)
+        if current == null || current.Member.Type == null {
+            return null
+        }
+
+        return typeSubstitutionValue.ResolveTypeForSourceOwner(current.Member.Type, current.Owner, current.Substitution)
+    }
+
+    // WHETHER AWAITING A VALUE OF THIS TYPE PRODUCES `bool`: `Task<bool>`, `ValueTask<bool>`, or any
+    // runtime awaitable whose `GetAwaiter().GetResult()` is `bool`, read by the same reflected
+    // awaitable facts the lowering binds.
+    func AwaitsToBoolean(awaitableType: TypeInfo): bool {
+        resolved := NormalizeShapeType(awaitableType)
+        reflected := resolved as ReflectionTypeInfo
+        if reflected != null {
+            return ForeachPatternFacts.IsBoolean(ForeachPatternFacts.AwaitedResultType(reflected.Type))
+        }
+
+        generic := resolved as GenericTypeInfo
+        if generic == null || generic.TypeArguments.Count != 1 || !BuiltInTypes.Is(generic.TypeArguments[0], BuiltInTypes.Bool) {
+            return false
+        }
+
+        definition := typeSubstitutionValue.ResolveGenericDefinition(generic)
+        reflectedDefinition := definition as ReflectionTypeInfo
+        if reflectedDefinition == null || !reflectedDefinition.Type.IsGenericTypeDefinition {
+            return false
+        }
+
+        // The two task families answer by identity of name: a definition loaded into the analyzer's
+        // metadata context cannot be closed over the runtime `bool` below.
+        definitionName := reflectedDefinition.Type.FullName
+        if definitionName == "System.Threading.Tasks.Task`1" || definitionName == "System.Threading.Tasks.ValueTask`1" {
+            return true
+        }
+
+        closedArguments := new Type[](1)
+        closedArguments[0] = typeof(bool)
+        closed: Type? = null
+        try {
+            closed = reflectedDefinition.Type.MakeGenericType(closedArguments)
+        } catch rejected: ArgumentException {
+            return false
+        } catch unsupported: NotSupportedException {
+            return false
+        }
+
+        return ForeachPatternFacts.IsBoolean(ForeachPatternFacts.AwaitedResultType(must closed))
     }
 
     // WHAT AN ENUMERATOR'S `Current` IS, once `MoveNext` has proved it is one. A reflected enumerator

@@ -7344,13 +7344,15 @@ test "020 s31 analyzer error codes: `yield` and `yield break` outside a generato
     assert AcCodeAnchor(rich, "InvalidSyntax") == "NL103@2:5+5"
 }
 
-test "020 s31 analyzer error codes: a generator whose return type is not a sequence is `NL202`, six rows over both `func*` and `async func*`, and the anchor LENGTH tracks the spelled return type — 3 for `int`, 5 for `int[]`, 16 for `IEnumerator<int>`, 21 for `IAsyncEnumerable<int>` — while the suggestion switches between `IEnumerable<T>` and `IAsyncEnumerable<T>` with the generator kind (was AnalyzerTests.GeneratorNonSequenceReturnType_ReportsTypeMismatch, all 6 [InlineData] rows)" with (declaration: string, returnType: string, expectedSequenceKind: string, expectedSuggestion: string, census: string, row0: string, codeAnchorTypeMismatch: string) [
-    ("func* Numbers(): int { yield 1 }", "int", "synchronous enumerable", "IEnumerable<T>", "NL202:TypeMismatch@3:18+3;", "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error", "NL202@3:18+3"),
-    ("func* Numbers(): int[] { yield 1 }", "int[]", "synchronous enumerable", "IEnumerable<T>", "NL202:TypeMismatch@3:18+5;", "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int[]'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error", "NL202@3:18+5"),
-    ("func* Numbers(): IEnumerator<int> { yield 1 }", "IEnumerator", "synchronous enumerable", "IEnumerable<T>", "NL202:TypeMismatch@3:18+16;", "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'IEnumerator<int>'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error", "NL202@3:18+16"),
-    ("func* Numbers(): IAsyncEnumerable<int> { yield 1 }", "IAsyncEnumerable", "synchronous enumerable", "IEnumerable<T>", "NL202:TypeMismatch@3:18+21;", "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'IAsyncEnumerable<int>'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error", "NL202@3:18+21"),
-    ("async func* Numbers(): int { yield 1 }", "int", "async enumerable", "IAsyncEnumerable<T>", "NL202:TypeMismatch@3:24+3;", "TypeMismatch|Generator function 'Numbers' must return an async enumerable sequence type, but it returns 'int'|Use `IAsyncEnumerable<T>` for `async func*`.|Error", "NL202@3:24+3"),
-    ("async func* Numbers(): IEnumerable<int> { yield 1 }", "IEnumerable", "async enumerable", "IAsyncEnumerable<T>", "NL202:TypeMismatch@3:24+16;", "TypeMismatch|Generator function 'Numbers' must return an async enumerable sequence type, but it returns 'IEnumerable<int>'|Use `IAsyncEnumerable<T>` for `async func*`.|Error", "NL202@3:24+16")
+test "020 s31 analyzer error codes: a generator whose return type is not a sequence is `NL202`, eight rows over both `func*` and `async func*`, and the anchor LENGTH tracks the spelled return type — 3 for `int`, 5 for `int[]`, 16 for `IEnumerator<int>`, 21 for `IAsyncEnumerable<int>` — while the suggestion switches between `IEnumerable<T>` and `IAsyncEnumerable<T>` with the generator kind (was AnalyzerTests.GeneratorNonSequenceReturnType_ReportsTypeMismatch, all 6 [InlineData] rows)" with (declaration: string, returnType: string, expectedSequenceKind: string, expectedSuggestion: string, census: string, row0: string, codeAnchorTypeMismatch: string) [
+    ("func* Numbers(): int { yield 1 }", "int", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+3;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+3"),
+    ("func* Numbers(): int[] { yield 1 }", "int[]", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+5;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int[]'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+5"),
+    ("func* Numbers(): IEnumerator<int> { yield 1 }", "IEnumerator", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+16;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'IEnumerator<int>'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+16"),
+    ("func* Numbers(): List<int> { yield 1 }", "List<int>", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+9;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'List<int>'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+9"),
+    ("func* Numbers(): IReadOnlyList<int> { yield 1 }", "IReadOnlyList<int>", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+18;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'IReadOnlyList<int>'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+18"),
+    ("func* Numbers(): IAsyncEnumerable<int> { yield 1 }", "IAsyncEnumerable", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+21;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'IAsyncEnumerable<int>'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+21"),
+    ("async func* Numbers(): int { yield 1 }", "int", "`IAsyncEnumerable<T>`", "IAsyncEnumerable<T>", "NL202:TypeMismatch@3:24+3;", "TypeMismatch|Generator function 'Numbers' must return `IAsyncEnumerable<T>`, but it returns 'int'|Use `IAsyncEnumerable<T>` for `async func*`.|Error", "NL202@3:24+3"),
+    ("async func* Numbers(): IEnumerable<int> { yield 1 }", "IEnumerable", "`IAsyncEnumerable<T>`", "IAsyncEnumerable<T>", "NL202:TypeMismatch@3:24+16;", "TypeMismatch|Generator function 'Numbers' must return `IAsyncEnumerable<T>`, but it returns 'IEnumerable<int>'|Use `IAsyncEnumerable<T>` for `async func*`.|Error", "NL202@3:24+16")
 ] {
     source := "import System.Collections.Generic\n\n" + declaration
     assert AcParseCensus(source) == ""
@@ -7382,6 +7384,57 @@ test "020 s31 analyzer error codes: a generator whose return type is not a seque
     assert AcRow(rich, 0).Contains(expectedSequenceKind)
     assert AcRow(rich, 0).Contains(returnType)
     assert AcRow(rich, 0).Contains(expectedSuggestion)
+}
+
+test "#409 a state-machine body (`func*`, `async func*`, `async func`) with a by-reference parameter is ONE positioned `NL354` on the parameter, in every spelling (`ref`, `out`, `in`, `&T`), so check refuses what the state-machine lowering cannot hoist" with (declaration: string, census: string, row0: string, anchor: string) [
+    ("func* refIt(ref x: int): IEnumerable<int> {\n    yield x\n}", "NL354:ByRefParameterOnStateMachine@3:17+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'refIt' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL354@3:17+1"),
+    ("func* outIt(out x: int): IEnumerable<int> {\n    x = 1\n    yield x\n}", "NL354:ByRefParameterOnStateMachine@3:17+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'outIt' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL354@3:17+1"),
+    ("func* inIt(in x: int): IEnumerable<int> {\n    yield x\n}", "NL354:ByRefParameterOnStateMachine@3:15+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'inIt' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL354@3:15+1"),
+    ("func* ampIt(x: &int): IEnumerable<int> {\n    yield x\n}", "NL354:ByRefParameterOnStateMachine@3:13+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'ampIt' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL354@3:13+1"),
+    ("async func* refAsync(ref x: int): IAsyncEnumerable<int> {\n    await Task.Yield()\n    yield x\n}", "NL354:ByRefParameterOnStateMachine@3:26+1;", "ByRefParameterOnStateMachine|An async iterator (`async func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'refAsync' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL354@3:26+1"),
+    ("async func refTask(ref x: int): Task<int> {\n    await Task.Yield()\n    return x\n}", "NL354:ByRefParameterOnStateMachine@3:24+1;", "ByRefParameterOnStateMachine|An async function cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'refTask' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL354@3:24+1")
+] {
+    source := "import System.Collections.Generic\nimport System.Threading.Tasks\n" + declaration
+    assert AcParseCensus(source) == ""
+    analysis := AcAnalyze(source)
+    assert AcCensus(analysis) == census
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == row0
+    assert AcCodeAnchor(analysis, "ByRefParameterOnStateMachine") == anchor
+    rich := AcAnalyzeWithSource(source)
+    assert AcCensus(rich) == census
+    assert AcRow(rich, 0) == row0
+    assert AcCodeAnchor(rich, "ByRefParameterOnStateMachine") == anchor
+}
+
+test "#409 a state-machine body with a ref-like parameter (`Span<T>`, `ReadOnlySpan<T>`) is ONE positioned `NL354` on the parameter instead of a TypeLoadException at run time, over `func*`, `async func*` and `async func`" with (declaration: string, census: string, row0: string, anchor: string) [
+    ("func* spanIt(s: ReadOnlySpan<int>): IEnumerable<int> {\n    yield s.Length\n}", "NL354:ByRefParameterOnStateMachine@4:14+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a ref-like (`Span<T>`, `ReadOnlySpan<T>` or `ref struct`) parameter: 's' of 'spanIt' would outlive the caller's storage it refers to|Pass 's' as an array or a `Memory<T>`/`ReadOnlyMemory<T>`, which can live in a field; take the span inside the body where it is used.|Error", "NL354@4:14+1"),
+    ("async func* spanAsync(s: Span<int>): IAsyncEnumerable<int> {\n    await Task.Yield()\n    yield s.Length\n}", "NL354:ByRefParameterOnStateMachine@4:23+1;", "ByRefParameterOnStateMachine|An async iterator (`async func*`) cannot take a ref-like (`Span<T>`, `ReadOnlySpan<T>` or `ref struct`) parameter: 's' of 'spanAsync' would outlive the caller's storage it refers to|Pass 's' as an array or a `Memory<T>`/`ReadOnlyMemory<T>`, which can live in a field; take the span inside the body where it is used.|Error", "NL354@4:23+1"),
+    ("async func spanTask(s: ReadOnlySpan<int>): Task<int> {\n    await Task.Yield()\n    return s.Length\n}", "NL354:ByRefParameterOnStateMachine@4:21+1;", "ByRefParameterOnStateMachine|An async function cannot take a ref-like (`Span<T>`, `ReadOnlySpan<T>` or `ref struct`) parameter: 's' of 'spanTask' would outlive the caller's storage it refers to|Pass 's' as an array or a `Memory<T>`/`ReadOnlyMemory<T>`, which can live in a field; take the span inside the body where it is used.|Error", "NL354@4:21+1")
+] {
+    source := "import System\nimport System.Collections.Generic\nimport System.Threading.Tasks\n" + declaration
+    assert AcParseCensus(source) == ""
+    analysis := AcAnalyze(source)
+    assert AcCensus(analysis) == census
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == row0
+    assert AcCodeAnchor(analysis, "ByRefParameterOnStateMachine") == anchor
+    rich := AcAnalyzeWithSource(source)
+    assert AcCensus(rich) == census
+    assert AcRow(rich, 0) == row0
+}
+
+test "#409 an ordinary function keeps its span parameter: the ref-like rule is about the state machine" {
+    source := "import System\nfunc total(s: ReadOnlySpan<int>): int {\n    return s.Length\n}"
+    analysis := AcAnalyze(source)
+    assert AcCodeCount(analysis, "ByRefParameterOnStateMachine") == 0
+}
+
+test "#409 an ordinary function keeps its by-reference parameters: NL354 is about the state machine, not the spelling" {
+    source := "import System.Collections.Generic\nimport System.Threading.Tasks\nfunc bump(ref x: int, out y: int, in z: int, w: &int) {\n    x = x + z + w\n    y = x\n}"
+    analysis := AcAnalyze(source)
+    assert AcCensus(analysis) == ""
+    assert AcCodeCount(analysis, "ByRefParameterOnStateMachine") == 0
 }
 
 test "020 s31 analyzer error codes: a yielded value that does not match the sequence element type is `NL202` naming both types, and the two rows split on the routes: the `int` yield agrees, the string-literal yield is one column plain and five rich (was AnalyzerTests.GeneratorYieldValueTypeMismatch_ReportsTypeMismatch, all 2 [InlineData] rows)" with (declaration: string, yieldedType: string, elementType: string, census: string, row0: string, codeAnchorTypeMismatch: string, richCensus: string, richCodeAnchorTypeMismatch: string) [
@@ -7428,25 +7481,25 @@ test "020 s31 analyzer error codes: a LOCAL generator with a non-sequence return
     assert AcCensus(analysis) == "NL202:TypeMismatch@2:22+3;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error"
+    assert AcRow(analysis, 0) == "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcRow(analysis, 1) == "<no-such-error>"
     assert AcCodeCount(analysis, "TypeMismatch") == 1
     assert AcCodeErrorCount(analysis, "TypeMismatch") == 1
-    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error"
+    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error"
     assert AcCodeAnchor(analysis, "TypeMismatch") == "NL202@2:22+3"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL202:TypeMismatch@2:22+3;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error"
+    assert AcRow(rich, 0) == "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcRow(rich, 1) == "<no-such-error>"
     assert AcCodeCount(rich, "TypeMismatch") == 1
     assert AcCodeErrorCount(rich, "TypeMismatch") == 1
-    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error"
+    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error"
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@2:22+3"
 }
 
@@ -8734,7 +8787,7 @@ test "020 s31 analyzer error codes: deconstructing a non-tuple initializer is `N
 
 test "020 s31 analyzer error codes: a non-enumerable `foreach` collection is `NL202`, two rows, one of them route-split (was AnalyzerTests.ForeachLoop_NonEnumerableCollection_Error, all 2 [InlineData] rows)" with (statement: string, message: string, census: string, row0: string, codeAnchorTypeMismatch: string, richCensus: string, richCodeAnchorTypeMismatch: string) [
     ("foreach value in 1 { }", "foreach collection must be enumerable", "NL202:TypeMismatch@4:22+1;", "TypeMismatch|foreach collection must be enumerable, but this collection is 'int'|A foreach collection needs an accessible parameterless GetEnumerator() whose result has a readable Current and a bool MoveNext(), or it must be an array, a string, an IEnumerable<T> or an IEnumerable.|Error", "NL202@4:22+1", "NL202:TypeMismatch@4:22+1;", "NL202@4:22+1"),
-    ("await foreach value in [1, 2, 3] { }", "await foreach collection must be async enumerable", "NL202:TypeMismatch@4:28+1;", "TypeMismatch|await foreach collection must be async enumerable, but this collection is 'int[]'|An await foreach collection must be an IAsyncEnumerable<T>; a synchronous sequence is iterated with plain foreach.|Error", "NL202@4:28+1", "NL202:TypeMismatch@4:28+2;", "NL202@4:28+2")
+    ("await foreach value in [1, 2, 3] { }", "await foreach collection must be async enumerable", "NL202:TypeMismatch@4:28+1;", "TypeMismatch|await foreach collection must be async enumerable, but this collection is 'int[]'|An await foreach collection needs an accessible GetAsyncEnumerator() whose result has a readable Current and a MoveNextAsync() that awaits to bool, as IAsyncEnumerable<T> does; a synchronous sequence is iterated with plain foreach.|Error", "NL202@4:28+1", "NL202:TypeMismatch@4:28+2;", "NL202@4:28+2")
 ] {
     source := "import System.Threading.Tasks\n\nasync func Main(): Task<int> {\n    " + statement + "\n    return 0\n}"
     assert AcParseCensus(source) == ""
@@ -14433,11 +14486,11 @@ test "020 s33 analyzer clean source: `FunctionDeclaration_Valid` parses to 1 fun
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s33 analyzer clean source: `GeneratorSequenceReturnTypes_AreValid` parses to 4 functions behind 1 import and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.GeneratorSequenceReturnTypes_AreValid)" {
-    source := "import System.Collections.Generic\n\nfunc* Numbers(): IEnumerable<int> {\n    yield 1\n}\n\nfunc* NumberList(): List<int> {\n    yield 1\n}\n\nfunc* NumberReadOnlyList(): IReadOnlyList<int> {\n    yield 1\n}\n\nasync func* AsyncNumbers(): IAsyncEnumerable<int> {\n    yield 1\n}"
+test "020 s33 analyzer clean source: `GeneratorSequenceReturnTypes_AreValid` parses to 2 functions behind 1 import and BOTH routes report an EMPTY census — `List<T>` and `IReadOnlyList<T>` left this clean set for the NL202 table (#409), because no `func*` returning them could build (was AnalyzerTests.GeneratorSequenceReturnTypes_AreValid)" {
+    source := "import System.Collections.Generic\n\nfunc* Numbers(): IEnumerable<int> {\n    yield 1\n}\n\nasync func* AsyncNumbers(): IAsyncEnumerable<int> {\n    yield 1\n}"
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
-    assert AcUnitShape(source) == "imports=1;FunctionDeclaration:Numbers;FunctionDeclaration:NumberList;FunctionDeclaration:NumberReadOnlyList;FunctionDeclaration:AsyncNumbers;"
+    assert AcUnitShape(source) == "imports=1;FunctionDeclaration:Numbers;FunctionDeclaration:AsyncNumbers;"
     analysis := AcAnalyze(source)
     assert AcCensus(analysis) == ""
     assert AcHasErrors(analysis) == "False"

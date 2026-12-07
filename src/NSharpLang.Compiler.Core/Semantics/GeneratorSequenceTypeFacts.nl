@@ -21,15 +21,18 @@ class GeneratorSequenceTypeFacts {
             return unqualifiedName == "IAsyncEnumerable"
         }
 
-        return unqualifiedName == "List" || unqualifiedName == "IEnumerable" || unqualifiedName == "ICollection" || unqualifiedName == "IList" || unqualifiedName == "IReadOnlyCollection" || unqualifiedName == "IReadOnlyList"
+        // A `func*` IS the lazy sequence, so it returns the sequence interface and nothing that
+        // would promise more than a lazy machine can give (a `Count`, an indexer, `Add`). C# refuses
+        // `List<T>` and the collection interfaces as iterator returns too (CS1624).
+        return unqualifiedName == "IEnumerable"
     }
 
     static func ExpectedSequenceKind(isAsyncGenerator: bool): string {
         if isAsyncGenerator {
-            return "an async enumerable sequence type"
+            return "`IAsyncEnumerable<T>`"
         }
 
-        return "a synchronous enumerable sequence type"
+        return "`IEnumerable<T>`"
     }
 
     static func ReturnTypeSuggestion(isAsyncGenerator: bool): string {
@@ -37,7 +40,7 @@ class GeneratorSequenceTypeFacts {
             return "Use `IAsyncEnumerable<T>` for `async func*`."
         }
 
-        return "Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`."
+        return "Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it."
     }
 
     static func UnqualifiedTypeName(value: string): string {

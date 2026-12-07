@@ -161,6 +161,7 @@ class DiagnosticCatalog {
         AddCompiler(descriptors, ErrorCode.SuspensionInLock)
         AddCompiler(descriptors, ErrorCode.AwaitInCatchFilter)
         AddCompiler(descriptors, ErrorCode.AwaitOutsideAsync)
+        AddCompiler(descriptors, ErrorCode.ByRefParameterOnStateMachine)
 
         AddCompiler(descriptors, ErrorCode.WrongArgumentCount)
         AddCompiler(descriptors, ErrorCode.NoMatchingOverload)
@@ -236,7 +237,7 @@ class DiagnosticCatalog {
             return DiagnosticCategory.Semantic
         }
 
-        if value == Convert.ToInt32(ErrorCode.AwaitOutsideAsync) {
+        if value == Convert.ToInt32(ErrorCode.AwaitOutsideAsync) || value == Convert.ToInt32(ErrorCode.ByRefParameterOnStateMachine) {
             return DiagnosticCategory.Semantic
         }
 

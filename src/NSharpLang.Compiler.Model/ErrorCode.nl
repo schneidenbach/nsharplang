@@ -71,6 +71,7 @@ enum ErrorCode {
     SuspensionInLock = 351,
     AwaitInCatchFilter = 352,
     AwaitOutsideAsync = 353,
+    ByRefParameterOnStateMachine = 354,
     WrongArgumentCount = 401,
     NoMatchingOverload = 402,
     InvalidParameter = 405,
