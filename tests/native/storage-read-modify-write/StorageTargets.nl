@@ -157,3 +157,48 @@ func StepsAsValues(): string {
     preElement := ++values[1]
     return sum.ToString() + " " + before.ToString() + " " + after.ToString() + " " + x.ToString() + " " + postElement.ToString() + " " + preElement.ToString() + " " + values[0].ToString()
 }
+
+class IndexedGrid {
+    storage: Dictionary<string, int> = new()
+    reads: int
+
+    func this[key: string]: int {
+        get {
+            reads++
+            return storage[key]
+        }
+        set { storage[key] = value }
+    }
+
+    func Advance(key: string): int {
+        return this[key]++
+    }
+
+    func Reads(): int => reads
+}
+
+struct IndexedScale {
+    func this[index: int]: int { get { return index * 3 } }
+}
+
+record IndexedRecord(Factor: int) {
+    func this[index: int]: int { get { return index * Factor } }
+}
+
+struct IndexedCounter {
+    Count: int
+
+    func this[index: int]: int {
+        get { return Count + index }
+        set { Count = value - index }
+    }
+}
+
+class IndexedSlot<T> {
+    stored: T
+
+    func this[index: int]: T {
+        get { return stored }
+        set { stored = value }
+    }
+}

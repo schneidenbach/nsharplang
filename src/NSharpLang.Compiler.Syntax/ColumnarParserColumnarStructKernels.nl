@@ -150,22 +150,6 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
         return -1
     }
 
-    if isReference == 0 {
-        instanceFieldCount := 0
-        fieldSlot := 0
-        while fieldSlot < fieldCount {
-            if !ColumnarStructFieldFlagIsStatic(outputs.FieldStaticFlags[fieldSlot]) {
-                instanceFieldCount = instanceFieldCount + 1
-            }
-
-            fieldSlot = fieldSlot + 1
-        }
-
-        if instanceFieldCount == 0 {
-            return -1
-        }
-    }
-
     i := 0
     if typeParamCount > 0 {
         while i < fieldCount {
@@ -193,7 +177,7 @@ func ParseColumnarStructInfoCore(source: string, tokens: ColumnarStructTokenTabl
         i = 0
         while i < propCount {
             propNameIndex := outputs.PropIndices[i]
-            if propNameIndex < 0 || propNameIndex >= tokens.Count || tokens.Kinds[propNameIndex] != 0 {
+            if propNameIndex < 0 || propNameIndex >= tokens.Count || (tokens.Kinds[propNameIndex] != 0 && tokens.Kinds[propNameIndex] != 7) {
                 return -1
             }
 
@@ -911,11 +895,19 @@ func ColumnarStructMethodMemberNameText(source: string, tokens: ColumnarStructTo
 // twin of `ColumnarStructMethodMemberNameText`, and for the same reason: the name is stored as a
 // token INDEX, so every reader has to recompute the same extent.
 func ColumnarStructPropertyMemberNameText(source: string, tokens: ColumnarStructTokenTable, propNameIndex: int): string {
-    if propNameIndex < 0 || propNameIndex >= tokens.Count || tokens.Kinds[propNameIndex] != 0 {
+    if propNameIndex < 0 || propNameIndex >= tokens.Count || (tokens.Kinds[propNameIndex] != 0 && tokens.Kinds[propNameIndex] != 7) {
         return ""
     }
 
     declarationTokens := new ParserDeclarationTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths)
+    if IsColumnarIndexerDeclaration(declarationTokens, tokens.Count, propNameIndex) {
+        return "Item"
+    }
+
+    if tokens.Kinds[propNameIndex] != 0 {
+        return ""
+    }
+
     nameEnd := ParseDeclarationMemberNameEnd(declarationTokens, tokens.Count, propNameIndex)
     return ParserDeclarationMemberNameText(source, tokens.Starts[propNameIndex], ParseDeclarationMemberNameSpanLength(declarationTokens, propNameIndex, nameEnd))
 }
@@ -1001,7 +993,7 @@ func ColumnarStructPropertyMemberNamesDistinct(source: string, tokens: ColumnarS
         }
 
         propNameIndex := outputs.PropIndices[i]
-        if propNameIndex < 0 || propNameIndex >= tokens.Count || tokens.Kinds[propNameIndex] != 0 {
+        if propNameIndex < 0 || propNameIndex >= tokens.Count || (tokens.Kinds[propNameIndex] != 0 && tokens.Kinds[propNameIndex] != 7) {
             return 0
         }
 
@@ -1066,7 +1058,7 @@ func ColumnarStructPropertyMemberNamesDistinct(source: string, tokens: ColumnarS
             }
 
             otherPropNameIndex := outputs.PropIndices[j]
-            if otherPropNameIndex < 0 || otherPropNameIndex >= tokens.Count || tokens.Kinds[otherPropNameIndex] != 0 {
+            if otherPropNameIndex < 0 || otherPropNameIndex >= tokens.Count || (tokens.Kinds[otherPropNameIndex] != 0 && tokens.Kinds[otherPropNameIndex] != 7) {
                 return 0
             }
 

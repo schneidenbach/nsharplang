@@ -373,6 +373,7 @@ class ColumnarPropertyDef {
     Getter: MethodBuilder
     Setter: MethodBuilder?
     PropertyType: Type
+    IndexParameterTypes: Type[]
     GetterParameterCount: int
     SetterParameterCount: int
     // WHETHER THE SETTER IS AN `init` ACCESSOR — that is, whether its return type carries
@@ -383,7 +384,7 @@ class ColumnarPropertyDef {
     // emitting a reference the JIT will not resolve.
     IsInitOnly: bool
 
-    constructor(getter: MethodBuilder, setter: MethodBuilder?, propertyType: Type, token: ColumnarPropertyDefinitionToken, isInitOnly: bool = false) {
+    constructor(getter: MethodBuilder, setter: MethodBuilder?, propertyType: Type, token: ColumnarPropertyDefinitionToken, isInitOnly: bool = false, indexParameterTypes: Type[]? = null) {
         if getter == null || propertyType == null || token == null {
             throw new InvalidOperationException("Source property definition facts cannot be null.")
         }
@@ -391,14 +392,14 @@ class ColumnarPropertyDef {
         Getter = getter
         Setter = setter
         PropertyType = propertyType
-        GetterParameterCount = 0
-        SetterParameterCount = setter == null ? 0 : 1
+        IndexParameterTypes = indexParameterTypes ?? Type.EmptyTypes
+        GetterParameterCount = IndexParameterTypes.Length
+        SetterParameterCount = setter == null ? 0 : GetterParameterCount + 1
         IsInitOnly = isInitOnly
     }
 
     // Define the accessors and their signature fact atomically. A ColumnarPropertyDef cannot
-    // wrap an arbitrary MethodBuilder: the only construction route creates a zero-parameter
-    // getter and, when present, a one-parameter setter itself.
+    // wrap arbitrary MethodBuilders. The setter takes the getter's indices followed by value.
     static func Define(owner: TypeBuilder, getterName: string, getterAttributes: MethodAttributes, propertyType: Type, setterName: string?, setterAttributes: MethodAttributes): ColumnarPropertyDef {
         return Define(owner, getterName, getterAttributes, propertyType, setterName, setterAttributes, null)
     }
@@ -407,6 +408,10 @@ class ColumnarPropertyDef {
     // null for an ordinary `set`. It goes on the setter's RETURN type — the CLR's own place for the
     // marker, and the one every other language reads to tell `set` from `init`.
     static func Define(owner: TypeBuilder, getterName: string, getterAttributes: MethodAttributes, propertyType: Type, setterName: string?, setterAttributes: MethodAttributes, setterReturnRequiredModifiers: Type[]?): ColumnarPropertyDef {
+        return Define(owner, getterName, getterAttributes, propertyType, setterName, setterAttributes, setterReturnRequiredModifiers, Type.EmptyTypes)
+    }
+
+    static func Define(owner: TypeBuilder, getterName: string, getterAttributes: MethodAttributes, propertyType: Type, setterName: string?, setterAttributes: MethodAttributes, setterReturnRequiredModifiers: Type[]?, indexParameterTypes: Type[]): ColumnarPropertyDef {
         if owner == null || getterName == null || propertyType == null {
             throw new InvalidOperationException("Source property definition inputs cannot be null.")
         }
@@ -418,7 +423,7 @@ class ColumnarPropertyDef {
         // ECMA-335 MethodAttributes.SpecialName is the stable 0x0800 metadata bit.
         specialNameFlag := 0x0800
         exactGetterAttributes := (MethodAttributes)((int)getterAttributes | specialNameFlag)
-        getterParameters := new Type[](0)
+        getterParameters := indexParameterTypes
         getter := owner.DefineMethod(getterName, exactGetterAttributes, propertyType, getterParameters)
 
         setter: MethodBuilder? = null
@@ -428,8 +433,9 @@ class ColumnarPropertyDef {
                 throw new InvalidOperationException("System.Void runtime type was not found.")
             }
 
-            setterParameters := new Type[](1)
-            setterParameters[0] = propertyType
+            setterParameters := new Type[](getterParameters.Length + 1)
+            Array.Copy(getterParameters, setterParameters, getterParameters.Length)
+            setterParameters[getterParameters.Length] = propertyType
             exactSetterAttributes := (MethodAttributes)((int)setterAttributes | specialNameFlag)
             if setterReturnRequiredModifiers == null {
                 setter = owner.DefineMethod(setterName, exactSetterAttributes, voidType, setterParameters)
@@ -438,7 +444,7 @@ class ColumnarPropertyDef {
             }
         }
 
-        return new ColumnarPropertyDef(getter, setter, propertyType, new ColumnarPropertyDefinitionToken(), setterReturnRequiredModifiers != null)
+        return new ColumnarPropertyDef(getter, setter, propertyType, new ColumnarPropertyDefinitionToken(), setterReturnRequiredModifiers != null, getterParameters)
     }
 }
 
@@ -669,6 +675,7 @@ class ColumnarStructDef {
     // constructor call.
     InstanceInitializerPlan: ColumnarFieldInitPlan?
     InstanceInitializerCtor: ColumnarConstructorInput?
+    Indexer: ColumnarPropertyDef?
     Properties: Dictionary<string, ColumnarPropertyDef>
     // The events this type DECLARES, keyed by the event's own name. `on`/`off` read it because a type
     // still under construction answers no reflection question — `TypeBuilder.GetEvent` throws — so the

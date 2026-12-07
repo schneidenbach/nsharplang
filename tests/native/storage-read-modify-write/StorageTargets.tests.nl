@@ -42,3 +42,32 @@ test "the receiver and the index of a read-modify-write are evaluated once" {
 test "steps and assignments used as values answer C#'s value" {
     assert StepsAsValues() == "7 7 9 9 1 3 2"
 }
+
+test "a declared indexer has readable and writable storage and a single getter per step" {
+    grid := new IndexedGrid()
+    grid["score"] = 42
+    assert grid.Advance("score") == 42
+    assert grid["score"] == 43
+    assert grid.Reads() == 2
+}
+
+test "get-only indexers work on a fieldless struct and a positional record" {
+    scale := new IndexedScale()
+    row := new IndexedRecord(5)
+    assert scale[2] == 6
+    assert row[2] == 10
+}
+
+test "a value-type indexer setter updates the original receiver" {
+    counter := new IndexedCounter()
+    counter[2] = 10
+    assert counter.Count == 8
+    assert counter[2]++ == 10
+    assert counter[2] == 11
+}
+
+test "a constructed generic indexer substitutes its value type" {
+    slot := new IndexedSlot<string>()
+    slot[0] = "hello"
+    assert slot[0].Length == 5
+}

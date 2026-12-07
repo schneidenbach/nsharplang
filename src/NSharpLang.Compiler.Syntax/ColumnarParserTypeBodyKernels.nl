@@ -178,7 +178,19 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
             return -1
         }
 
-        if tokens.Kinds[memberStart] == 7 || tokens.Kinds[memberStart] == 85 || tokens.Kinds[memberStart] == 86 {
+        if IsColumnarIndexerDeclaration(tokens, count, memberStart) {
+            if memberModifiers.Values[0] != 0 {
+                return -1
+            }
+
+            decl.PropIndices[propCount] = memberStart
+            decl.PropStaticFlags[propCount] = ParseDeclarationMemberPropertyModifierBits(memberModifiers)
+            propCount = propCount + 1
+            pos = ParseColumnarIndexerBodyEnd(source, tokens, count, memberStart, fieldTypeResult)
+            if pos < 0 {
+                return -1
+            }
+        } else if tokens.Kinds[memberStart] == 7 || tokens.Kinds[memberStart] == 85 || tokens.Kinds[memberStart] == 86 {
             // A METHOD OR CONVERSION OPERATOR, SKIPPED. The second pass records it and decides
             // whether a body-less signature is a legal `abstract` or native-import declaration; this
             // pass only has to step past it.
@@ -429,6 +441,15 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
         memberStart := ParseMemberModifierPrefixCore(source, tokens, count, pos, memberModifiers)
         if memberStart < 0 || memberStart >= count {
             return -1
+        }
+
+        if IsColumnarIndexerDeclaration(tokens, count, memberStart) {
+            pos = ParseColumnarIndexerBodyEnd(source, tokens, count, memberStart, fieldTypeResult)
+            if pos < 0 {
+                return -1
+            }
+
+            continue
         }
 
         if tokens.Kinds[memberStart] == 7 || tokens.Kinds[memberStart] == 85 || tokens.Kinds[memberStart] == 86 {
@@ -906,4 +927,19 @@ func ParseUnionDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, 
     }
 
     return caseCount
+}
+
+
+func ParseColumnarIndexerBodyEnd(source: string, tokens: ParserDeclarationTokenTable, count: int, index: int, typeSpan: ParserDeclarationResultTable): int {
+    colon := ParseColumnarIndexerParameterCore(tokens, count, index, typeSpan)
+    if colon < 0 || colon >= count || tokens.Kinds[colon] != 122 {
+        return -1
+    }
+
+    body := ParseDeclarationTypeSpanCore(tokens, count, colon + 1, typeSpan)
+    if body < 0 || body >= count || tokens.Kinds[body] != 129 {
+        return -1
+    }
+
+    return ParseDeclarationMemberBodyEndCore(source, tokens, count, body)
 }

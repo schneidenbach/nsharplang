@@ -6386,6 +6386,18 @@ sealed class ColumnarIlEmitter {
                     def.StaticProperties[prop.Name] = staticAccessors
                     continue
                 }
+                indexTypes := new Type[](prop.Getter.ParamNames.Length)
+                getterOrdinals := new Dictionary<string, int>(StringComparer.Ordinal)
+                getterParamTypes := new Dictionary<string, Type>(StringComparer.Ordinal)
+                for index := 0; index < indexTypes.Length; index++ {
+                    let indexType: System.Type = null
+                    if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(prop.Getter.ParamCanonicals[index], def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out indexType)) {
+                        return false
+                    }
+                    indexTypes[index] = indexType
+                    getterOrdinals[prop.Getter.ParamNames[index]] = index + 1
+                    getterParamTypes[prop.Getter.ParamNames[index]] = indexType
+                }
                 accessorAttributes := (MethodAttributes)declarationPlan.Properties.AccessorWords[s][pi]
                 propertyOwner := def.Builder
                 propertyGetterName := declarationPlan.Properties.GetterNames[s][pi]
@@ -6396,7 +6408,7 @@ sealed class ColumnarIlEmitter {
                 propertyGetterAttributes := accessorAttributes
                 propertyOwnerBaseNames := structs[s].BaseNames
                 let propertySlotType: System.Type? = null
-                if (TryFindDeclaredInterfaceValueMember(propertyOwnerBaseNames, typeResolution, prop.Name, out propertySlotType) || TryFindImplementedInterfaceValueMember(def, prop.Name, out propertySlotType)) {
+                if (indexTypes.Length == 0 && (TryFindDeclaredInterfaceValueMember(propertyOwnerBaseNames, typeResolution, prop.Name, out propertySlotType) || TryFindImplementedInterfaceValueMember(def, prop.Name, out propertySlotType))) {
                     if (!InterfaceValueSlotAccepts(propertySlotType, propType)) {
                         return DeclineStatic("emit.declaration.interface-value-member", "'" + structs[s].Name + "." + prop.Name + "' fills an interface value slot, so it must have the slot's own type", structs[s].Name, -1, 0)
                     }
@@ -6439,13 +6451,17 @@ sealed class ColumnarIlEmitter {
                     propertyType,
                     propertySetterName,
                     propertySetterAttributes,
-                    ColumnarInitRequiredMemberEmitter.SetterReturnModifiersFor(prop.IsInitOnly)
+                    ColumnarInitRequiredMemberEmitter.SetterReturnModifiersFor(prop.IsInitOnly),
+                    indexTypes
                 )
                 getter := accessors.Getter
                 if (!ColumnarMethodImplAttributes.TryApplyToMethod(getter, prop.Getter.SourceAttributes, typeResolution)) {
                     return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", prop.Name, -1, 0)
                 }
-                structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, prop.Getter, getter, propType, propType, null, new Dictionary<string, int>(StringComparer.Ordinal), new ValueTuple<Dictionary<string, Type>, bool>(new Dictionary<string, Type>(StringComparer.Ordinal), false)))
+                if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadata(getter, indexTypes, prop.Getter.ParamNames, Array.Empty<int>(), Array.Empty<int>(), Array.Empty<string?>(), typeResolution.Enums)) {
+                    return false
+                }
+                structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, prop.Getter, getter, propType, propType, null, getterOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(getterParamTypes, false)))
                 if (namedPropertyInterface != null) {
                     let explicitGetterSlot: System.Reflection.MethodInfo? = null
                     if (!ColumnarExplicitInterfaceImplementation.TryResolveValueSlotAccessor(def, namedPropertyInterface, explicitPropertySimpleName, false, out explicitGetterSlot) || explicitGetterSlot == null) {
@@ -6453,7 +6469,7 @@ sealed class ColumnarIlEmitter {
                     }
                     def.Builder.DefineMethodOverride(getter, explicitGetterSlot)
                 }
-                property := def.Builder.DefineProperty(propertyMetadataName, PropertyAttributes.None, propType, Type.EmptyTypes)
+                property := def.Builder.DefineProperty(propertyMetadataName, PropertyAttributes.None, propType, indexTypes)
                 ColumnarSignatureMetadataEmitter.ApplyToProperty(property, propertyType, prop.TypeCanonical)
                 def.MemberLabeledCanonicals[prop.Name] = prop.TypeCanonical
                 // One writer, for the reason spelled out on the static property above.
@@ -6468,13 +6484,16 @@ sealed class ColumnarIlEmitter {
                     if (!ColumnarMethodImplAttributes.TryApplyToMethod(exactSetter, prop.Setter.SourceAttributes, typeResolution)) {
                         return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", prop.Name, -1, 0)
                     }
-                    if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadata(exactSetter, [propType], ["value"], Array.Empty<int>(), Array.Empty<int>(), Array.Empty<string?>(), typeResolution.Enums)) {
+                    setterTypes := new Type[](indexTypes.Length + 1)
+                    Array.Copy(indexTypes, setterTypes, indexTypes.Length)
+                    setterTypes[indexTypes.Length] = propType
+                    if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadata(exactSetter, setterTypes, prop.Setter.ParamNames, Array.Empty<int>(), Array.Empty<int>(), Array.Empty<string?>(), typeResolution.Enums)) {
                         return false
                     }
                     // The body assigns fields via the reference-type field-write path (a void structMethodJob).
-                    setOrdinals := new Dictionary<string, int>(StringComparer.Ordinal)
-                    setOrdinals["value"] = declarationPlan.Properties.ValueOrdinals[s][pi]
-                    setParamTypes := new Dictionary<string, Type>(StringComparer.Ordinal)
+                    setOrdinals := new Dictionary<string, int>(getterOrdinals, StringComparer.Ordinal)
+                    setOrdinals["value"] = indexTypes.Length + 1
+                    setParamTypes := new Dictionary<string, Type>(getterParamTypes, StringComparer.Ordinal)
                     setParamTypes["value"] = propType
                     structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, prop.Setter, exactSetter, ColumnarTypeOfPlanner.RequiredVoidType(), ColumnarTypeOfPlanner.RequiredVoidType(), null, setOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(setParamTypes, false)))
                     if (namedPropertyInterface != null) {
@@ -6486,7 +6505,16 @@ sealed class ColumnarIlEmitter {
                     }
                     property.SetSetMethod(exactSetter)
                 }
-                def.Properties[prop.Name] = accessors
+                if (indexTypes.Length == 0) {
+                    def.Properties[prop.Name] = accessors
+                } else {
+                    def.Indexer = accessors
+                    defaultMemberConstructor := typeof(DefaultMemberAttribute).GetConstructor([typeof(string)])
+                    if (defaultMemberConstructor == null) {
+                        return false
+                    }
+                    def.Builder.SetCustomAttribute(defaultMemberConstructor, ColumnarAttributeBlobs.OneString(propertyMetadataName))
+                }
             }
         }
 
@@ -10282,6 +10310,11 @@ sealed class ColumnarIlEmitter {
             target := UnwrapParenthesizedNode(Child(expr, 0))
 
             if (_nodes.Kind(target) == ColumnarExpressionNodeKind.IndexAccessExpression) {
+                sourceIndexer := new ColumnarStorageTarget()
+                if (TryResolveSourceIndexer(target, sourceIndexer)) {
+                    let sourceIndexerResult: System.Type? = null
+                    return TryEmitStorageAssignment(expr, false, out sourceIndexerResult)
+                }
                 // array element write: a[i] = value
                 let arrayType: System.Type? = null
                 if (!EmitExpression(Child(target, 0), out arrayType)) {
@@ -15496,6 +15529,15 @@ sealed class ColumnarIlEmitter {
             }
             return false
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.IndexAccessExpression {
+            sourceIndexer := new ColumnarStorageTarget()
+            if (TryResolveSourceIndexer(idx, sourceIndexer)) {
+                if (!EmitStoragePrefix(sourceIndexer, true)) {
+                    return false
+                }
+                EmitStorageLoad(sourceIndexer)
+                columnarResolvedType = sourceIndexer.ValueType
+                return true
+            }
             // IndexAccess [object, index] — ordinary Int32 element READ over arrays, strings, and
             // collections. Every Index (`^`) and Range (`..`) read is owned by
             // ColumnarRangeIndexPlanner ahead of this switch.
@@ -20713,7 +20755,7 @@ sealed class ColumnarIlEmitter {
         if (!receiverType.IsGenericType) {
             return false
         }
-        position := IndexerResultArgumentPosition(receiverType.GetGenericTypeDefinition())
+        position := ColumnarInstanceMemberPlanner.IndexerResultArgumentPosition(receiverType.GetGenericTypeDefinition())
         if (position < 0) {
             return false
         }
@@ -20727,25 +20769,6 @@ sealed class ColumnarIlEmitter {
 
     // Which of a generic type DEFINITION's type-argument positions its indexer answers, or -1 when it
     // declares no indexer whose result is one of its own type parameters.
-    private static func IndexerResultArgumentPosition(definition: Type): int {
-        parameters := definition.GetGenericArguments()
-        for property in definition.GetProperties(BindingFlags.Public | BindingFlags.Instance) {
-            if (property.GetIndexParameters().Length == 0) {
-                continue
-            }
-            resultType := property.PropertyType
-            // The POSITION is the question, not the handle: two reflection worlds can answer the same
-            // type parameter with two different `Type` objects, and the position is the same in both.
-            if (!resultType.IsGenericParameter || resultType.DeclaringMethod != null) {
-                continue
-            }
-            position := resultType.GenericParameterPosition
-            if (position >= 0 && position < parameters.Length) {
-                return position
-            }
-        }
-        return -1
-    }
 
     // The CLR type a BINDING was declared with, without emitting anything. A local, a parameter and a
     // lifted local all answer; everything else falls back to the ordinary preflight.
@@ -23680,9 +23703,61 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // Source indexers have signature facts before their TypeBuilder can be reflected.
+    private func TryResolveSourceIndexer(node: int, target: ColumnarStorageTarget): bool {
+        if (_nodes.ChildCount(node) != 2) {
+            return false
+        }
+        receiver := UnwrapParenthesizedNode(Child(node, 0))
+        let receiverType: System.Type? = null
+        isThis := _nodes.Kind(receiver) == ColumnarExpressionNodeKind.ThisExpression && _currentStruct != null
+        if (isThis) {
+            receiverType = _currentStruct.Builder
+        } else if (!TryGetPreflightExpressionType(receiver, out receiverType) || receiverType == null) {
+            return false
+        }
+        def := FindDefByType(receiverType)
+        let closedDef: ColumnarStructDef = null
+        let arguments: System.Type[] = Type.EmptyTypes
+        if (def == null && TryGetClosedReceiverDef(receiverType, out closedDef, out arguments)) {
+            def = closedDef
+        }
+        if (def == null || def.Indexer == null) {
+            return false
+        }
+
+        indexer := def.Indexer
+        target.Kind = ColumnarStorageTarget.IndexerKind()
+        target.ReceiverIsThis = isThis
+        target.ReceiverNode = receiver
+        target.IndexNode = Child(node, 1)
+        target.ReceiverType = receiverType
+        target.ReceiverIsAddress = !def.IsReference
+        target.VirtualAccessors = def.IsReference
+        if (arguments.Length == 0) {
+            target.IndexType = indexer.IndexParameterTypes[0]
+            target.ValueType = indexer.PropertyType
+            target.Getter = ColumnarSourceSelfInstantiation.Bind(indexer.Getter)
+            if (indexer.Setter != null) {
+                target.Setter = ColumnarSourceSelfInstantiation.BindSetter(indexer)
+            }
+        } else {
+            target.IndexType = ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(indexer.IndexParameterTypes[0], arguments)
+            target.ValueType = ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(indexer.PropertyType, arguments)
+            target.Getter = TypeBuilder.GetMethod(receiverType, indexer.Getter)
+            if (indexer.Setter != null) {
+                target.Setter = TypeBuilder.GetMethod(receiverType, indexer.Setter)
+            }
+        }
+        return true
+    }
+
     // `a[i]`: an element of a single-dimension array, or a `List<T>` / dictionary indexer. The receiver
     // and index are evaluated once by the prefix; the element is then read and written through them.
     private func TryResolveElementStorage(node: int, target: ColumnarStorageTarget): bool {
+        if (TryResolveSourceIndexer(node, target)) {
+            return target.Setter != null
+        }
         if (_nodes.ChildCount(node) != 2) {
             return false
         }
@@ -23716,6 +23791,10 @@ sealed class ColumnarIlEmitter {
 
     // EVALUATE THE LOCATION'S RECEIVER AND INDEX ONCE, into temps, before anything reads the storage.
     private func EmitStoragePrefix(target: ColumnarStorageTarget): bool {
+        return EmitStoragePrefix(target, false)
+    }
+
+    private func EmitStoragePrefix(target: ColumnarStorageTarget, allowValueReceiverCopy: bool): bool {
         kind := target.Kind
         if ((kind == ColumnarStorageTarget.InstanceFieldKind() || kind == ColumnarStorageTarget.InstancePropertyKind()) && !target.ReceiverIsThis) {
             receiverType := must target.Chain.ReceiverType
@@ -23728,11 +23807,34 @@ sealed class ColumnarIlEmitter {
             return true
         }
         if (kind == ColumnarStorageTarget.ArrayElementKind() || kind == ColumnarStorageTarget.IndexerKind()) {
-            let emittedReceiverType: System.Type? = null
-            if (!EmitExpression(target.ReceiverNode, out emittedReceiverType) || !TypesEquivalent(emittedReceiverType, target.ReceiverType)) {
-                return false
+            receiverType := must target.ReceiverType
+            if (target.ReceiverIsThis) {
+                _il.Emit(OpCodes.Ldarg_0)
+                thisTempType := target.ReceiverIsAddress ? receiverType.MakeByRefType() : receiverType
+                target.ReceiverTemp = _il.DeclareLocal(thisTempType)
+            } else if (target.ReceiverIsAddress) {
+                let addressType: System.Type? = null
+                if (TryGetAddressableTargetType(target.ReceiverNode, out addressType) && TypesEquivalent(addressType, receiverType)) {
+                    if (!EmitAddressOfByRefTarget(target.ReceiverNode, receiverType)) {
+                        return false
+                    }
+                } else {
+                    let receiverValueType: System.Type? = null
+                    if (!allowValueReceiverCopy || !EmitExpression(target.ReceiverNode, out receiverValueType)) {
+                        return false
+                    }
+                    copy := _il.DeclareLocal(receiverType)
+                    _il.Emit(OpCodes.Stloc, copy)
+                    _il.Emit(OpCodes.Ldloca, copy)
+                }
+                target.ReceiverTemp = _il.DeclareLocal(receiverType.MakeByRefType())
+            } else {
+                let emittedReceiverType: System.Type? = null
+                if (!EmitExpression(target.ReceiverNode, out emittedReceiverType) || !TypesEquivalent(emittedReceiverType, receiverType)) {
+                    return false
+                }
+                target.ReceiverTemp = _il.DeclareLocal(receiverType)
             }
-            target.ReceiverTemp = _il.DeclareLocal(must target.ReceiverType)
             _il.Emit(OpCodes.Stloc, target.ReceiverTemp)
             indexType := must target.IndexType
             if (kind == ColumnarStorageTarget.ArrayElementKind()) {
@@ -25590,6 +25692,11 @@ sealed class ColumnarIlEmitter {
             }
             return TryGetPreflightInheritedExternalBareCallType(node, calleeName, out columnarResolvedType)
         } else if columnarSwitchValue11 == ColumnarExpressionNodeKind.IndexAccessExpression {
+            sourceIndexer := new ColumnarStorageTarget()
+            if (TryResolveSourceIndexer(node, sourceIndexer)) {
+                columnarResolvedType = sourceIndexer.ValueType
+                return true
+            }
             let indexedType: System.Type? = null
             if (_nodes.ChildCount(node) != 2 || !TryGetPreflightExpressionType(Child(node, 0), out indexedType)) {
                 return false

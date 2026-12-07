@@ -1902,9 +1902,12 @@ func main() {
 ## Indexers
 
 Give a type `[]` access with an indexer. Declare it as `func this[key: K]: V` with `get`
-and `set` accessors.
+and `set` accessors. Omit `set` for a read-only indexer. In a setter, `value` is the
+assigned value and the index parameter is available to both accessors.
 
 ```n#
+import System.Collections.Generic
+
 class Grid {
     storage: Dictionary<string, int> = new()
 

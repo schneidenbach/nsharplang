@@ -1910,12 +1910,25 @@ sealed class ColumnarProgramInputBuilder {
         if getBodyNodeCount <= 0 || getBodyRoot < 0 || getBodyRoot >= getBodyNodeCount {
             return DeclineAtToken(ColumnarParseDeclines.PropertyGetterNodes, cs, cv, propIndex, propName)
         }
+        indexParamNames := System.Array.Empty<string>()
+        indexParamTypes := System.Array.Empty<string>()
+        declarationTokens := new ParserDeclarationTokenTable(ck, cs, cv)
+        if IsColumnarIndexerDeclaration(declarationTokens, n, propIndex) {
+            parameterType := new ParserDeclarationResultTable(new int[](2))
+            if ParseColumnarIndexerParameterCore(declarationTokens, n, propIndex, parameterType) < 0 {
+                return false
+            }
+
+            indexParamNames = [source.Substring(cs[propIndex + 3], cv[propIndex + 3])]
+            indexParamTypes = [ParserDeclarationCanonicalTypeText(source, parameterType.Values[0], parameterType.Values[1])]
+        }
+
         getterNodes := BuildTrimmedNodeTable(gk, gvs, gvl, gcs, gcc, gci, gss, gsl, getBodyNodeCount)
         getter := new ColumnarFunctionInput(
             "get_" + propName,
             propType,
-            System.Array.Empty<string>(),
-            System.Array.Empty<string>(),
+            indexParamNames,
+            indexParamTypes,
             getterNodes,
             getBodyRoot,
             false,
@@ -1946,11 +1959,20 @@ sealed class ColumnarProgramInputBuilder {
                 return DeclineAtToken(ColumnarParseDeclines.PropertySetterNodes, cs, cv, propIndex, propName)
             }
             setterNodes := BuildTrimmedNodeTable(stk, stvs, stvl, stcs, stcc, stci, stss, stsl, setBodyNodeCount)
+            setterNames := new string[](indexParamNames.Length + 1)
+            setterTypes := new string[](indexParamTypes.Length + 1)
+            if indexParamNames.Length != 0 {
+                setterNames[0] = indexParamNames[0]
+                setterTypes[0] = indexParamTypes[0]
+            }
+
+            setterNames[indexParamNames.Length] = "value"
+            setterTypes[indexParamTypes.Length] = propType
             setter = new ColumnarFunctionInput(
                 "set_" + propName,
                 "void",
-                ["value"],
-                [propType],
+                setterNames,
+                setterTypes,
                 setterNodes,
                 setBodyRoot,
                 false,
