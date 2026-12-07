@@ -235,11 +235,25 @@ class ColumnarExplicitInterfaceImplementation {
     // its reflected members, which Reflection.Emit refuses before the type is created.
     static func TryFindSourceInterface(owner: ColumnarStructDef, namedInterface: Type, out sourceInterface: ColumnarStructDef): bool {
         sourceInterface = null
+        visited := new HashSet<ColumnarStructDef>()
+        pending := new List<ColumnarStructDef>()
         for implementedInterface in owner.ImplementedInterfaces {
-            found: ColumnarStructDef? = null
-            if TryFindSourceInterfaceInClosure(implementedInterface, namedInterface, 0, out found) && found != null {
-                sourceInterface = found
+            pending.Add(implementedInterface)
+        }
+        index := 0
+        while index < pending.Count {
+            candidate := pending[index]
+            index += 1
+            if !visited.Add(candidate) {
+                continue
+            }
+            candidateBuilder: Type = candidate.Builder
+            if ColumnarTypeEquivalenceFacts.TypesEquivalent(candidateBuilder, namedInterface) {
+                sourceInterface = candidate
                 return true
+            }
+            for inherited in candidate.InterfaceBases {
+                pending.Add(inherited)
             }
         }
 
@@ -256,29 +270,6 @@ class ColumnarExplicitInterfaceImplementation {
             resolvedDefinition: ColumnarStructDef? = null
             if ColumnarSourceDefinitionResolver.TryResolveInterface(implementedInterfaceType, StructDefinitionValues(owner), out resolvedDefinition) && resolvedDefinition != null {
                 sourceInterface = resolvedDefinition
-                return true
-            }
-        }
-
-        return false
-    }
-
-    // A source interface and the source interfaces it inherits, searched for the one whose builder
-    // IS the named interface. The depth bound matches `SourceInterfaceReaches`.
-    static func TryFindSourceInterfaceInClosure(candidate: ColumnarStructDef, namedInterface: Type, depth: int, out sourceInterface: ColumnarStructDef): bool {
-        sourceInterface = null
-        if depth > 16 {
-            return false
-        }
-
-        candidateBuilder: Type = candidate.Builder
-        if ColumnarTypeEquivalenceFacts.TypesEquivalent(candidateBuilder, namedInterface) {
-            sourceInterface = candidate
-            return true
-        }
-
-        for inherited in candidate.InterfaceBases {
-            if TryFindSourceInterfaceInClosure(inherited, namedInterface, depth + 1, out sourceInterface) {
                 return true
             }
         }
