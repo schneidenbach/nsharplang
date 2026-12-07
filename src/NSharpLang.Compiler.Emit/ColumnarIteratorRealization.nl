@@ -551,8 +551,9 @@ class ColumnarIteratorRealization {
         } else {
             table.RegisterIteratorType(fn.SourceFileId, funcOrdinal, shape.TypeName, sm, null)
         }
+        machineResolution := smTypeParamMap == null ? typeResolution : new ColumnarSemanticTypeResolution(typeResolution, smTypeParamMap)
         elementType: Type = null
-        if !TryResolveIteratorCanonical(shape.ElementCanonical, smTypeParamMap, typeResolution, out elementType) {
+        if !TryResolveIteratorCanonical(shape.ElementCanonical, smTypeParamMap, machineResolution, out elementType) {
             return Declined(
                 "emit.iterator.element-type",
                 "iterator element type '" + shape.ElementCanonical + "' could not be resolved for '" + declineLabel + "'",
@@ -581,7 +582,7 @@ class ColumnarIteratorRealization {
                 continue
             }
             fieldType: Type = null
-            if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], smTypeParamMap, typeResolution, out fieldType) {
+            if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], smTypeParamMap, machineResolution, out fieldType) {
                 return Declined(
                     "emit.iterator.field-type",
                     "iterator hoisted field type '" + shape.FieldCanonicals[i] + "' could not be resolved for '" + declineLabel + "'",
@@ -1375,6 +1376,7 @@ class ColumnarIteratorRealization {
         fields := new FieldInfo[](shape.FieldCount)
         definitionFields := new FieldInfo[](shape.FieldCount)
         kickoffFields := new FieldInfo[](shape.FieldCount)
+        machineResolution := machineTypeParameterMap.Count == 0 ? typeResolution : new ColumnarSemanticTypeResolution(typeResolution, machineTypeParameterMap)
         i := 0
         while i < shape.FieldCount {
             role := shape.FieldRoles[i]
@@ -1404,7 +1406,7 @@ class ColumnarIteratorRealization {
                 i += 1
                 continue
             } else {
-                if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], machineTypeParameterMap, typeResolution, out fieldType) || !ColumnarTypeOfPlanner.IsSupportedType(fieldType) {
+                if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], machineTypeParameterMap, machineResolution, out fieldType) || !ColumnarTypeOfPlanner.IsSupportedType(fieldType) {
                     return Declined("emit.async.field-type", "async hoisted field type '" + shape.FieldCanonicals[i] + "' could not be resolved for '" + fn.Name + "'", fn.Name)
                 }
                 if role == ColumnarIteratorPlanner.LoopCaptureBoxFieldRole() {
@@ -2077,8 +2079,9 @@ class ColumnarIteratorRealization {
                 g = g + 1
             }
         }
+        machineResolution := smTypeParamMap == null ? typeResolution : new ColumnarSemanticTypeResolution(typeResolution, smTypeParamMap)
         elementType: Type = null
-        if !TryResolveIteratorCanonical(shape.ElementCanonical, smTypeParamMap, typeResolution, out elementType) || !ColumnarTypeOfPlanner.IsSupportedType(elementType) {
+        if !TryResolveIteratorCanonical(shape.ElementCanonical, smTypeParamMap, machineResolution, out elementType) || !ColumnarTypeOfPlanner.IsSupportedType(elementType) {
             return Declined(
                 "emit.iterator.element-type",
                 "iterator element type '" + shape.ElementCanonical + "' could not be resolved for '" + declineLabel + "'",
@@ -2145,7 +2148,7 @@ class ColumnarIteratorRealization {
                 // synchronous machine does.
                 i = i + 1
                 continue
-            } else if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], smTypeParamMap, typeResolution, out fieldType) || !ColumnarTypeOfPlanner.IsSupportedType(fieldType) {
+            } else if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], smTypeParamMap, machineResolution, out fieldType) || !ColumnarTypeOfPlanner.IsSupportedType(fieldType) {
                 return Declined(
                     "emit.iterator.field-type",
                     "iterator hoisted field type '" + shape.FieldCanonicals[i] + "' could not be resolved for '" + declineLabel + "'",

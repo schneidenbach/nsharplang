@@ -3152,11 +3152,9 @@ class ColumnarAsyncForeachBinding {
         if sourceType == null || sourceType.IsByRef || sourceType.IsPointer {
             return false
         }
-        if definitions != null && sourceType is TypeBuilder {
-            sourceDefinition := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(must definitions, sourceType)
-            if sourceDefinition != null {
-                return TryBindSource(sourceType, sourceDefinition, must definitions, out binding)
-            }
+        sourceDefinition: ColumnarStructDef? = null
+        if definitions != null && ColumnarSourceDefinitionResolver.TryResolveStruct(sourceType, definitions, out sourceDefinition) && sourceDefinition != null {
+            return TryBindSource(sourceType, sourceDefinition, definitions, out binding)
         }
         if !RuntimeTypeShapeFacts.ContainsBuilderBoundType(sourceType) {
             pattern := ForeachPatternFacts.FindAsyncPattern(sourceType)
@@ -3223,14 +3221,21 @@ class ColumnarAsyncForeachBinding {
     static func TryBindSource(sourceType: Type, definition: ColumnarStructDef, definitions: IEnumerable<ColumnarStructDef>, out binding: ColumnarAsyncForeachBinding?): bool {
         binding = null
         getAsyncEnumerator := ColumnarForeachLoopPlanner.FindSourceParameterlessMethod(definition, "GetAsyncEnumerator")
-        if getAsyncEnumerator != null && TryBindEnumerator(getAsyncEnumerator.Builder, new Type[](0), getAsyncEnumerator.ReturnType, definitions, out binding) {
-            return true
+        if getAsyncEnumerator != null {
+            enumeratorType := typeof(object)
+            if TryBindSourceMemberType(sourceType, definition, getAsyncEnumerator.ReturnType, out enumeratorType) {
+                getEnumerator := BindSourceMember(sourceType, definition, getAsyncEnumerator.Builder)
+                if TryBindEnumerator(getEnumerator, new Type[](0), enumeratorType, definitions, out binding) {
+                    return true
+                }
+            }
         }
         if sourceType.IsValueType {
             return false
         }
         for candidate in definition.ExternalInterfaces {
-            if ForeachPatternFacts.MatchesConstructedDefinition(candidate, ForeachPatternFacts.AsyncSequenceInterfaceName()) && TryBind(candidate, definitions, out binding) {
+            closedInterface := typeof(object)
+            if ForeachPatternFacts.MatchesConstructedDefinition(candidate, ForeachPatternFacts.AsyncSequenceInterfaceName()) && TryBindSourceMemberType(sourceType, definition, candidate, out closedInterface) && TryBind(closedInterface, definitions, out binding) {
                 return true
             }
         }
@@ -3246,16 +3251,17 @@ class ColumnarAsyncForeachBinding {
             return false
         }
         enumeratorDefinition: ColumnarStructDef? = null
-        if enumeratorType is TypeBuilder {
-            enumeratorDefinition = ColumnarSourceDefinitionResolver.FindByBuilderIdentity(definitions, enumeratorType)
-        }
-        if enumeratorDefinition != null {
-            declared := must enumeratorDefinition
+        if ColumnarSourceDefinitionResolver.TryResolveStruct(enumeratorType, definitions, out enumeratorDefinition) && enumeratorDefinition != null {
+            declared := enumeratorDefinition
             moveNextAsync := ColumnarForeachLoopPlanner.FindSourceParameterlessMethod(declared, "MoveNextAsync")
             if moveNextAsync == null {
                 return false
             }
-            declaredAwaited := ForeachPatternFacts.AwaitedResultType(moveNextAsync.ReturnType)
+            moveNextReturn := typeof(object)
+            if !TryBindSourceMemberType(enumeratorType, declared, moveNextAsync.ReturnType, out moveNextReturn) {
+                return false
+            }
+            declaredAwaited := ForeachPatternFacts.AwaitedResultType(moveNextReturn)
             if declaredAwaited == null || !ForeachPatternFacts.IsBoolean(must declaredAwaited) {
                 return false
             }
@@ -3266,11 +3272,19 @@ class ColumnarAsyncForeachBinding {
             disposeMethod: MethodInfo? = null
             disposeReturn := typeof(void)
             disposeAsync := ColumnarForeachLoopPlanner.FindSourceParameterlessMethod(declared, "DisposeAsync")
-            if disposeAsync != null && ForeachPatternFacts.AwaitedResultType(disposeAsync.ReturnType) != null {
-                disposeMethod = disposeAsync.Builder
-                disposeReturn = disposeAsync.ReturnType
+            if disposeAsync != null {
+                candidateReturn := typeof(object)
+                if TryBindSourceMemberType(enumeratorType, declared, disposeAsync.ReturnType, out candidateReturn) && ForeachPatternFacts.AwaitedResultType(candidateReturn) != null {
+                    disposeMethod = BindSourceMember(enumeratorType, declared, disposeAsync.Builder)
+                    disposeReturn = candidateReturn
+                }
             }
-            binding = new ColumnarAsyncForeachBinding(getAsyncEnumerator, getAsyncEnumeratorParameters, enumeratorType, moveNextAsync.Builder, moveNextAsync.ReturnType, currentProperty.Getter, currentProperty.PropertyType, disposeMethod, disposeReturn, currentProperty.PropertyType, false)
+            currentType := typeof(object)
+            if !TryBindSourceMemberType(enumeratorType, declared, currentProperty.PropertyType, out currentType) {
+                return false
+            }
+            elementType := currentType.IsByRef ? ColumnarRuntimeTypeFacts.RequiredElementType(currentType) : currentType
+            binding = new ColumnarAsyncForeachBinding(getAsyncEnumerator, getAsyncEnumeratorParameters, enumeratorType, BindSourceMember(enumeratorType, declared, moveNextAsync.Builder), moveNextReturn, BindSourceMember(enumeratorType, declared, currentProperty.Getter), currentType, disposeMethod, disposeReturn, elementType, true)
             return true
         }
         if RuntimeTypeShapeFacts.ContainsBuilderBoundType(enumeratorType) {
@@ -3302,8 +3316,23 @@ class ColumnarAsyncForeachBinding {
         if elementType.IsByRef {
             elementType = ColumnarRuntimeTypeFacts.RequiredElementType(elementType)
         }
-        binding = new ColumnarAsyncForeachBinding(getAsyncEnumerator, getAsyncEnumeratorParameters, enumeratorType, moveNext, moveNext.ReturnType, currentGetter, currentGetter.ReturnType, runtimeDispose, runtimeDisposeReturn, elementType, false)
+        binding = new ColumnarAsyncForeachBinding(getAsyncEnumerator, getAsyncEnumeratorParameters, enumeratorType, moveNext, moveNext.ReturnType, currentGetter, currentGetter.ReturnType, runtimeDispose, runtimeDisposeReturn, elementType, true)
         return true
+    }
+
+    static func BindSourceMember(owner: Type, definition: ColumnarStructDef, method: MethodInfo): MethodInfo {
+        if Object.ReferenceEquals(owner, definition.Builder) {
+            return method
+        }
+        return TypeBuilder.GetMethod(owner, method)
+    }
+
+    static func TryBindSourceMemberType(owner: Type, definition: ColumnarStructDef, memberType: Type, out closedType: Type): bool {
+        if Object.ReferenceEquals(owner, definition.Builder) {
+            closedType = memberType
+            return true
+        }
+        return ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(definition.Builder.GetGenericArguments(), owner.GetGenericArguments(), memberType, out closedType)
     }
 }
 
@@ -8165,7 +8194,7 @@ class ColumnarIteratorBodyPlanner {
     // signature it was selected at (a builder-bound sequence's members cannot report their own).
     static func AddAsyncForeachMethod(emit: ColumnarMoveNextEmit, pattern: ColumnarAsyncForeachBinding, method: MethodInfo, parameterTypes: Type[], returnType: Type): int {
         methodOwner := method.DeclaringType
-        if !pattern.BuilderBound || methodOwner == null || !RuntimeTypeShapeFacts.ContainsBuilderBoundType(must methodOwner) {
+        if !pattern.BuilderBound || methodOwner == null || methodOwner is TypeBuilder || !RuntimeTypeShapeFacts.ContainsBuilderBoundType(must methodOwner) {
             return emit.Plan.AddMethod(method)
         }
         // The rebound handle names its own instantiation object; a substituted twin of it is equal in

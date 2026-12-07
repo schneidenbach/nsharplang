@@ -2,6 +2,7 @@ namespace NSharpLang.IteratorBodyForms.Tests
 
 import System
 import System.Collections.Generic
+import System.Threading
 
 
 test "#406 null tests on an int? parameter in a generator are HasValue tests" {
@@ -75,6 +76,13 @@ test "#405 an async iterator relays an N#-declared IAsyncEnumerable<int> class" 
     assert String.Join(",", seen) == "10,20,30"
 }
 
+test "#405 the configured wrapper forwards the caller's cancellation token to GetAsyncEnumerator" {
+    using source := new CancellationTokenSource()
+    assert await CountWithCancellation(source.Token) == 3
+    source.Cancel()
+    assert await CountWithCancellation(source.Token) == 1
+}
+
 test "bare return ends an iterator and runs its finally" {
     log := new List<int>()
     seen := new List<int>()
@@ -109,4 +117,26 @@ test "#353 a lambda in an async iterator can print and return in either branch" 
         seen.Add(v)
     }
     assert String.Join(",", seen) == "2,15"
+}
+
+test "#405 generic async methods and iterators preserve the configured stream element type" {
+    count := await CountConfigured<int>(RelayInterfaceSequence())
+    assert count == 3
+    seen := new List<int>()
+    await foreach v in RelayConfigured<int>(RelayInterfaceSequence()) {
+        seen.Add(v)
+    }
+    assert String.Join(",", seen) == "10,20,30"
+}
+
+test "#405 await foreach binds a source generic sequence and its generic enumerator" {
+    values := new List<string>()
+    values.Add("one")
+    values.Add("two")
+    sequence := new GenericPatternSequence<string> { Values: values }
+    seen := new List<string>()
+    await foreach item in RelayGenericPattern(sequence) {
+        seen.Add(item)
+    }
+    assert String.Join(",", seen) == "one!,two!"
 }

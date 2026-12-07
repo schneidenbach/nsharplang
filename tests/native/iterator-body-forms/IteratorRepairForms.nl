@@ -127,11 +127,12 @@ class RepairDisposingSequence {
 // An N#-declared class that implements `IAsyncEnumerable<int>` itself.
 class RepairInterfaceEnumerator : IAsyncEnumerator<int> {
     I: int
+    Limit: int
     Current: int => I
 
     func MoveNextAsync(): ValueTask<bool> {
         I = I + 1
-        return new ValueTask<bool>(I <= 3)
+        return new ValueTask<bool>(I <= Limit)
     }
 
     func DisposeAsync(): ValueTask {
@@ -142,9 +143,9 @@ class RepairInterfaceEnumerator : IAsyncEnumerator<int> {
 class RepairInterfaceSequence : IAsyncEnumerable<int> {
     func GetAsyncEnumerator(token: CancellationToken): IAsyncEnumerator<int> {
         if token.IsCancellationRequested {
-            return new RepairInterfaceEnumerator()
+            return new RepairInterfaceEnumerator { Limit: 1 }
         }
-        return new RepairInterfaceEnumerator()
+        return new RepairInterfaceEnumerator { Limit: 3 }
     }
 }
 
@@ -172,6 +173,15 @@ async func* RelayInterfaceSequence(): IAsyncEnumerable<int> {
     await foreach v in sequence {
         yield v * 10
     }
+}
+
+async func CountWithCancellation(token: CancellationToken): Task<int> {
+    source: IAsyncEnumerable<int> = new RepairInterfaceSequence()
+    count := 0
+    await foreach value in source.WithCancellation(token).ConfigureAwait(false) {
+        count += 1
+    }
+    return count
 }
 
 func* ReturnsEarly(log: List<int>): IEnumerable<int> {
@@ -225,4 +235,43 @@ async func* PrintsInLambdaAsync(value: int): IAsyncEnumerable<int> {
     }
     yield choose(-1)
     yield choose(5)
+}
+
+async func CountConfigured<T>(source: IAsyncEnumerable<T>): Task<int> {
+    count := 0
+    await foreach value in source.ConfigureAwait(false) {
+        count += 1
+    }
+    return count
+}
+
+async func* RelayConfigured<T>(source: IAsyncEnumerable<T>): IAsyncEnumerable<T> {
+    await foreach value in source.ConfigureAwait(false) {
+        yield value
+    }
+}
+
+class GenericPatternSequence<T> {
+    Values: List<T>
+
+    func GetAsyncEnumerator(): GenericPatternEnumerator<T> {
+        return new GenericPatternEnumerator<T> { Values: Values }
+    }
+}
+
+class GenericPatternEnumerator<T> {
+    Values: List<T>
+    Position: int
+    Current: T => Values[Position - 1]
+
+    func MoveNextAsync(): ValueTask<bool> {
+        Position += 1
+        return new ValueTask<bool>(Position <= Values.Count)
+    }
+}
+
+async func* RelayGenericPattern(sequence: GenericPatternSequence<string>): IAsyncEnumerable<string> {
+    await foreach value in sequence {
+        yield value + "!"
+    }
 }

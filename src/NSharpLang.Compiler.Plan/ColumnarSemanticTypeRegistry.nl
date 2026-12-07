@@ -260,9 +260,13 @@ class ColumnarExactTypeResolver {
                 blocked.Add(pair.Key)
             }
         }
-        narrowedBindings := ColumnarFragmentBindings.CreateTypeResolutionBindings(bindings.Enums, bindings.SourceTypeDefinitions, bindings.SourceUnionDefinitions, owned)
-        narrowedBindings.ExactSourceTypes = exactSourceTypes
-        return new ColumnarExactTypeResolver(program, sourceFileId, narrowedBindings, sourceDefinitionTypes, exactSourceTypes, owned, blocked, enclosingSourceDeclarationName, structuralTypeReferences)
+        return WithTypeParameters(owned, blocked)
+    }
+
+    func WithTypeParameters(parameters: Dictionary<string, Type>, blocked: IEnumerable<string>): ColumnarExactTypeResolver {
+        reboundBindings := ColumnarFragmentBindings.CreateTypeResolutionBindings(bindings.Enums, bindings.SourceTypeDefinitions, bindings.SourceUnionDefinitions, parameters)
+        reboundBindings.ExactSourceTypes = exactSourceTypes
+        return new ColumnarExactTypeResolver(program, sourceFileId, reboundBindings, sourceDefinitionTypes, exactSourceTypes, parameters, blocked, enclosingSourceDeclarationName, structuralTypeReferences)
     }
 
     func ClaimsTypeParameterShape(canonical: string): bool {
@@ -1193,6 +1197,10 @@ class ColumnarSemanticRegistry<TDefinition> {
         selectedResolver := resolver.ForSynthesizedMethod(declaringType)
         return new ColumnarSemanticRegistry<TDefinition>(selectedIndex, selectedResolver)
     }
+
+    func WithResolver(rebound: ColumnarExactTypeResolver): ColumnarSemanticRegistry<TDefinition> {
+        return new ColumnarSemanticRegistry<TDefinition>(index, rebound)
+    }
 }
 
 class ColumnarSemanticTypeResolution {
@@ -1200,6 +1208,14 @@ class ColumnarSemanticTypeResolution {
     Structs: ColumnarSemanticRegistry<ColumnarStructDef>
     Unions: ColumnarSemanticRegistry<ColumnarUnionDef>
     StructuralTypeReferences: ColumnarStructuralTypeReferenceTable
+
+    constructor(previous: ColumnarSemanticTypeResolution, parameters: Dictionary<string, Type>) {
+        resolver := previous.Structs.Resolver.WithTypeParameters(parameters, System.Array.Empty<string>())
+        Enums = previous.Enums.WithResolver(resolver)
+        Structs = previous.Structs.WithResolver(resolver)
+        Unions = previous.Unions.WithResolver(resolver)
+        StructuralTypeReferences = previous.StructuralTypeReferences
+    }
 
     constructor(program: ColumnarProgramInput, sourceFileId: int, enums: Dictionary<string, ColumnarEnumDef>, structs: Dictionary<string, ColumnarStructDef>, unions: Dictionary<string, ColumnarUnionDef>, enumIndex: ColumnarSemanticDefinitionIndex<ColumnarEnumDef>, structIndex: ColumnarSemanticDefinitionIndex<ColumnarStructDef>, unionIndex: ColumnarSemanticDefinitionIndex<ColumnarUnionDef>, sourceDefinitionTypes: List<Type>, exactSourceTypes: Dictionary<string, Type>, suppliedTypeParameters: Dictionary<string, Type>?, enclosingSourceDeclarationName: string?, structuralTypeReferences: ColumnarStructuralTypeReferenceTable) {
         typeParameters := suppliedTypeParameters
