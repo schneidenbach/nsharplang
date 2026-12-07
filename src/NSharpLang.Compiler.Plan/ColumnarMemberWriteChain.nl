@@ -8,7 +8,9 @@ import System.Reflection.Emit
 // (`RootParamOrdinal`, when `RootLocal` is null and `RootExpression` is -1), or an EXPRESSION node
 // (`RootExpression` >= 0) — an array element, a call result, or any other receiver evaluated once
 // for the write. An expression root with `RootElementAddress` set is an array element of a VALUE
-// type, located by address (`ldelema`) so the write lands in the array's own storage.
+// type, located by address (`ldelema`) so the write lands in the array's own storage; an identifier
+// root with it set is a bare VALUE-type static field of the type being compiled, located by
+// `ldsflda` for the same reason.
 struct ColumnarMemberWriteChain(rootLocal: LocalBuilder?, rootParamOrdinal: int, rootType: Type, hops: List<FieldBuilder>, receiverType: Type, rootExpression: int, rootElementAddress: bool) {
     RootLocal: LocalBuilder? = rootLocal
     RootParamOrdinal: int = rootParamOrdinal

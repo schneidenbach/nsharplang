@@ -112,6 +112,26 @@ compound assignment and `++`/`--` on reflected properties and on source explicit
 (`TryEmitPropertyReadModifyWrite`), and `Count += n` / `this.Count += n` on the current instance
 (`TryEmitCurrentInstanceCompound`, which also closed a pre-existing gap for plain fields).
 
+## Mutating struct calls through storage (#295)
+
+A struct method's receiver is passed by ADDRESS whenever it is a variable, the C# rule. Both
+owners agree:
+
+- Plan: `ColumnarDirectCallPlanner.AppendExplicitReceiver` asks
+  `ColumnarInstanceMemberPlanner.TryAppendValueStorageAddress`, which walks a local/param
+  (`ldloca`/`ldarga`), a bare or qualified static (`ldsflda`), an sz-array element (`ldelema`, the
+  `ColumnarCodePlanContract.Ldelema()` row the executor validates against the exact element type)
+  and instance field hops (`ldflda`, or the object reference for a class owner). On failure it rolls
+  back to its checkpoint and the old copy-receiver path runs.
+- IL emitter: `TryGetAddressableTargetType`/`EmitAddressOfByRefTarget` cover bare statics
+  (`TryFindBareStaticStorageField`), array elements and member chains; `TryResolveMemberWriteChain`
+  accepts a bare static ROOT (`RootElementAddress` on an identifier root means `ldsflda`).
+- Never addressed, so the call runs on a copy as in C#: `readonly`/init-only fields (the executor
+  rejects `ldsflda` on them), call results, `List<T>` indexers, properties.
+
+Tests: `tests/native/member-write-receivers/MutatingReceivers.tests.nl`,
+`ColumnarCodePlanElementAddress.tests.nl`.
+
 ## Attribute placement
 
 N# has no `[field:]`/`[property:]` prefix, so `[AttributeUsage]` decides

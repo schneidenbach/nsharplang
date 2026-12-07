@@ -30663,12 +30663,26 @@ sealed class ColumnarIlEmitter {
                 targetType = bareField.FieldType
                 return true
             }
+            let bareStaticField: System.Reflection.FieldInfo? = null
+            let bareStaticFieldType: System.Type? = null
+            if (TryFindBareStaticStorageField(name, out bareStaticField, out bareStaticFieldType)) {
+                targetType = bareStaticFieldType
+                return true
+            }
             return false
         }
 
         let memberChain: NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain = new NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain(null, 0, null, null, null, -1, false)
         if (_nodes.Kind(targetNode) == ColumnarExpressionNodeKind.MemberAccessExpression && TryResolveMemberWriteChain(targetNode, out memberChain)) {
             targetType = memberChain.ReceiverType
+            return true
+        }
+
+        // A VALUE-TYPE ARRAY ELEMENT is a variable too: its storage is the array's own slot.
+        let elementType: System.Type? = null
+        let elementAddress: bool = false
+        if (_nodes.Kind(targetNode) == ColumnarExpressionNodeKind.IndexAccessExpression && TryResolveExpressionWriteRoot(targetNode, out elementType, out elementAddress) && elementAddress) {
+            targetType = elementType
             return true
         }
 
@@ -30686,11 +30700,7 @@ sealed class ColumnarIlEmitter {
     // address into the copy. A reference type shares its storage, and a constructor body has the real
     // thing.
     //
-    // A STATIC field is deliberately not answered here. Its address is `ldsflda`, and this compiler's
-    // own source cannot yet spell `OpCodes.Ldsflda`: the pinned stage-0 SDK that builds Compiler.Core
-    // does not model that member (`ColumnarExternalBindingPlans.tests.nl` pins the absence), so the
-    // instruction cannot be written until the SDK is repacked. `ref <static field>` therefore keeps
-    // its existing decline rather than being emitted wrongly.
+    // A STATIC field is answered by `TryFindBareStaticStorageField` below.
     private func TryFindBareByRefField(name: string, out field: System.Reflection.Emit.FieldBuilder): bool {
         field = null
         let instanceField: System.Reflection.Emit.FieldBuilder = null
@@ -30699,6 +30709,31 @@ sealed class ColumnarIlEmitter {
             return true
         }
         return false
+    }
+
+    // A BARE NAME THAT IS A STATIC FIELD of the type being compiled (or a base): storage every body
+    // the type owns can address, with `ldsflda`. A `const` has no storage, and a `readonly` static is
+    // not a variable outside its initializer -- a call on it runs on a copy, as in C# -- so neither is
+    // answered. Every local, parameter and capture shadows the field, as it does for a read.
+    private func TryFindBareStaticStorageField(name: string, out field: System.Reflection.FieldInfo, out fieldType: Type): bool {
+        field = null
+        fieldType = null
+        if (_enclosingType == null || _locals.ContainsKey(name) || _liftedLocals.ContainsKey(name) || _paramOrdinals.ContainsKey(name) || (_boxedCaptures != null && _boxedCaptures.ContainsKey(name))) {
+            return false
+        }
+        let staticOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
+        let staticField: System.Reflection.FieldInfo? = null
+        let staticFieldType: System.Type? = null
+        if (!ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(_enclosingType, name, out staticOwner, out staticField, out staticFieldType) || staticField == null || staticField.IsInitOnly || staticField.IsLiteral) {
+            return false
+        }
+        let literalValue: int = 0
+        if (staticOwner != null && staticOwner.StaticIntConstants.TryGetValue(name, out literalValue)) {
+            return false
+        }
+        field = staticField
+        fieldType = staticFieldType
+        return true
     }
 
     private func EmitAddressOfByRefTarget(targetNode: int, expectedElementType: Type): bool {
@@ -30764,6 +30799,15 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Ldflda, bareField)
                 return true
             }
+            let bareStaticField: System.Reflection.FieldInfo? = null
+            let bareStaticFieldType: System.Type? = null
+            if (TryFindBareStaticStorageField(name, out bareStaticField, out bareStaticFieldType)) {
+                if (!TypesEquivalent(bareStaticFieldType, expectedElementType)) {
+                    return false
+                }
+                _il.Emit(OpCodes.Ldsflda, bareStaticField)
+                return true
+            }
             return false
         }
 
@@ -30773,6 +30817,14 @@ sealed class ColumnarIlEmitter {
                 return false
             }
             return true
+        }
+
+        // A value-type array element: the array, the index, `ldelema` -- the same root a member
+        // write through the element uses.
+        let elementType: System.Type? = null
+        let elementAddress: bool = false
+        if (_nodes.Kind(targetNode) == ColumnarExpressionNodeKind.IndexAccessExpression && TryResolveExpressionWriteRoot(targetNode, out elementType, out elementAddress) && elementAddress && TypesEquivalent(elementType, expectedElementType)) {
+            return EmitMemberWriteExpressionRoot(new NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain(null, -1, elementType, new List<System.Reflection.Emit.FieldBuilder>(), elementType, targetNode, true))
         }
 
         return false
@@ -31445,7 +31497,21 @@ sealed class ColumnarIlEmitter {
                 rootParamOrdinal = ordinal
                 rootType = _paramTypes[rootName]
             } else {
-                return false
+                // A BARE STATIC FIELD of the type being compiled is a variable root too: a value-type
+                // one is addressed in place (`ldsflda`), so `so.c.Inc()` and `so.c.n = 1` reach the
+                // field itself rather than a copy; a reference-type one is loaded (`ldsfld`).
+                let staticRootField: System.Reflection.FieldInfo? = null
+                let staticRootType: System.Type? = null
+                if (!TryFindBareStaticStorageField(rootName, out staticRootField, out staticRootType) || staticRootType == null || staticRootType.IsGenericParameter) {
+                    return false
+                }
+                let staticHops: List<System.Reflection.Emit.FieldBuilder>? = null
+                let staticReceiverType: System.Type? = null
+                if (!TryResolveMemberWriteHops(hopNodes, staticRootType, out staticHops, out staticReceiverType)) {
+                    return false
+                }
+                chain = new ColumnarMemberWriteChain(null, -1, staticRootType, staticHops, staticReceiverType, cursor, !IsReferenceWriteLink(staticRootType))
+                return true
             }
         }
         // a sibling/type/unknown name is not a variable root.
@@ -31574,6 +31640,15 @@ sealed class ColumnarIlEmitter {
     // reference is the owner.
     private func EmitMemberWriteExpressionRoot(chain: ColumnarMemberWriteChain): bool {
         root := chain.RootExpression
+        if (chain.RootElementAddress && _nodes.Kind(root) == ColumnarExpressionNodeKind.IdentifierExpression) {
+            let staticRootField: System.Reflection.FieldInfo? = null
+            let staticRootType: System.Type? = null
+            if (!TryFindBareStaticStorageField(ColumnarNodeTextFacts.Text(_nodes, _source, root), out staticRootField, out staticRootType) || !TypesEquivalent(staticRootType, chain.RootType)) {
+                return false
+            }
+            _il.Emit(OpCodes.Ldsflda, staticRootField)
+            return true
+        }
         if (chain.RootElementAddress) {
             let arrayType: System.Type? = null
             if (!EmitExpression(Child(root, 0), out arrayType) || arrayType == null || !ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType)) {

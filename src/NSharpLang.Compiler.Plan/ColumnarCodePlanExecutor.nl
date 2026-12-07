@@ -419,6 +419,8 @@ class ColumnarCodePlanExecutor {
                 il.Emit(OpCodes.Initobj, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Ldobj() {
                 il.Emit(OpCodes.Ldobj, operandType)
+            } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+                il.Emit(OpCodes.Ldelema, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Newarr() {
                 il.Emit(OpCodes.Newarr, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -1006,7 +1008,7 @@ class ColumnarCodePlanExecutor {
             if opCodeValue == ColumnarCodePlanContract.Initobj() {
                 return -1
             }
-            if opCodeValue == ColumnarCodePlanContract.Ldelem() {
+            if opCodeValue == ColumnarCodePlanContract.Ldelem() || opCodeValue == ColumnarCodePlanContract.Ldelema() {
                 return -1
             }
             if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -2005,6 +2007,20 @@ class ColumnarCodePlanExecutor {
             if address.ValueKind == ColumnarCodePlanStackValueKind.UnassignedPlanLocalAddress() {
                 state.MarkPlanLocalAssigned(localIndex)
             }
+        } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+            // The address of a VALUE-TYPE element of an exact single-dimension array, typed by the
+            // element so the struct call or field address that consumes it is checked against it.
+            elementType := plan.Types[operandIndex]
+            indexValue := state.Pop()
+            if indexValue.IsAddress || !IsArrayIndex(indexValue.ValueType, indexValue.ValueKind, indexValue.LiteralKnown) {
+                throw new InvalidOperationException(schemaName + " ldelema requires an exact Int32 or literal I4 index.")
+            }
+            arrayValue := state.Pop()
+            arrayElementType := RequireSzArray(arrayValue.ValueType, arrayValue.IsAddress, schemaName)
+            if !elementType.IsValueType || elementType.IsGenericParameter || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(elementType, arrayElementType) {
+                throw new InvalidOperationException(schemaName + " ldelema type operands must be the array's exact value-type element type.")
+            }
+            state.Push(elementType, true, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Ldobj() {
             targetType := plan.Types[operandIndex]
             address := state.Pop()
