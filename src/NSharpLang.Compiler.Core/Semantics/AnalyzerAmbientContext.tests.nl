@@ -533,8 +533,8 @@ test "break OUTSIDE A LOOP IS TOLD THERE IS NO LOOP, NOT TOLD ABOUT HANDLERS" {
 
     assert harness.Errors.Count == 1
     assert harness.Errors[0].Code == ErrorCode.InvalidSyntax
-    assert harness.Errors[0].Message == "'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here"
-    assert harness.Errors[0].Suggestion == "Move this `break` inside a loop, or remove it if there is no loop to exit."
+    assert harness.Errors[0].Message == "'break' can only be used inside a loop or switch — there's no target to break out of here"
+    assert harness.Errors[0].Suggestion == "Move this `break` inside a loop or switch, or remove it."
     assert harness.Errors[0].Line == 9
     assert harness.Errors[0].Column == 5
     assert harness.Errors[0].Length == 5
@@ -1773,4 +1773,20 @@ test "AN INNER INFERRING BODY LEAVES THE OUTER ONE'S OWN INFERENCE WHERE IT WAS"
     harness.Context.ExitNestedBody(outer)
     assert AmbientInferredText(harness.Context) == "int"
     assert harness.Errors.Count == 0
+}
+
+test "a switch opens a break target without opening a continue target" {
+    harness := AmbientDefault()
+    saved := harness.Context.EnterSwitch()
+    harness.Context.ReportBreakIfNeeded(3, 5)
+    assert harness.Errors.Count == 0
+
+    harness.Context.ReportContinueIfNeeded(4, 5)
+    harness.Context.ExitSwitch(saved)
+    harness.Context.ReportBreakIfNeeded(8, 5)
+    assert harness.Errors.Count == 2
+    assert harness.Errors[0].Line == 4
+    assert harness.Errors[0].Length == 8
+    assert harness.Errors[1].Line == 8
+    assert harness.Errors[1].Length == 5
 }

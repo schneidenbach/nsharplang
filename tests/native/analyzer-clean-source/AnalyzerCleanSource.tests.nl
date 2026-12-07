@@ -5960,21 +5960,21 @@ test "020 s30 analyzer error codes: `ControlTransferOutOfFinally` / `InvalidSynt
     assert AcCensus(analysis) == "NL103:InvalidSyntax@9:17+5;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeErrorCount(analysis, "ControlTransferOutOfFinally") == 0
     assert AcCodeCount(analysis, "ControlTransferOutOfFinally") == 0
     assert AcCodeRow(analysis, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeAnchor(analysis, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeErrorCount(analysis, "InvalidSyntax") == 1
     assert AcCodeCount(analysis, "InvalidSyntax") == 1
-    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(analysis, "InvalidSyntax") == "NL103@9:17+5"
     assert AcSuggestions(analysis, 0) == "<null>"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL103:InvalidSyntax@9:17+5;"
     assert AcCodeRow(rich, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeAnchor(rich, "ControlTransferOutOfFinally") == "<no-such-code>"
-    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(rich, "InvalidSyntax") == "NL103@9:17+5"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcHint(rich, 0) == "<null>"
@@ -10174,7 +10174,7 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcCensus(analysis) == "NL103:InvalidSyntax@3:17+5;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcSnippet(analysis, 0) == "<null>"
@@ -10183,13 +10183,13 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcRow(analysis, 1) == "<no-such-error>"
     assert AcCodeCount(analysis, "InvalidSyntax") == 1
     assert AcCodeErrorCount(analysis, "InvalidSyntax") == 1
-    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(analysis, "InvalidSyntax") == "NL103@3:17+5"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL103:InvalidSyntax@3:17+5;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(rich, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcSnippet(rich, 0) == "                break"
@@ -10198,7 +10198,7 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcRow(rich, 1) == "<no-such-error>"
     assert AcCodeCount(rich, "InvalidSyntax") == 1
     assert AcCodeErrorCount(rich, "InvalidSyntax") == 1
-    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(rich, "InvalidSyntax") == "NL103@3:17+5"
 }
 
@@ -22781,4 +22781,35 @@ test "C# 12 accepts ref for in and reports the NL908 warning at the modifier" {
     assert AcHasErrors(analysis) == "False"
     assert AcCensus(analysis) == "NL908:RefArgumentForInWarning@5:17+3;", AcCensus(analysis)
     assert AcRow(analysis, 0) == "RefArgumentForInWarning|The 'ref' modifier for argument 1 corresponding to 'in' parameter is equivalent to 'in'. Consider using 'in' instead.|Write 'in' instead to show that the callee receives a read-only reference.|Warning"
+}
+
+test "definite assignment checks the match input, guard, and both arms" {
+    source := "func main() {\n    let y: int\n    r := match y {\n        0 => \"zero\",\n        _ => \"other\"\n    }\n    print r\n    let s: string\n    q := match 1 {\n        1 when s.Length > 0 => s,\n        _ => s\n    }\n    print q\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@3:16+1;NL304:DefiniteAssignmentError@10:16+1;NL304:DefiniteAssignmentError@10:32+1;NL304:DefiniteAssignmentError@11:14+1;"
+}
+
+test "definite assignment treats a switch break as an exit to the statement after the switch" {
+    source := "func Describe(value: int): string {\n    let result: string\n    switch value {\n        case 0 => {\n            result = \"zero\"\n            break\n        }\n        default => {\n            break\n        }\n    }\n    return result\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@12:12+6;"
+    assigned := source.Replace("default => {\n", "default => {\n            result = \"other\"\n")
+    assert AcCensus(AcAnalyze(assigned)) == ""
+}
+
+test "definite assignment checks an expression-bodied local function at its call" {
+    source := "func Main(): int {\n    let seed: int\n    func ReadSeed(): int => seed\n    return ReadSeed()\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@4:12+8;"
+    assigned := source.Replace("    return ReadSeed()", "    seed = 4\n    return ReadSeed()")
+    assert AcCensus(AcAnalyze(assigned)) == ""
+}
+
+test "definite assignment on a short-circuit true path does not escape to the merge" {
+    source := "func Set(out text: string): bool {\n    text = \"yes\"\n    return true\n}\n\nfunc Pick(flag: bool): string {\n    let answer: string\n    if flag && Set(out answer) {\n        return answer\n    }\n    return answer\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@11:12+6;"
+    alwaysRuns := source.Replace("if flag &&", "if true &&")
+    assert AcCensus(AcAnalyze(alwaysRuns)) == ""
+}
+
+test "definite assignment merges continue paths at the for iterator" {
+    source := "func Step(value: int): int {\n    return value + 1\n}\n\nfunc Count(skip: bool): int {\n    index := 0\n    let value: int\n    for index = 0; index < 2; index = Step(value) {\n        if skip {\n            continue\n        }\n        value = index\n    }\n    return index\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@8:44+5;"
 }
