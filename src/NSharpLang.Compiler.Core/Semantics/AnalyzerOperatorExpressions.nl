@@ -588,9 +588,10 @@ class AnalyzerOperatorExpressions {
         }
         rightConstant := ConstantOperandFacts.FromExpression(expression.Right)
 
-        // For a value nullable, `present` is T. For a reference `?`, it is the same CLR type without
-        // the annotation, so this same conversion test selects the non-null reference result.
-        if assignabilityValue.IsAssignableWithConstant(present, rightType, rightConstant) {
+        // The present-value conversion applies only when the fallback cannot supply a
+        // nullable reference. A permissive CLR conversion must not erase that possibility.
+        rightNullableReference := assignabilityValue.ReferenceNullableInnerType(resolvedRight)
+        if rightNullableReference == null && assignabilityValue.IsAssignableWithConstant(present, rightType, rightConstant) {
             return NullabilityMetadataCore.TransferReferencedNullabilityOrigins(leftType, present)
         }
 

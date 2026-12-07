@@ -2864,6 +2864,7 @@ the result `T` (`int? ?? 0`); otherwise a right value convertible to `T?` keeps 
 right side's type (`int? ?? long` is `long`, and `int? ?? long?` is `long?`). A `null` right side
 keeps the left side nullable. Reference operands use the corresponding conversions with reference
 nullability erased for the present value (`Base? ?? Derived` is `Base`, `Derived? ?? Base` is `Base`).
+A nullable reference fallback keeps the result nullable, as in `StringBuilder? ?? StringBuilder?`.
 Integer constants use value-sensitive conversion: `byte? ?? 1` is `byte` when the value fits, while
 `byte? ?? 256` is `int`.
 Lifted `decimal` conversion cases are outside this backend path's verified conversion matrix.

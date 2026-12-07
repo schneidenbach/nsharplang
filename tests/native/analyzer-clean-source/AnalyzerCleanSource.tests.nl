@@ -22839,3 +22839,8 @@ test "calling a base constructor does not initialize fields of the derived class
     source := "class Root {\n    constructor(value: int) {\n        print value\n    }\n}\n\nclass Child: Root {\n    Message: string\n\n    constructor(): base(2) {\n    }\n}\n\nfunc main() {\n    print new Child().Message\n}\n"
     assert AcCensus(AcAnalyzeWithSource(source)) == "NL304:DefiniteAssignmentError@10:5+11;"
 }
+
+test "coalescing two nullable framework references still produces a nullable value" {
+    source := "import System.Text\n\nfunc Read(left: StringBuilder?, right: StringBuilder?): int {\n    value := left ?? right\n    return value.Length\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL905:PossibleNullAccess@5:12+5;"
+}
