@@ -42,6 +42,35 @@ test "receiver-style calls compare the receiver" {
     assert two.Tagged() == "long-ext"
 }
 
+class TaggedCaller {
+    count: int = 1
+    wide: long = 2L
+
+    func FromField(): string => count.Tagged()
+    func FromLocal(): string {
+        local: long = wide
+        return local.Tagged()
+    }
+    static func FromParameter(value: int): string => value.Tagged()
+}
+
+test "receiver-style calls into an overload group run the best overload inside class members" {
+    caller := new TaggedCaller()
+    assert caller.FromField() == "int-ext"
+    assert caller.FromLocal() == "long-ext"
+    assert TaggedCaller.FromParameter(3) == "int-ext"
+}
+
+func Marked<T>(this _value: T): string => "generic-ext"
+func Marked(this _value: int): string => "int-ext"
+
+test "a non-generic receiver-style overload beats an earlier generic one" {
+    assert 1.Marked() == "int-ext"
+    assert "s".Marked() == "generic-ext"
+    wide := 2L
+    assert wide.Marked() == "generic-ext"
+}
+
 test "member, static and iterator bodies select the best overload" {
     assert new WidenCaller().Instance() == "int"
     assert WidenCaller.Static() == "int"
