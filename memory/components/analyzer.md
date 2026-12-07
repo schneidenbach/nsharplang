@@ -6317,9 +6317,10 @@ shape (receiver as argument zero) is the fix; then the emitter's legacy extensio
   lambda tier of `SelectExplicitGenericExternalCall` close every overload over the written arguments
   and let the lambda choose by arity against each delegate parameter (`CanLambdaOrValueArgumentFit`),
   so `services.AddSingleton<Svc>(sp => ...)` selects `Func<IServiceProvider, Svc>` over
-  `Svc instance`. Same-arity delegate overloads such as `Action<T>` and `Func<T, TResult>` stay
-  declined, as do zero-argument overloads the lambda body could distinguish (`Task.Run<int>(() => 1)`),
-  because body-type inference is not implemented in this emitter path.
+  `Svc instance`. When more than one overload survives arity (`Task.Run<int>(() => 1)` fits `Func<int>`
+  and `Func<Task<int>>`), the analyzer's recorded selection is followed by declaration (see "A lambda
+  argument's delegate type is decided once" below); without a recorded selection the call stays
+  declined.
 - AN INHERITED EXTERNAL GENERIC METHOD, bare or via `this`/an expression receiver (`Set<Person>()`,
   `this.Set<Person>()`, `new Db().Set<Person>()` in a `DbContext` subclass), resolves on the
   substituted external base: `TryEmitInheritedExternalExplicitGenericCall`. Source declarations are
@@ -6333,3 +6334,54 @@ Tests: `tests/native/generic-call-inference` (BCL shapes, runtime values),
 `ToQueryString()`), the refusal rows in
 `tests/native/columnar-emit-facts/MultiFileCompilerCanonicalHarness.tests.nl`, and the constraint and
 cross-tier selection rows in `ColumnarRuntimeGenericMethodResolver.tests.nl`.
+
+## A lambda argument's delegate type is decided once (2026-12-07, lambdas-delegates)
+
+A lambda has no type until an overload is chosen, and the overload depends on the lambda's body. The
+ANALYZER answers that with the C# rules and the lowerings follow its answer instead of resolving again
+with a weaker model of the lambda (#429, #410, #321, #320, #275).
+
+- RECORDED: `AnalyzerInvocationBinding.ArgumentParameterTypes` holds the converted type of each written
+  argument (for a lambda, the delegate it became), filled from the finalizing walk's
+  `ConvertSuppliedArgumentType`. `AnalyzerInvocationBindings.TryGetAt` and
+  `AnalyzerConstructionBindings.TryGetAt` read a call's binding by its `(` and a construction's by its
+  `new` keyword.
+- HANDED OFF: `ColumnarAnalyzerCallSelection` (Plan) finds the binding for a columnar call or `new` node,
+  compares a candidate with the analyzer's selection by DECLARATION (`IsSameDeclaration`,
+  `IsSameConstructorDeclaration`: definition type, name, generic arity, open parameter spellings, the
+  same across a `MetadataLoadContext` and the runtime), and maps an analyzer metadata type to its
+  runtime copy (`RuntimeTypeOf`).
+- FOLLOWED: the IL emitter's contextual tier keeps only the analyzer-selected declaration
+  (`AnalyzerSelectedContextualBindings`); the explicit-generic lambda tier and
+  `TrySelectReferencedConstructor` use the selection when arity leaves several candidates; the
+  state-machine planner (`ColumnarDirectCallPlanner.TryGetArgumentTypes`) types a lambda argument as the
+  converted delegate, so ordinary scoring and method type inference pick the same member. An explicit
+  generic static call the closed-call catalog has no row for is selected reflectively only when such a
+  converted lambda is among its arguments (`HasAnalyzerConvertedLambdaArgument`).
+- FORMS: the contextual tier now tries a `params` method's expanded form and an omitted trailing optional
+  (`ColumnarContextualExtensionBinding.IsFallbackForm`) only when no normal form applies, as C#'s
+  §12.6.4.2 does (`Parallel.Invoke(() => a(), () => b())`, `ToListAsync()`).
+- APPLICABILITY: a `return` whose value does not convert to the candidate delegate's return type is
+  marked by the diagnostic sink (`MarkReturnConversionFailuresSince`) and makes that reflected candidate
+  inapplicable (`HasLambdaInvocationBindingFailureSince`), so `Task.Run(() => { return 7 })` binds
+  `Func<int>` and not `Func<Task>`.
+- WRITTEN PARAMETER TYPES: an explicitly typed lambda fits a reflected candidate only when each written
+  parameter type is the delegate's `Invoke` parameter type as that candidate closes it
+  (`AnalyzerReflectionArgumentBinder.WrittenLambdaParametersFit`, compared as CLR types). Before this,
+  arity alone admitted `Use(Func<HttpContext, Func<Task>, Task>)` for
+  `async (ctx: HttpContext, next: RequestDelegate) => …`; once the lowerings followed the analyzer, the
+  lambda was built against the wrong delegate. Positions that still name an unbound type parameter,
+  by-ref positions and source-declared written types stay undecided there.
+- DELEGATE CREATION: `new D(arg)` for a delegate type `D` targets `arg` at `D` itself
+  (`AnalyzerConstruction.DelegateConstructorParameterType`); the emitter emits the argument as `D`
+  (`TryEmitReferencedConstructionOf`), since the metadata `(object, IntPtr)` constructor is never a
+  candidate for written code.
+- SURROGATE RECEIVERS: `CreateDelegateSignatureFromOpenType` reads an `Invoke`-shaped delegate's
+  generic positions through the parameter's OPEN spelling (`OpenDelegateTypeArgument`), so
+  `List<Thing>.Sort`'s `Comparison<T>` gives a lambda `Thing` parameters instead of the `object`
+  surrogate's.
+- SEED NOTE: in Plan code compiled by the pinned seed, a field store through an `out` parameter
+  (`result.Field = x`) miscompiles to `ldarg; stfld`. Build the object in a local and assign the `out`
+  parameter once.
+
+Tests: `tests/native/lambda-delegate-binding` (runtime values for every row above).
