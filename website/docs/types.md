@@ -1182,6 +1182,22 @@ person := new Person {
 older := person with { Age: 31 }
 ```
 
+Records compare by value. `==` and `!=` call the record's `Equals`, so two records with the same
+member values are equal even when they are different objects, and `null` compares equal only to
+`null`. A record prints its type name and its public members, in declaration order, the way C#
+does:
+
+```n#
+alice := new Person { FirstName: "Alice", LastName: "Smith", Age: 30 }
+twin := new Person { FirstName: "Alice", LastName: "Smith", Age: 30 }
+print alice == twin   // True
+print alice           // Person { FirstName = Alice, LastName = Smith, Age = 30 }
+```
+
+The printed members are the public fields and readable properties, the base record's first.
+Declaring your own `ToString`, `==` or `!=` replaces the generated one. A generic record does
+not yet get a member-wise `Equals`, so its `==` compares references, just as its `Equals` does.
+
 A `with` member is written like an object-initializer member, so `null`, a plain value for a `T?`
 member, `a ?? b` over nullable values and `flag ? v : null` are all valid replacements. `with` also
 works on a record declared in another N# project (a `project:` dependency), including a closed generic

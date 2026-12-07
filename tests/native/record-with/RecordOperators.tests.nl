@@ -1,0 +1,129 @@
+namespace NSharpLang.RecordWith.Tests
+
+import System
+import System.Collections.Generic
+
+// #299: a record's `==` and `!=` agree with its value `Equals`, and its `ToString` prints its
+// members the way C# does (`Point { X = 1, Y = 2 }`).
+
+record OperatorPoint {
+    X: int
+    Y: int
+}
+
+record struct OperatorPixel {
+    X: int
+}
+
+record OperatorNamed {
+    Name: string
+    Count: int
+}
+
+record OperatorComputed {
+    X: int
+    Twice: int => X * 2
+}
+
+struct OperatorMeasure {
+    Value: int
+
+    override func ToString(): string => "m" + Value.ToString()
+}
+
+record OperatorWithStruct {
+    Measure: OperatorMeasure
+}
+
+record OperatorUserText {
+    X: int
+
+    override func ToString(): string => "custom"
+}
+
+record OperatorBox<T> {
+    Value: T
+}
+
+class OperatorOuter {
+    record Inner {
+        V: int
+    }
+}
+
+test "reference record equality operators compare values" {
+    a := new OperatorPoint { X: 1, Y: 2 }
+    b := new OperatorPoint { X: 1, Y: 2 }
+    c := a
+    d := new OperatorPoint { X: 9, Y: 2 }
+    assert a == b
+    assert !(a != b)
+    assert a == c
+    assert !(a == d)
+    assert a != d
+    assert (a == b) == a.Equals(b)
+}
+
+test "reference record equality operators handle null on either side" {
+    a := new OperatorPoint { X: 1, Y: 2 }
+    n: OperatorPoint? = null
+    assert !(n == a)
+    assert !(a == n)
+    assert n == null
+    assert !(a == null)
+    assert a != null
+}
+
+test "record struct equality operators compare values" {
+    r1 := new OperatorPixel { X: 1 }
+    r2 := new OperatorPixel { X: 1 }
+    r3 := new OperatorPixel { X: 2 }
+    same := r1 == r2
+    assert same
+    assert r1 != r3
+    assert !(r1 == r3)
+}
+
+test "nested record equality operators compare values" {
+    i1 := new OperatorOuter.Inner { V: 1 }
+    i2 := new OperatorOuter.Inner { V: 1 }
+    assert i1 == i2
+    assert i1.Equals(i2)
+}
+
+test "records print their members" {
+    a := new OperatorPoint { X: 1, Y: 2 }
+    assert a.ToString() == "OperatorPoint { X = 1, Y = 2 }"
+    assert $"{a}" == "OperatorPoint { X = 1, Y = 2 }"
+    assert new OperatorPixel { X: 1 }.ToString() == "OperatorPixel { X = 1 }"
+    assert new OperatorNamed { Name: "n", Count: 2 }.ToString() == "OperatorNamed { Name = n, Count = 2 }"
+    assert new OperatorComputed { X: 4 }.ToString() == "OperatorComputed { X = 4, Twice = 8 }"
+    assert new OperatorWithStruct { Measure: new OperatorMeasure { Value: 3 } }.ToString() == "OperatorWithStruct { Measure = m3 }"
+    assert new OperatorOuter.Inner { V: 5 }.ToString() == "Inner { V = 5 }"
+    assert new OperatorBox<int> { Value: 3 }.ToString() == "OperatorBox { Value = 3 }"
+    assert new OperatorBox<string> { Value: "s" }.ToString() == "OperatorBox { Value = s }"
+}
+
+test "a user ToString is kept" {
+    assert new OperatorUserText { X: 1 }.ToString() == "custom"
+}
+
+test "records carry public static equality operators" {
+    owners: List<Type> = [typeof(OperatorPoint), typeof(OperatorPixel)]
+    names: List<string> = ["op_Equality", "op_Inequality"]
+    for owner in owners {
+        for name in names {
+            parameters := new Type[](2)
+            parameters[0] = owner
+            parameters[1] = owner
+            method := owner.GetMethod(name, parameters)
+            if method == null {
+                throw new InvalidOperationException("Missing record operator '" + name + "' on " + owner.Name + ".")
+            }
+            assert method.IsStatic
+            assert method.IsPublic
+            assert method.IsSpecialName
+            assert method.ReturnType == typeof(bool)
+        }
+    }
+}

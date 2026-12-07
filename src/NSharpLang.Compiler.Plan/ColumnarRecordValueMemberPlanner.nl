@@ -99,9 +99,272 @@ class ColumnarRecordValueMemberPlanner {
                     }
                     def.RecordClone = clone
                 }
+
+                EmitRecordEqualityOperators(def)
+                EmitRecordToString(def)
             }
             s = s + 1
         }
+    }
+
+    // THE RECORD'S OWN TYPE AS ITS MEMBERS SEE IT: the builder itself, or for `Box<T>` the builder
+    // closed over its own type parameters, which is the type a member's signature has to name.
+    static func RecordSelfType(def: ColumnarStructDef): Type {
+        recordType: Type = def.Builder
+        if def.GenericParameters == null {
+            return recordType
+        }
+
+        genericArguments := new Type[def.GenericParameterNames.Length]
+        for i := 0; i < genericArguments.Length; i++ {
+            genericArguments[i] = def.GenericParameters[def.GenericParameterNames[i]]
+        }
+        return def.Builder.MakeGenericType(genericArguments)
+    }
+
+    // `==` AND `!=` ARE VALUE EQUALITY ON A RECORD, defined in terms of its `Equals` (C# §15.16.3:
+    // `(object)left == right || (left is not null && left.Equals(right))`). Before these existed the
+    // operators fell through to reference identity on a record class — `a == b` was False for two
+    // records whose `a.Equals(b)` was True — and a record struct had no `==` at all.
+    //
+    // They are ordinary `op_Equality`/`op_Inequality` statics registered with the declaration's other
+    // static members, so the source-operator resolution every user-declared operator goes through
+    // selects them, and another assembly's C# sees the same operators a C# record has. A record that
+    // declares its own `==` keeps it.
+    //
+    // A record CLASS calls `object.Equals(object, object)`, which is exactly the rule above over the
+    // record's virtual `Equals(object)`. A record STRUCT calls its own `Equals(object)` through a
+    // constrained call on the left operand's address with the right operand boxed — the synthesized
+    // `Equals` when the record has one, and the user's when it declares its own.
+    static func EmitRecordEqualityOperators(def: ColumnarStructDef) {
+        if def.StaticMethods.ContainsKey("op_Equality") || def.StaticMethods.ContainsKey("op_Inequality") {
+            return
+        }
+
+        selfType := RecordSelfType(def)
+        EmitRecordEqualityOperator(def, selfType, "op_Equality", false)
+        EmitRecordEqualityOperator(def, selfType, "op_Inequality", true)
+    }
+
+    static func EmitRecordEqualityOperator(def: ColumnarStructDef, selfType: Type, name: string, negate: bool) {
+        parameterTypes := new Type[](2)
+        parameterTypes[0] = selfType
+        parameterTypes[1] = selfType
+        method := def.Builder.DefineMethod(
+            name,
+            MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig | MethodAttributes.SpecialName,
+            typeof(bool),
+            parameterTypes
+        )
+        method.DefineParameter(1, ParameterAttributes.None, "left")
+        method.DefineParameter(2, ParameterAttributes.None, "right")
+        il := method.GetILGenerator()
+        if def.IsReference {
+            il.Emit(OpCodes.Ldarg_0)
+            il.Emit(OpCodes.Ldarg_1)
+            il.Emit(OpCodes.Call, StaticObjectEqualsMethod())
+        } else {
+            il.Emit(OpCodes.Ldarga_S, (byte)0)
+            il.Emit(OpCodes.Ldarg_1)
+            il.Emit(OpCodes.Box, selfType)
+            il.Emit(OpCodes.Constrained, selfType)
+            il.Emit(OpCodes.Callvirt, InstanceObjectMethod("Equals", 1))
+        }
+        if negate {
+            il.Emit(OpCodes.Ldc_I4_0)
+            il.Emit(OpCodes.Ceq)
+        }
+        il.Emit(OpCodes.Ret)
+
+        definition := new ColumnarStaticMethodDef(method, parameterTypes, new int[](2), typeof(bool))
+        overloads := new List<ColumnarStaticMethodDef>()
+        overloads.Add(definition)
+        def.StaticMethods[name] = overloads
+    }
+
+    // A RECORD PRINTS ITS MEMBERS: `Point { X = 1, Y = 2 }`, and `Point { }` with none to print — the
+    // text C# gives a record (§15.16.6, `PrintMembers`). Before this `print a`, `a.ToString()` and
+    // `$"{a}"` all printed the bare type name, which is `object.ToString` and says nothing about the
+    // value a record exists to carry.
+    //
+    // The members are the record's PUBLIC instance state, base record first: its public fields and
+    // get/set auto-properties in declaration order, then its other public readable properties. A
+    // private member is not printed, as in C#. Each value is appended through
+    // `StringBuilder.Append(object)`, boxing a value or type-parameter member, so a nested record
+    // prints through its own `ToString` and a null prints nothing. A record that declares its own
+    // `ToString` keeps it, and a record with a member whose type cannot be boxed (a pointer or a
+    // by-ref) keeps `object.ToString` rather than printing part of itself.
+    static func EmitRecordToString(def: ColumnarStructDef) {
+        if def.Methods.ContainsKey("ToString") || def.MethodOverloads.ContainsKey("ToString") {
+            return
+        }
+
+        names := new List<string>()
+        members := new List<MemberInfo>()
+        memberTypes := new List<Type>()
+        if !CollectPrintedMembers(def, RecordSelfType(def), names, members, memberTypes) {
+            return
+        }
+
+        builderType := typeof(System.Text.StringBuilder)
+        appendString := StringBuilderAppend(typeof(string))
+        appendObject := StringBuilderAppend(typeof(object))
+        method := def.Builder.DefineMethod("ToString", (MethodAttributes)198, typeof(string), new Type[](0))
+        il := method.GetILGenerator()
+        builderConstructor := builderType.GetConstructor(new Type[](0))
+        if builderConstructor == null {
+            throw new InvalidOperationException("System.Text.StringBuilder exposes no parameterless constructor.")
+        }
+        il.Emit(OpCodes.Newobj, builderConstructor)
+        il.Emit(OpCodes.Ldstr, RecordPrintedName(def) + " { ")
+        il.Emit(OpCodes.Callvirt, appendString)
+        index := 0
+        while index < members.Count {
+            separator := ""
+            if index > 0 {
+                separator = ", "
+            }
+            il.Emit(OpCodes.Ldstr, separator + names[index] + " = ")
+            il.Emit(OpCodes.Callvirt, appendString)
+            il.Emit(OpCodes.Ldarg_0)
+            field := members[index] as FieldInfo
+            if field != null {
+                il.Emit(OpCodes.Ldfld, field)
+            } else {
+                getter := members[index] as MethodInfo
+                if def.IsReference {
+                    il.Emit(OpCodes.Callvirt, getter)
+                } else {
+                    il.Emit(OpCodes.Call, getter)
+                }
+            }
+            memberType := memberTypes[index]
+            if memberType.IsValueType || memberType.IsGenericParameter {
+                il.Emit(OpCodes.Box, memberType)
+            }
+            il.Emit(OpCodes.Callvirt, appendObject)
+            index = index + 1
+        }
+        closing := " }"
+        if members.Count == 0 {
+            closing = "}"
+        }
+        il.Emit(OpCodes.Ldstr, closing)
+        il.Emit(OpCodes.Callvirt, appendString)
+        il.Emit(OpCodes.Callvirt, InstanceObjectMethod("ToString", 0))
+        il.Emit(OpCodes.Ret)
+
+        definition := new ColumnarInstanceMethodDef(method, new Type[](0), new int[](0), typeof(string))
+        overloads := new List<ColumnarInstanceMethodDef>()
+        overloads.Add(definition)
+        def.Methods["ToString"] = definition
+        def.MethodOverloads["ToString"] = overloads
+    }
+
+    // The members `ToString` prints, as the handles a body of `selfType` reads them through. A base
+    // RECORD's members come first, read through the same `this`; a generic base is read through the
+    // instantiation the derived record names. Answers false when a member's type cannot be printed.
+    static func CollectPrintedMembers(def: ColumnarStructDef, selfType: Type, names: List<string>, members: List<MemberInfo>, memberTypes: List<Type>): bool {
+        baseDef := def.BaseDef
+        if baseDef != null && baseDef.IsRecord {
+            baseType := def.Builder.BaseType
+            if baseType == null || (baseDef.GenericParameters != null) != baseType.IsGenericType {
+                return false
+            }
+            if !CollectPrintedMembers(baseDef, baseType, names, members, memberTypes) {
+                return false
+            }
+        }
+
+        closed := def.GenericParameters != null
+        // FieldOrder is source metadata and may name a member that has no field builder of its own;
+        // only a declared field is printed from this list.
+        for fieldName in def.FieldOrder {
+            field: FieldBuilder? = null
+            if !def.Fields.TryGetValue(fieldName, out field) || field == null {
+                continue
+            }
+            if field.IsStatic || def.AutoPropertyBackingFields.Contains(fieldName) {
+                continue
+            }
+            if !field.IsPublic && !def.SettableAutoProperties.ContainsKey(fieldName) {
+                continue
+            }
+            fieldType := field.FieldType
+            if fieldType.IsPointer || fieldType.IsByRef {
+                return false
+            }
+            names.Add(fieldName)
+            if closed {
+                members.Add(TypeBuilder.GetField(selfType, field))
+            } else {
+                members.Add(field)
+            }
+            memberTypes.Add(fieldType)
+        }
+
+        for entry in def.Properties {
+            property := entry.Value
+            getter := property.Getter
+            if getter == null || !getter.IsPublic || getter.IsStatic || property.GetterParameterCount != 0 {
+                continue
+            }
+            propertyType := property.PropertyType
+            if propertyType.IsPointer || propertyType.IsByRef {
+                return false
+            }
+            names.Add(entry.Key)
+            if closed {
+                members.Add(TypeBuilder.GetMethod(selfType, getter))
+            } else {
+                members.Add(getter)
+            }
+            memberTypes.Add(propertyType)
+        }
+
+        return true
+    }
+
+    // The name a record prints: its simple CLR name, without a namespace or a generic arity suffix —
+    // `Box<T>` prints as `Box`, the name C# prints.
+    static func RecordPrintedName(def: ColumnarStructDef): string {
+        name := def.Builder.Name
+        tick := name.IndexOf('`')
+        if tick >= 0 {
+            name = name.Substring(0, tick)
+        }
+        return name
+    }
+
+    static func StringBuilderAppend(argumentType: Type): MethodInfo {
+        parameterTypes := new Type[](1)
+        parameterTypes[0] = argumentType
+        method := typeof(System.Text.StringBuilder).GetMethod("Append", parameterTypes)
+        if method == null {
+            throw new InvalidOperationException("System.Text.StringBuilder exposes no Append(" + argumentType.Name + ").")
+        }
+        return method
+    }
+
+    static func StaticObjectEqualsMethod(): MethodInfo {
+        parameterTypes := new Type[](2)
+        parameterTypes[0] = typeof(object)
+        parameterTypes[1] = typeof(object)
+        method := typeof(object).GetMethod("Equals", parameterTypes)
+        if method == null || !method.IsStatic {
+            throw new InvalidOperationException("System.Object.Equals(object, object) was not found.")
+        }
+        return method
+    }
+
+    static func InstanceObjectMethod(name: string, parameterCount: int): MethodInfo {
+        candidates := typeof(object).GetMethods(BindingFlags.Instance | BindingFlags.Public)
+        for candidate in candidates {
+            if candidate.Name == name && candidate.GetParameters().Length == parameterCount {
+                return candidate
+            }
+        }
+        throw new InvalidOperationException("System.Object." + name + " was not found.")
     }
 
     // `ldarg.1; brfalse RF; ldarg.1; isinst T; dup; brtrue CF; pop; br RF;
