@@ -567,6 +567,19 @@ no republish there. Gap 4's `lastDeclaredName` local is an EMITTER route-around 
 - Input: syntax plus semantic context
 - Output: managed PE assembly
 - Process: the N# columnar backend emits metadata and IL directly.
+- Planning cost is linear in expression length, and three memos keep it so (#438, #439). The recursive
+  planners type a receiver or argument in a scratch plan before appending it for real, and both the
+  scratch and the real append re-type the next link down, so a call chain or nested call doubled its
+  compile time per link. `ColumnarFragmentBindings` therefore memoizes, per binding set and node table,
+  the type-discovery answer (`TryGetPlannableValueType`), each call site's normal-form instance
+  overload selection, and the primitive-binary admission gate; `ScopePlanningMemos` drops all three when
+  the node table, source text or any binding fact changes. The emitter's raw preflight asks each
+  binary operand's type once per parent (`_preflightOperandTypes`), and a labeled-context walk types a
+  receiver only when some source type declares the member. The planners' expression depth bound is
+  `ColumnarPlannerSupport.MaxPlanningDepth()` (1024), above the language's 512-level NL111 limit; at
+  200 it sent 201-to-512-operand chains to the residual emitter, which was the #439 cliff.
+  `tests/native/long-expression-chains` compiles 200-link call chains and 500-operand chains and checks
+  their values.
 
 ### Incrementality (within a project)
 Two layers, both owned by `MultiFileCompiler` in Driver
