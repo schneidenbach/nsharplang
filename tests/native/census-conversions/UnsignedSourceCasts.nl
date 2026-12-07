@@ -131,3 +131,29 @@ func CheckedUIntToLong(u: uint): long {
 func CheckedUIntToULong(u: uint): ulong {
     return checked((ulong)u)
 }
+
+// A CAST INSIDE AN INTERPOLATION HOLE is the same conversion: the hole's cast goes through the one
+// cast owner, so `{(double)u}` reads a uint's slot as unsigned rather than printing -1.
+func InterpolatedUIntCasts(u: uint): string {
+    return $"{(double)u}|{(long)u}|{(float)u}|{(ulong)u}|{(int)u}"
+}
+
+func InterpolatedULongCasts(ul: ulong): string {
+    return $"{(double)ul}|{(float)ul}|{(long)ul}"
+}
+
+func InterpolatedSignedCasts(n: int, d: double): string {
+    return $"{(uint)n}|{(ulong)n}|{(ulong)d}|{(short)n}"
+}
+
+class UnsignedHolder {
+    u: uint
+
+    constructor(u: uint) {
+        this.u = u
+    }
+
+    func Describe(): string {
+        return $"v={(long)u}"
+    }
+}

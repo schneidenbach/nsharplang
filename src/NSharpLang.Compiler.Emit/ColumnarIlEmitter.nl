@@ -32398,52 +32398,15 @@ sealed class ColumnarIlEmitter {
         return ColumnarNumericFacts.IsCastableScalar(scalarSource)
     }
 
+    // A cast inside an interpolation hole is the same conversion a cast anywhere else is, so it goes
+    // through the one cast owner: the opcode depends on the SOURCE's signedness too (#303), and a
+    // `(double)u` over a uint must read the slot as unsigned (`conv.r.un`) rather than as -1.
     private func EmitInterpolationCast(sourceType: Type, targetType: Type): void {
         if (TypesEquivalent(sourceType, targetType) || IsKnownEnumType(targetType)) {
             return
         }
-        if (IsKnownEnumType(sourceType)) {
-            sourceType = typeof(int)
-        }
-        if (sourceType == targetType) {
-            return
-        }
-        if (targetType == typeof(double)) {
-            _il.Emit(OpCodes.Conv_R8)
-        } else {
-            if (targetType == typeof(float)) {
-                _il.Emit(OpCodes.Conv_R4)
-            } else {
-                if (targetType == typeof(long)) {
-                    _il.Emit(OpCodes.Conv_I8)
-                } else {
-                    if (targetType == typeof(ulong)) {
-                        _il.Emit(OpCodes.Conv_U8)
-                    } else {
-                        if (targetType == typeof(uint)) {
-                            _il.Emit(OpCodes.Conv_U4)
-                        } else {
-                            if (targetType == typeof(char) || targetType == typeof(ushort)) {
-                                _il.Emit(OpCodes.Conv_U2)
-                            } else {
-                                if (targetType == typeof(byte)) {
-                                    _il.Emit(OpCodes.Conv_U1)
-                                } else {
-                                    if (targetType == typeof(sbyte)) {
-                                        _il.Emit(OpCodes.Conv_I1)
-                                    } else {
-                                        if (targetType == typeof(short)) {
-                                            _il.Emit(OpCodes.Conv_I2)
-                                        } else {
-                                            _il.Emit(OpCodes.Conv_I4)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if (!TryEmitCastConversion(IsKnownEnumType(sourceType) ? typeof(int) : sourceType, targetType)) {
+            throw new InvalidOperationException("An interpolation cast admitted by CanEmitInterpolationCast has no conversion.")
         }
     }
 

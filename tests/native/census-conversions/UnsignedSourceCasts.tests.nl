@@ -78,3 +78,10 @@ test "a checked conversion that fits returns the value unchanged" {
     assert CheckedUIntToLong(4294967295u) == 4294967295L
     assert CheckedUIntToULong(4294967295u) == 4294967295UL
 }
+
+test "a cast inside an interpolation hole reads a uint or ulong as unsigned" {
+    assert InterpolatedUIntCasts(4294967295u) == 4294967295.0.ToString() + "|4294967295|" + 4294967296.0f.ToString() + "|4294967295|-1"
+    assert InterpolatedULongCasts(18446744073709551615UL) == 18446744073709551616.0.ToString() + "|" + 18446744073709551616.0f.ToString() + "|-1"
+    assert InterpolatedSignedCasts(-1, 1.8e19) == "4294967295|18446744073709551615|18000000000000000000|-1"
+    assert new UnsignedHolder(4294967295u).Describe() == "v=4294967295"
+}

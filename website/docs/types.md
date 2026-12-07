@@ -174,6 +174,9 @@ print (double)big             // 1.8446744073709552E+19
 print (ulong)9.3e18           // 9300000000000000000
 ```
 
+The same holds wherever the cast is written, an interpolation hole included: `$"{(double)u}"`
+prints `4294967295`.
+
 Outside `checked`, a narrowing cast keeps the low bits (`(int)4000000000u` is `-294967296`), as in
 C#. Inside `checked(...)`, a cast whose target cannot hold the value throws `OverflowException`
 instead — `checked((int)4000000000u)`, `checked((uint)-1)` and `checked((int)1e10)` all throw —
