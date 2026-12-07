@@ -3159,7 +3159,9 @@ class AnalyzerTypeDeclarations {
             return false
         }
 
-        if candidate == null {
+        // A class's first base-list entry may be an interface, even on an intermediate base.
+        // Its members are checked by the interface implementation rules.
+        if candidate == null || IsInterfaceType(candidate) {
             return true
         }
 

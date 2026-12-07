@@ -222,3 +222,10 @@ test "matching overrides are silent, and a nullable REFERENCE annotation may dif
     found := OverrideTypeMismatches(source)
     assert found.Count == 0
 }
+
+test "an inherited interface implementation remains valid in a concrete subclass" {
+    source := "interface IWorker { func Work() }\nclass Base: IWorker { func Work() {} }\nclass Derived: Base {}\n"
+    for diagnostic in HiddenMemberAllDiagnostics(source) {
+        assert diagnostic.Code != ErrorCode.AbstractMemberNotImplemented
+    }
+}
