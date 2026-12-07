@@ -1139,6 +1139,13 @@ sealed class ColumnarProgramInputBuilder {
                         structName
                     )
                 }
+                propertyFlags := outPropStaticFlags[pr]
+                propInput.InheritanceKind = ColumnarAutoPropertyEmitter.InheritanceKindOf(
+                    ColumnarStructPropertyFlagIsVirtual(propertyFlags),
+                    ColumnarStructPropertyFlagIsAbstract(propertyFlags),
+                    ColumnarStructPropertyFlagIsOverride(propertyFlags),
+                    ColumnarStructPropertyFlagIsSealed(propertyFlags)
+                )
                 properties.Add(propInput)
                 pr = pr + 1
             }

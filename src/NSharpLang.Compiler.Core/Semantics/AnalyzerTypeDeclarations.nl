@@ -1255,6 +1255,7 @@ class AnalyzerTypeDeclarations {
                     }
 
                     ValidateOverrideAccessibility(declaredBase, property.Name, Convert.ToInt32(property.Modifiers), 1, spansValue.GetPropertyNameDiagnosticSpan(property))
+                    ValidateGetOnlyOverrideOfAbstractSetter(state, declaredBase, property)
                 }
 
                 continue
@@ -3412,6 +3413,57 @@ class AnalyzerTypeDeclarations {
         }
 
         return ClassifyOverridePropertySetter(shape.BaseType, name, depth + 1)
+    }
+
+    // A GET-ONLY OVERRIDE LEAVES AN ABSTRACT SETTER UNFILLED. Overriding only the getter of a
+    // `virtual` get/set property is fine — the base setter stays — but an `abstract` setter has no
+    // body to fall back on, and the CLR refuses to load a concrete class with one (`TypeLoadException:
+    // Method 'set_Name' … does not have an implementation`) the first time the class is touched. C#
+    // reports the same declaration as CS0534; this is NL324 on the property's name. An abstract class
+    // may leave the setter for its own subclass to fill, exactly as it may leave any abstract member.
+    func ValidateGetOnlyOverrideOfAbstractSetter(state: TypeDeclarationState, declaredBase: TypeInfo?, property: PropertyDeclaration) {
+        if property.SetBody != null || (property.GetBody == null && property.ExpressionBody == null) || IsAbstractClassDeclaration(state) {
+            return
+        }
+
+        if !HasAbstractPropertySetter(declaredBase, property.Name, 0) {
+            return
+        }
+
+        span := spansValue.GetPropertyNameDiagnosticSpan(property)
+        diagnosticsValue.Report(ErrorCode.AbstractMemberNotImplemented, "'" + property.Name + "' overrides only the getter, but the abstract base property's setter has no implementation to fall back on", span.Line, span.Column, "Override both accessors — `override " + property.Name + ": T` (an auto-property), or a `get { }` with a `set { }` — or declare the class abstract so a subclass supplies the setter.", span.Length)
+    }
+
+    // Whether the NEAREST declaration of the property along the base chain has an abstract setter.
+    func HasAbstractPropertySetter(candidate: TypeInfo?, name: string, depth: int): bool {
+        if depth > 24 || candidate == null || BuiltInTypes.IsUnknown(candidate) {
+            return false
+        }
+
+        reflectionType := candidate as ReflectionTypeInfo
+        if reflectionType != null {
+            flags := BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance
+            for clrProperty in reflectionType.Type.GetProperties(flags) {
+                if clrProperty.Name == name {
+                    return IsAbstractPropertyAccessor(clrProperty.GetSetMethod(true))
+                }
+            }
+
+            return false
+        }
+
+        shape := new AnalyzerSourceMemberShape()
+        if !declarationContextValue.TryGetSourceMemberShape(candidate, null, out shape) {
+            return false
+        }
+
+        for declared in shape.DeclaredMembers {
+            if declared.Kind == DeclaredMemberKind.Property && declared.Name == name {
+                return declared.HasSetter && (declared.DeclaredModifiers & Convert.ToInt32(Modifiers.Abstract)) != 0
+            }
+        }
+
+        return HasAbstractPropertySetter(shape.BaseType, name, depth + 1)
     }
 
     static func HasOverrideModifier(modifiers: Modifiers): bool {

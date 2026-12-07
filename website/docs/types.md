@@ -522,7 +522,11 @@ What changes when a member is a slot:
 - **An abstract member has no storage**, so it takes no initializer, and only an abstract class may
   declare one. A concrete class that inherits it must override it ([NL324](./errors/NL324.md)).
 - **`override` needs a base property with a setter.** A bare member overrides both accessors, so a
-  get-only base (`Exception.Message`) cannot be overridden this way.
+  get-only base (`Exception.Message`) cannot be overridden this way. Override its getter with a
+  computed member instead — `override Message: string => "…"` — and every reader that sees the value
+  as an `Exception` (a `catch`, a logger, `ToString()`) gets the override.
+- **A getter-only override of an `abstract` get/set property is refused** ([NL324](./errors/NL324.md)):
+  the abstract setter would have no body. Override both accessors, or keep the class abstract.
 - **An `override` with no accessibility word takes the slot's**, as a method override does: a
   `protected virtual` member's override is `protected`.
 - **A `record` may declare `virtual` members.** No N# type derives from a record, but its CLR type is

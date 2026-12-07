@@ -1844,7 +1844,8 @@ func ParseDeclarationMemberFieldModifierWord(memberModifiers: ParserDeclarationR
     return fieldModifierFlags
 }
 
-// The `required` / `init` words as the PROPERTY column's own two bits (8 and 16). A property row
+// The `required` / `init` words as the PROPERTY column's own two bits (8 and 16), and the inheritance
+// words as bits 32-256. A property row
 // packs its prefix differently from a field row — its word is small and its meanings are its own —
 // so the translation from the shared modifier word lives beside the packing that uses it.
 func ParseDeclarationMemberPropertyModifierBits(memberModifiers: ParserDeclarationResultTable): int {
@@ -1854,6 +1855,20 @@ func ParseDeclarationMemberPropertyModifierBits(memberModifiers: ParserDeclarati
     }
     if (memberModifiers.Values[2] & 16384) != 0 {
         bits = bits | 16
+    }
+    // Bits 5-8: `virtual`, `abstract`, `override` and `sealed`. A written property's accessors are
+    // methods, so the three inheritance words give them slots exactly as they do a `func`'s.
+    if (memberModifiers.Values[2] & 32) != 0 {
+        bits = bits | 32
+    }
+    if (memberModifiers.Values[2] & 64) != 0 {
+        bits = bits | 64
+    }
+    if (memberModifiers.Values[2] & 65536) != 0 {
+        bits = bits | 128
+    }
+    if (memberModifiers.Values[2] & 128) != 0 {
+        bits = bits | 256
     }
 
     return bits
