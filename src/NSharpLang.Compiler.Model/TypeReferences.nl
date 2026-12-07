@@ -102,7 +102,29 @@ class GenericTypeReference: TypeReference {
     }
 
     override func ToString(): string {
-        return Name + "<" + TypeReferenceFacts.JoinDisplayNames(TypeArguments, ", ") + ">"
+        return TypeReferenceFacts.GetDisplayName(this)
+    }
+}
+
+// ONE OMITTED ARGUMENT OF AN UNBOUND GENERIC NAME: each slot of `List<>` and `Dictionary<,>`.
+//
+// C# calls `typeof(Dictionary<,>)` an unbound generic type name (§12.8.18): the argument list is
+// written with its commas and nothing between them, and the name denotes the generic type
+// DEFINITION. The parser produces this node only as a `GenericTypeReference` argument directly under
+// a `typeof` operand, and then for EVERY argument of that list, so an omitted slot never appears
+// beside a written one and never anywhere a value could be stored. It names nothing, so every walk
+// that collects mentioned names skips it; the arity it carries is simply its position in the list.
+class OmittedTypeArgumentReference: TypeReference {
+    Line: int
+    Column: int
+
+    constructor(line: int = 0, column: int = 0) {
+        Line = line
+        Column = column
+    }
+
+    override func ToString(): string {
+        return ""
     }
 }
 

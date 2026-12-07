@@ -61,7 +61,11 @@ class FormatterSyntaxText {
             builder := new StringBuilder()
             builder.Append(generic.Name)
             builder.Append("<")
-            AppendTypeList(builder, generic.TypeArguments, ", ")
+            if TypeReferenceFacts.IsUnboundGeneric(generic) {
+                TypeReferenceFacts.AppendOmittedArgumentCommas(builder, generic.TypeArguments.Count)
+            } else {
+                AppendTypeList(builder, generic.TypeArguments, ", ")
+            }
             builder.Append(">")
             return builder.ToString()
         }
