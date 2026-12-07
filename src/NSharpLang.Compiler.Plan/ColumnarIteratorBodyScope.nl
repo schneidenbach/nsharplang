@@ -73,23 +73,10 @@ class ColumnarIteratorBodyFacts {
         for entry in unions {
             unionDefinitions.Add(entry.Value)
         }
-        callables := new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal)
+        // The same per-view projection every other body planner reads, overload groups included.
+        callables := ColumnarSiblingViewProjections.CallFactsFor(siblings)
         names := new List<string>()
         for entry in siblings {
-            sibling := entry.Value
-            callables[entry.Key] = new ColumnarSiblingCallFacts(
-                sibling.Method,
-                sibling.ParamTypes,
-                sibling.ParamModifierKinds,
-                sibling.ReturnType,
-                sibling.TypeParams.Length,
-                sibling.ParamNames,
-                sibling.ParamDefaultKinds,
-                sibling.ParamDefaultTexts,
-                sibling.SpecialConstraints,
-                sibling.BaseConstraints,
-                sibling.InterfaceConstraints
-            )
             names.Add(entry.Key)
         }
         return new ColumnarIteratorBodyFacts(

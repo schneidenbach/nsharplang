@@ -405,6 +405,7 @@ class ColumnarFreeFunctionScope {
         overloadsByFile[sourceFileId] = overloads
         labeledViewsByFile[sourceFileId] = labeled
         viewOwnersByKey[viewKey] = sourceFileId
+        ColumnarSiblingViewProjections.RegisterOverloadGroups(view, overloads)
     }
 
     // The three inputs a file's views are computed from, as one length-prefixed string: the namespace,

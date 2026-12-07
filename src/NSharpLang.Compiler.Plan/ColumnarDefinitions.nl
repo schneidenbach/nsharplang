@@ -243,6 +243,9 @@ class ColumnarSiblingViewProjections {
     SiblingCount: int
     CallFacts: Dictionary<string, ColumnarSiblingCallFacts>?
     Overloads: Dictionary<string, List<ColumnarSiblingMethodDefinition>>?
+    // The view's real overload groups, as `ColumnarFreeFunctionScope` built them beside it. Null for
+    // a view no scope registered (a hand-built test view), whose names then have one declaration.
+    OverloadGroups: Dictionary<string, List<ColumnarSiblingMethodDefinition>>?
     Names: HashSet<string>?
 
     private static readonly byView: ConditionalWeakTable<object, ColumnarSiblingViewProjections> = new ConditionalWeakTable<object, ColumnarSiblingViewProjections>()
@@ -251,7 +254,15 @@ class ColumnarSiblingViewProjections {
         SiblingCount = siblingCount
         CallFacts = null
         Overloads = null
+        OverloadGroups = null
         Names = null
+    }
+
+    // Recorded once by the scope that built the view, before any body reads it.
+    static func RegisterOverloadGroups(siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>, groups: Dictionary<string, List<ColumnarSiblingMethodDefinition>>) {
+        projections := ColumnarSiblingViewProjections.For(siblings)
+        projections.OverloadGroups = groups
+        projections.CallFacts = null
     }
 
     static func For(siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>): ColumnarSiblingViewProjections {
@@ -276,23 +287,36 @@ class ColumnarSiblingViewProjections {
 
         facts := new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal)
         for entry in siblings {
-            sibling := entry.Value
-            facts[entry.Key] = new ColumnarSiblingCallFacts(
-                sibling.Method,
-                sibling.ParamTypes,
-                sibling.ParamModifierKinds,
-                sibling.ReturnType,
-                sibling.TypeParams.Length,
-                sibling.ParamNames,
-                sibling.ParamDefaultKinds,
-                sibling.ParamDefaultTexts,
-                sibling.SpecialConstraints,
-                sibling.BaseConstraints,
-                sibling.InterfaceConstraints
-            )
+            facts[entry.Key] = ColumnarSiblingCallFacts.For(entry.Value)
         }
+        AttachOverloads(facts, projections.OverloadGroups)
         projections.CallFacts = facts
         return facts
+    }
+
+    // A name with more than one visible declaration carries all of them on its primary facts. The
+    // group's first entry IS the primary declaration (the view and the group are built together), so
+    // the primary facts object leads the list and the others follow in declaration order.
+    static func AttachOverloads(facts: Dictionary<string, ColumnarSiblingCallFacts>, groups: Dictionary<string, List<ColumnarSiblingMethodDefinition>>?) {
+        if groups == null {
+            return
+        }
+        for entry in groups {
+            group := entry.Value
+            primary: ColumnarSiblingCallFacts? = null
+            if group == null || group.Count < 2 || !facts.TryGetValue(entry.Key, out primary) || primary == null {
+                continue
+            }
+            overloads := new List<ColumnarSiblingCallFacts>()
+            for definition in group {
+                if Object.ReferenceEquals(definition.Method, primary.Method) {
+                    overloads.Add(primary)
+                } else {
+                    overloads.Add(ColumnarSiblingCallFacts.For(definition))
+                }
+            }
+            primary.Overloads = overloads
+        }
     }
 
     // The view's names as an ordinal set, so a planner's "is this name a callable sibling" is a lookup
@@ -346,6 +370,12 @@ class ColumnarSiblingCallFacts {
     ParameterNames: string[]
     ParameterDefaultKinds: int[]
     ParameterDefaultTexts: string[]
+    // EVERY FREE FUNCTION THE CALLER'S FILE SEES UNDER THIS NAME, this one first and the rest in
+    // declaration order, when there is more than one. Null for a name with a single declaration. A
+    // call spelled as a member of its receiver (`"s".Add("t")` against `Add(this o: string, ...)`)
+    // chooses among these by its arguments, exactly as a bare overloaded call does; a planner that
+    // read only the first declaration would bind whichever overload happened to be written first.
+    Overloads: List<ColumnarSiblingCallFacts>?
 
     constructor(method: MethodInfo, parameterTypes: Type[], parameterModifierKinds: int[], returnType: Type, typeParameterCount: int, parameterNames: string[]? = null, parameterDefaultKinds: int[]? = null, parameterDefaultTexts: string[]? = null, typeParameterSpecialConstraints: int[]? = null, typeParameterBaseConstraints: Type?[]? = null, typeParameterInterfaceConstraints: Type[][]? = null) {
         if method == null || parameterTypes == null || parameterModifierKinds == null || returnType == null {
@@ -363,6 +393,23 @@ class ColumnarSiblingCallFacts {
         ParameterNames = parameterNames ?? new string[](0)
         ParameterDefaultKinds = parameterDefaultKinds ?? new int[](0)
         ParameterDefaultTexts = parameterDefaultTexts ?? new string[](0)
+        Overloads = null
+    }
+
+    static func For(sibling: ColumnarSiblingMethodDefinition): ColumnarSiblingCallFacts {
+        return new ColumnarSiblingCallFacts(
+            sibling.Method,
+            sibling.ParamTypes,
+            sibling.ParamModifierKinds,
+            sibling.ReturnType,
+            sibling.TypeParams.Length,
+            sibling.ParamNames,
+            sibling.ParamDefaultKinds,
+            sibling.ParamDefaultTexts,
+            sibling.SpecialConstraints,
+            sibling.BaseConstraints,
+            sibling.InterfaceConstraints
+        )
     }
 }
 
