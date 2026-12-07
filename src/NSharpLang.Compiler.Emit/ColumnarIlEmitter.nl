@@ -20811,8 +20811,12 @@ sealed class ColumnarIlEmitter {
             return false
         }
         if (receiverType.IsArray) {
-            elementType = receiverType.GetElementType()
-            return elementType != null
+            arrayElement := receiverType.GetElementType()
+            if (arrayElement == null) {
+                return false
+            }
+            elementType = arrayElement
+            return true
         }
         if (!receiverType.IsGenericType) {
             return false
