@@ -164,13 +164,18 @@ class ColumnarCanonicalTypeResolver {
                 selected = ColumnarSelectedTypeReference.RejectedWithRuntime(table, selected.RuntimeType)
                 return false
             }
-            return TrySelectRuntimeType(
+            exactSelected := selected
+            revalidated := TrySelectRuntimeType(
                 validationCanonical,
                 enumRegistry,
                 structRegistry,
                 unionRegistry,
                 out selected
             )
+            if IsSameValidatedType(exactSelected, selected) {
+                return revalidated
+            }
+            return AcceptRespelledShadowedType(table, exactSelected, out selected)
         }
         if claimed {
             selected = ColumnarSelectedTypeReference.Missing(table)
@@ -897,6 +902,28 @@ class ColumnarCanonicalTypeResolver {
         return false
     }
 
+    // THE VALIDATION RE-SPELLING MUST NAME THE TYPE IT VALIDATES. A runtime family is admitted by
+    // re-resolving its bare spelling (`System.Collections.Generic.List<int>` is checked as
+    // `List<int>`), and a source `class List<T>` in the same compilation makes that bare spelling a
+    // DIFFERENT type. The re-selection is accepted only when it is the exact type the written name
+    // resolved to; otherwise the exact type stands on the retained support predicate, exactly as an
+    // exact-only family does, rather than being silently replaced by the source declaration.
+    static func IsSameValidatedType(exactSelected: ColumnarSelectedTypeReference, revalidated: ColumnarSelectedTypeReference): bool {
+        if !exactSelected.HasRuntimeType || !revalidated.HasRuntimeType {
+            return true
+        }
+        return Object.ReferenceEquals(exactSelected.RuntimeType, revalidated.RuntimeType) || ColumnarTypeEquivalenceFacts.TypesEquivalent(exactSelected.RuntimeType, revalidated.RuntimeType)
+    }
+
+    static func AcceptRespelledShadowedType(table: ColumnarStructuralTypeReferenceTable, exactSelected: ColumnarSelectedTypeReference, out selected: ColumnarSelectedTypeReference): bool {
+        if ColumnarTypeOfPlanner.IsSupportedType(exactSelected.RuntimeType) {
+            selected = exactSelected
+            return true
+        }
+        selected = ColumnarSelectedTypeReference.RejectedWithRuntime(table, exactSelected.RuntimeType)
+        return false
+    }
+
     static func TrySelectRuntimeTypeWithTypeParams(
         canonical: string,
         typeParams: IReadOnlyDictionary<string, Type>,
@@ -958,7 +985,8 @@ class ColumnarCanonicalTypeResolver {
                 selected = ColumnarSelectedTypeReference.RejectedWithRuntime(table, selected.RuntimeType)
                 return false
             }
-            return TrySelectRuntimeTypeWithTypeParams(
+            exactSelected := selected
+            revalidated := TrySelectRuntimeTypeWithTypeParams(
                 validationCanonical,
                 typeParams,
                 enumRegistry,
@@ -966,6 +994,10 @@ class ColumnarCanonicalTypeResolver {
                 unionRegistry,
                 out selected
             )
+            if IsSameValidatedType(exactSelected, selected) {
+                return revalidated
+            }
+            return AcceptRespelledShadowedType(table, exactSelected, out selected)
         }
         if claimed {
             selected = ColumnarSelectedTypeReference.Missing(table)
@@ -2054,7 +2086,16 @@ class ColumnarCanonicalTypeResolver {
         selected := ColumnarSelectedTypeReference.Missing(structRegistry.StructuralTypeReferences)
         claimed := false
         if structRegistry.Resolver.TryResolveSelected(head, out selected, out claimed) {
-            return structRegistry.Resolver.IsSourceDefinition(selected.RuntimeType)
+            if structRegistry.Resolver.IsSourceDefinition(selected.RuntimeType) {
+                return true
+            }
+            // A QUALIFIED HEAD THAT ITS SHORT NAME NO LONGER REACHES KEEPS ITS QUALIFICATION.
+            // `System.Collections.Generic.List<T>` beside a source `class List<T>` names the BCL
+            // type; unqualified, the same spelling names the source declaration.
+            shortHead := ColumnarTypeCanonicalizer.UnqualifiedTypeName(head)
+            shortSelected := ColumnarSelectedTypeReference.Missing(structRegistry.StructuralTypeReferences)
+            shortClaimed := false
+            return shortHead != head && structRegistry.Resolver.TryResolveSelected(shortHead, out shortSelected, out shortClaimed) && shortSelected.HasRuntimeType && structRegistry.Resolver.IsSourceDefinition(shortSelected.RuntimeType)
         }
         terminalRejection = claimed
         return false
