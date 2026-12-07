@@ -418,7 +418,6 @@ test "constructor declaration owner retains source-order user jobs and depth-ord
     depths[3] = 1
     program := ConstructorDeclarationControlsProgram(initializerTree.Source, inputs)
     result := ColumnarConstructorDeclarationPlanner.Declare(
-        program,
         inputs,
         definitions,
         ConstructorDeclarationControlsResolutions(program, definitions),
@@ -511,7 +510,6 @@ test "constructor declaration owner retains initialized state when a later base-
     depths := new int[](2)
     program := ConstructorDeclarationControlsProgram(initializerTree.Source, inputs)
     result := ColumnarConstructorDeclarationPlanner.Declare(
-        program,
         inputs,
         definitions,
         ConstructorDeclarationControlsResolutions(program, definitions),
@@ -764,7 +762,6 @@ test "constructor declaration owner emits the exact external base call and decli
     explicitDefinitions[0] = explicitDefinition
     explicitProgram := ConstructorDeclarationControlsProgram("", explicitInputs)
     explicitResult := ColumnarConstructorDeclarationPlanner.Declare(
-        explicitProgram,
         explicitInputs,
         explicitDefinitions,
         ConstructorDeclarationControlsResolutions(
@@ -801,7 +798,6 @@ test "constructor declaration owner emits the exact external base call and decli
     defaultDefinitions[0] = defaultDefinition
     defaultProgram := ConstructorDeclarationControlsProgram("", defaultInputs)
     defaultResult := ColumnarConstructorDeclarationPlanner.Declare(
-        defaultProgram,
         defaultInputs,
         defaultDefinitions,
         ConstructorDeclarationControlsResolutions(defaultProgram, defaultDefinitions),

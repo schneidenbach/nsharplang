@@ -45,6 +45,14 @@ class NullComparisonFacts {
         return null
     }
 
+    static func IsNullOperand(expression: Expression): bool {
+        parentheses := expression as ParenthesizedExpression
+        if parentheses != null {
+            return IsNullOperand(parentheses.Inner)
+        }
+        return (expression as NullLiteralExpression) != null
+    }
+
     // Whether the linter's NL003 owns this operand, which is the analyzer's cue to stay silent.
     static func LinterOwnsOperand(operand: Expression): bool {
         return ValueTypeLiteralName(operand) != null

@@ -6873,7 +6873,6 @@ sealed class ColumnarIlEmitter {
         // placement state, default-constructor synthesis, and the three deferred job queues. The
         // remaining host loops consume those exact live jobs while lowering their expression bodies.
         constructorDeclaration := ColumnarConstructorDeclarationPlanner.Declare(
-            program,
             structs,
             structDefsInOrder,
             structTypeResolutions,
@@ -30899,6 +30898,9 @@ sealed class ColumnarIlEmitter {
     // definition of the explicit conversions rather than growing a second, divergent list beside it.
     private func TryEmitCastConversion(castSourceType: Type, targetType: Type): bool {
         let sourceType: System.Type? = castSourceType
+        if sourceType == null {
+            return false
+        }
         if (TypesEquivalent(sourceType, targetType)) {
             return true
         }

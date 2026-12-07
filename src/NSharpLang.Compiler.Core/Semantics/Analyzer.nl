@@ -1908,6 +1908,11 @@ class Analyzer: IDisposable {
     }
 
     private func DriveTargetTypedOperand(state: TargetTypedOperandState): TypeInfo {
+        ternary := state.Node as TernaryExpression
+        conditionalFlow: AnalyzerConditionalExpressionFlow? = null
+        thenExit: Dictionary<string, NullState>? = null
+        elseExit: Dictionary<string, NullState>? = null
+        armChanges := new HashSet<string>(StringComparer.Ordinal)
         step := TargetTypedOperands.NextStep(state)
         while step != null {
             answer: TypeInfo? = null
@@ -1916,7 +1921,25 @@ class Analyzer: IDisposable {
                 answer = AnalyzeExpression((must step.Node))
             }
             if kind == 2 {
+                armEntry := conditionalFlow != null ? Scopes.CaptureNullStates() : null
                 answer = AnalyzeExpressionWithExpectedType((must step.Node), step.ExpectedType, false)
+                if ternary != null {
+                    if Object.ReferenceEquals(step.Node, ternary.Condition) {
+                        conditionalFlow = new AnalyzerConditionalExpressionFlow(Scopes)
+                    } else if Object.ReferenceEquals(step.Node, ternary.ThenExpression) && conditionalFlow != null {
+                        thenExit = Scopes.CaptureNullStates()
+                        if armEntry != null {
+                            AnalyzerConditionalExpressionFlow.CollectChanges(armEntry, thenExit, armChanges)
+                        }
+                        conditionalFlow.Restore()
+                    } else if Object.ReferenceEquals(step.Node, ternary.ElseExpression) && conditionalFlow != null {
+                        elseExit = Scopes.CaptureNullStates()
+                        if armEntry != null {
+                            AnalyzerConditionalExpressionFlow.CollectChanges(armEntry, elseExit, armChanges)
+                        }
+                        conditionalFlow.Restore()
+                    }
+                }
             }
             if kind == 3 {
                 PushScope(new Scope(ScopeKind.Block), step.Line, step.Column)
@@ -1926,6 +1949,15 @@ class Analyzer: IDisposable {
             }
             TargetTypedOperands.Supply(state, answer)
             step = TargetTypedOperands.NextStep(state)
+        }
+        if ternary != null && conditionalFlow != null && thenExit != null && elseExit != null {
+            if AnalyzerStatementTermination.IsConstantTrueCondition(ternary.Condition) || AnalyzerNullFlow.IsThrowFallback(ternary.ElseExpression) {
+                conditionalFlow.Publish(thenExit, thenExit)
+            } else if AnalyzerStatementTermination.IsConstantFalseCondition(ternary.Condition) || AnalyzerNullFlow.IsThrowFallback(ternary.ThenExpression) {
+                conditionalFlow.Publish(elseExit, elseExit)
+            } else {
+                conditionalFlow.Publish(thenExit, elseExit, armChanges)
+            }
         }
         return TargetTypedOperands.Result(state)
     }
@@ -1948,49 +1980,53 @@ class Analyzer: IDisposable {
                 }
             }
             if kind == 3 {
-                stateBeforeOperator := Scopes.CaptureNullStates()
+                operatorFlow := new AnalyzerConditionalExpressionFlow(Scopes)
+                binary := state.Node as BinaryExpression
+                alwaysRight := false
+                neverRight := false
+                if binary != null {
+                    op := binary.Operator
+                    if op == BinaryOperator.NullCoalesce {
+                        leftState := NullFlow.GetExpressionNullState(binary.Left, state.LeftType)
+                        alwaysRight = leftState == NullState.Null
+                        neverRight = leftState == NullState.NotNull || AnalyzerNullFlow.IsThrowFallback(binary.Right)
+                    } else {
+                        leftTrue := AnalyzerStatementTermination.IsConstantTrueCondition(binary.Left)
+                        leftFalse := AnalyzerStatementTermination.IsConstantFalseCondition(binary.Left)
+                        alwaysRight = (op == BinaryOperator.And && leftTrue) || (op == BinaryOperator.Or && leftFalse)
+                        neverRight = (op == BinaryOperator.And && leftFalse) || (op == BinaryOperator.Or && leftTrue)
+                    }
+                }
                 PushScope(new Scope(ScopeKind.Block), step.Line, step.Column)
-                FlowNarrowing.ApplyNarrowingsToScope((must step.Narrowings))
+                rightNarrowings := step.Narrowings
+                if rightNarrowings != null {
+                    FlowNarrowing.ApplyNarrowingsToScope(rightNarrowings)
+                }
                 rightScope := Scopes.Peek()
-                nullStatesAfterNarrowing := new Dictionary<string, NullState>(rightScope.NullStates, StringComparer.Ordinal)
-                nullWritesAfterNarrowing := new HashSet<string>(rightScope.NullStateWrites, StringComparer.Ordinal)
                 answer = AnalyzeExpression((must step.Node))
-                changedPaths := new HashSet<string>(StringComparer.Ordinal)
-                for entry in rightScope.NullStates {
-                    previous := NullState.Unknown
-                    if !nullStatesAfterNarrowing.TryGetValue(entry.Key, out previous) || previous != entry.Value {
-                        changedPaths.Add(entry.Key)
-                    }
-                }
-                for entry in nullStatesAfterNarrowing {
-                    if !rightScope.NullStates.ContainsKey(entry.Key) {
-                        changedPaths.Add(entry.Key)
-                    }
-                }
-                for path in rightScope.NullStateWrites {
-                    if !nullWritesAfterNarrowing.Contains(path) {
-                        changedPaths.Add(path)
-                    }
-                }
-
-                stateAfterRightOperand := Scopes.CaptureNullStates()
-                joinedStates := new Dictionary<string, NullState>(StringComparer.Ordinal)
-                for path in changedPaths {
-                    before := NullState.Unknown
-                    if !stateBeforeOperator.TryGetValue(path, out before) {
-                        continue
-                    }
-
-                    after := NullState.Unknown
-                    stateAfterRightOperand.TryGetValue(path, out after)
-                    joined := AnalyzerConditionalJoin.Meet(before, after)
-                    if joined != NullState.Unknown {
-                        joinedStates[path] = joined
+                rightExit := Scopes.CaptureNullStates()
+                if rightNarrowings != null {
+                    for narrowing in rightNarrowings {
+                        stateAtExit := NullState.Unknown
+                        path := narrowing.Path
+                        if !rightScope.NullStateWrites.Contains(path) && rightExit.TryGetValue(path, out stateAtExit) && stateAtExit == narrowing.NullState {
+                            entryState := NullState.Unknown
+                            if operatorFlow.Entry.TryGetValue(path, out entryState) {
+                                rightExit[path] = entryState
+                            } else {
+                                rightExit.Remove(path)
+                            }
+                        }
                     }
                 }
                 PopScope()
-                for entry in joinedStates {
-                    Scopes.SetNullStateInCurrentScope(entry.Key, entry.Value)
+                operatorFlow.Restore()
+                if !neverRight {
+                    if alwaysRight {
+                        operatorFlow.Publish(rightExit, rightExit)
+                    } else {
+                        operatorFlow.Publish(operatorFlow.Entry, rightExit)
+                    }
                 }
             }
             OperatorExpressions.Supply(state, answer)
@@ -2355,44 +2391,57 @@ class Analyzer: IDisposable {
     }
 
     private func DriveLambda(state: LambdaAnalysisState): FunctionTypeInfo {
-        step := LambdaAnalysis.NextLambdaStep(state)
-        while step != null {
-            answer: TypeInfo? = null
-            kind := step.Kind
-            if kind == 1 {
-                expressionFrame := Ambient.EnterNestedBody(null, step.ExpectedType, state.Lambda.IsAsync)
-                try {
-                    answer = AnalyzeExpressionWithExpectedType((must step.Node), step.ExpectedType, false)
-                } finally {
-                    Ambient.ExitNestedBody(expressionFrame)
+        lambdaEntry := new AnalyzerConditionalExpressionFlow(Scopes)
+        enclosing := Ambient.CurrentFunction
+        if enclosing != null {
+            mutableCaptures := new List<string>()
+            AnalyzerLoopCarriedNullFacts.CollectWrittenPaths(enclosing.Body, enclosing.ExpressionBody, mutableCaptures)
+            for path in mutableCaptures {
+                Scopes.InvalidateNullFactsForAssignment(path)
+            }
+        }
+        try {
+            step := LambdaAnalysis.NextLambdaStep(state)
+            while step != null {
+                answer: TypeInfo? = null
+                kind := step.Kind
+                if kind == 1 {
+                    expressionFrame := Ambient.EnterNestedBody(null, step.ExpectedType, state.Lambda.IsAsync)
+                    try {
+                        answer = AnalyzeExpressionWithExpectedType((must step.Node), step.ExpectedType, false)
+                    } finally {
+                        Ambient.ExitNestedBody(expressionFrame)
+                    }
                 }
-            }
-            if kind == 2 {
-                PushScope(new Scope(ScopeKind.Function), step.Line, step.Column)
-            }
-            if kind == 3 {
-                DeclarationPolicy.DeclareSymbol((must step.Name), step.CarriedType, step.Line, step.Column, null, true)
-            }
-            if kind == 4 {
-                Scopes.RecordVariable(SemanticModel, (must step.Name), step.CarriedType)
-            }
-            if kind == 5 {
-                bodyFrame := Ambient.EnterNestedBody(null, step.CarriedType, state.Lambda.IsAsync)
-                try {
-                    AnalyzeStatement((must step.Body))
-                } finally {
-                    Ambient.ExitNestedBody(bodyFrame)
+                if kind == 2 {
+                    PushScope(new Scope(ScopeKind.Function), step.Line, step.Column)
                 }
+                if kind == 3 {
+                    DeclarationPolicy.DeclareSymbol((must step.Name), step.CarriedType, step.Line, step.Column, null, true)
+                }
+                if kind == 4 {
+                    Scopes.RecordVariable(SemanticModel, (must step.Name), step.CarriedType)
+                }
+                if kind == 5 {
+                    bodyFrame := Ambient.EnterNestedBody(null, step.CarriedType, state.Lambda.IsAsync)
+                    try {
+                        AnalyzeStatement((must step.Body))
+                    } finally {
+                        Ambient.ExitNestedBody(bodyFrame)
+                    }
 
-                // The boundary is what collected the block's `return` types, so its answer is read
-                // AFTER it has closed — which is also the only point at which it is complete.
-                answer = Ambient.LastInferredNestedBodyReturnType()
+                    // The boundary is what collected the block's `return` types, so its answer is read
+                    // AFTER it has closed — which is also the only point at which it is complete.
+                    answer = Ambient.LastInferredNestedBodyReturnType()
+                }
+                if kind == 6 {
+                    PopScope()
+                }
+                LambdaAnalysis.SupplyLambdaStep(state, answer)
+                step = LambdaAnalysis.NextLambdaStep(state)
             }
-            if kind == 6 {
-                PopScope()
-            }
-            LambdaAnalysis.SupplyLambdaStep(state, answer)
-            step = LambdaAnalysis.NextLambdaStep(state)
+        } finally {
+            lambdaEntry.Restore()
         }
         // FinishLambda stores this before NextLambdaStep completes. A missing result is an internal
         // walk failure; treating it as an unknown function type would hide a broken protocol.

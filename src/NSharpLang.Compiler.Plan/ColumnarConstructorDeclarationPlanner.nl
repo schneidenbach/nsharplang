@@ -69,7 +69,6 @@ class ColumnarConstructorDeclarationResult {
 // lowering remain in the host; they consume these declarations without re-deciding their shape.
 class ColumnarConstructorDeclarationPlanner {
     static func Declare(
-        program: ColumnarProgramInput,
         structs: IReadOnlyList<ColumnarStructInput>,
         structDefinitions: ColumnarStructDef[],
         typeResolutions: ColumnarSemanticTypeResolution[],

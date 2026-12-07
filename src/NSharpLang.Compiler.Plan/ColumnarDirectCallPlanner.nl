@@ -399,11 +399,13 @@ class ColumnarDirectCallPlanner {
                         return TryAppendSiblingCall(nodes, source, node, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, inferredName, checkpoint, out ownership, out legacyWholeSubtreePlanning, out resultType)
                     }
                     enclosing := bindings.EnclosingTypeDefinition
-                    if enclosing != null && TryAppendInferredGenericSourceStaticCall(nodes, source, node, enclosing.DeclaredTypeName, inferredName, enclosing, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out ownership, out legacyWholeSubtreePlanning, out resultType) {
-                        return true
-                    }
-                    if ownership == ColumnarDirectCallOwnership.OwnedRejected {
-                        return false
+                    if enclosing != null {
+                        if TryAppendInferredGenericSourceStaticCall(nodes, source, node, enclosing.DeclaredTypeName, inferredName, enclosing, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out ownership, out legacyWholeSubtreePlanning, out resultType) {
+                            return true
+                        }
+                        if ownership == ColumnarDirectCallOwnership.OwnedRejected {
+                            return false
+                        }
                     }
                 }
                 if TryAppendExplicitGenericSourceInstanceCall(nodes, source, node, callee, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out ownership, out legacyWholeSubtreePlanning, out resultType) {

@@ -4290,7 +4290,7 @@ test "020 s29 analyzer clean source: the parse is SILENT in both file-name spell
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s29 analyzer clean source: the parse is SILENT in both file-name spellings; and BOTH analyzer entry points are SILENT — empty censuses, zero errors, `<no-such-error>` at index 0; the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DefaultExpression_StringVariable_NoErrors)" {
+test "default in a non-nullable string initializer reports NL202 at the default token" {
     source := "\n            func Main() {\n                s: string = default\n            }\n        "
     assert AcParseSuccess(source) == "True"
     assert AcParseCensus(source) == ""
@@ -4298,15 +4298,15 @@ test "020 s29 analyzer clean source: the parse is SILENT in both file-name spell
     assert AcParseNamedCensus(source) == ""
     assert AcParseNamedRow(source, 0) == "<no-such-error>"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
-    assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcCensus(analysis) == "NL202:TypeMismatch@3:29+7;"
+    assert AcHasErrors(analysis) == "True"
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == "TypeMismatch|The default value of 'string' is null, but this position requires a non-null value|Provide a non-null value, or declare the destination with a nullable type.|Error"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
-    assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcCensus(rich) == "NL202:TypeMismatch@3:29+7;"
+    assert AcHasErrors(rich) == "True"
+    assert AcErrorCount(rich) == 1
+    assert AcRow(rich, 0) == "TypeMismatch|The default value of 'string' is null, but this position requires a non-null value|Provide a non-null value, or declare the destination with a nullable type.|Error"
 }
 
 test "020 s29 analyzer clean source: the parse is SILENT in both file-name spellings; and BOTH analyzer entry points are SILENT — empty censuses, zero errors, `<no-such-error>` at index 0; the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DefaultExpression_ReturnFromIntFunction_NoErrors)" {
@@ -22812,4 +22812,14 @@ test "definite assignment on a short-circuit true path does not escape to the me
 test "definite assignment merges continue paths at the for iterator" {
     source := "func Step(value: int): int {\n    return value + 1\n}\n\nfunc Count(skip: bool): int {\n    index := 0\n    let value: int\n    for index = 0; index < 2; index = Step(value) {\n        if skip {\n            continue\n        }\n        value = index\n    }\n    return index\n}\n"
     assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@8:44+5;"
+}
+
+test "the right operand of or cannot establish a null fact on the skipped path" {
+    source := "func Read(flag: bool, text: string?): int {\n    result := flag || (must text).Length > 0\n    print result\n    return text.Length\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL905:PossibleNullAccess@4:12+4;"
+}
+
+test "a maybe-null output stays maybe-null when the call result is stored" {
+    source := "import System.Collections.Generic\n\nfunc main() {\n    d := new Dictionary<string, string>()\n    v := \"\"\n    found := d.TryGetValue(\"missing\", out v)\n    print \"found = \" + found.ToString()\n    print \"length = \" + v.Length.ToString()\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL905:PossibleNullAccess@8:25+1;"
 }

@@ -67,6 +67,7 @@ class AssignmentState {
     Phase: int
     ResultType: TypeInfo
     TargetType: TypeInfo
+    OriginalTargetNullState: NullState
     ExpressionTypes: Dictionary<object, TypeInfo>?
     SavedExpectedType: TypeInfo?
     SavedSuppressedFlowTypeNode: Expression?
@@ -78,6 +79,7 @@ class AssignmentState {
         Phase = 0
         ResultType = BuiltInTypes.Unknown
         TargetType = BuiltInTypes.Unknown
+        OriginalTargetNullState = NullState.Unknown
         ExpressionTypes = null
         SavedExpectedType = null
         SavedSuppressedFlowTypeNode = null
@@ -335,6 +337,10 @@ class AnalyzerAssignment {
         identifierResolutionValue.SetSuppressedErrorTupleResultUseNode(state.SavedSuppressedErrorTupleResultUseNode)
         nullFlowValue.SetSuppressedFlowTypeNode(state.SavedSuppressedFlowTypeNode)
         state.TargetType = targetType
+        assignment := state.Assignment
+        if assignment != null && assignment.Operator != AssignmentOperator.Assign {
+            state.OriginalTargetNullState = nullFlowValue.GetExpressionNullState(assignment.Target, targetType)
+        }
         state.Phase = 30
     }
 
@@ -469,7 +475,7 @@ class AnalyzerAssignment {
             return
         }
 
-        nullFlowValue.UpdateNullStateAfterAssignment(assignment.Target, assignment.Value, targetType, valueType)
+        nullFlowValue.UpdateNullStateAfterAssignment(assignment.Target, assignment.Value, targetType, valueType, assignment.Operator, state.OriginalTargetNullState)
         scopesValue.MarkErrorTupleResultAvailableAfterAssignment(assignment.Target)
         state.ResultType = targetType
     }
