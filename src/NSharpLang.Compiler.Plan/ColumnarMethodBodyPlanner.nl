@@ -205,8 +205,8 @@ class ColumnarMethodBodyPlanner {
     }
 
     // A `break` (21) THAT TARGETS THE LOOP THIS BODY BELONGS TO. The walk descends through the shapes
-    // a `break` can sit inside without changing what it binds to — a block (25), an `if` (27), a lock
-    // (51) and a `try`'s guarded block and handlers (49/50) — and stops at a NESTED loop (26/28/29/73),
+    // a `break` can sit inside without changing what it binds to — a block, an `if`, a lock,
+    // a using block and a `try`'s guarded block and handlers — and stops at a NESTED loop (26/28/29/73),
     // whose `break` is that loop's, and at a `finally`, out of which a jump is not legal IL.
     static func ContainsBreakTargetingThisLoop(nodes: ColumnarNodeTable, node: int): bool {
         if node < 0 || node >= nodes.Kinds.Length {
@@ -229,8 +229,14 @@ class ColumnarMethodBodyPlanner {
             return false
         }
 
-        if kind == ColumnarStatementNodeKind.LockStatement {
-            return ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 1))
+        if kind == ColumnarStatementNodeKind.LockStatement || kind == ColumnarStatementNodeKind.UsingStatement || kind == ColumnarStatementNodeKind.AwaitUsingStatement {
+            // A using declaration has only a resource child. Its protected statements
+            // are siblings already visited by the enclosing block.
+            return nodes.ChildCount(node) == 2 && ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 1))
+        }
+
+        if kind == ColumnarStatementNodeKind.AllowStatement {
+            return ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 0))
         }
 
         if kind == ColumnarStatementNodeKind.TryStatement {

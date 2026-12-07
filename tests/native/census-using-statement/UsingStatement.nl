@@ -303,3 +303,15 @@ func WritesThroughTheResource(log: List<string>): int {
         return resource.Count
     }
 }
+
+func BreaksEndlessLoopThroughNestedUsing(log: List<string>): int {
+    while true {
+        using outer := new LoggedResource(log, "outer") {
+            using inner := new LoggedResource(log, "inner") {
+                log.Add("body")
+                break
+            }
+        }
+    }
+    return log.Count
+}

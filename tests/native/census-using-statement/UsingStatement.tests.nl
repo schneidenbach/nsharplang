@@ -163,3 +163,11 @@ test "writing THROUGH the resource stays legal — only rebinding the name is re
     assert log.Count == 1
     assert log[0] == "mutable:3"
 }
+
+test "a break in nested using blocks exits a constant-true loop and disposes both resources" {
+    log := new List<string>()
+    assert BreaksEndlessLoopThroughNestedUsing(log) == 3
+    assert log[0] == "body"
+    assert log[1] == "inner"
+    assert log[2] == "outer"
+}
