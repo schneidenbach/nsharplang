@@ -2242,6 +2242,10 @@ class MultiFileCompiler {
         key.Add("output-schema", IncrementalBuildStamp.CheckResultSchemaVersion.ToString())
         key.Add("summary-format", IncrementalFileSummary.FormatVersion.ToString())
         key.Add("output-mode", outputMode.ToString())
+        if outputMode == 2 {
+            // The text stamp contains rendered diagnostics, including the opt-in stack.
+            key.AddBool("text-stack-trace", CompilerFault.StackTraceRequested())
+        }
         key.Add("backend-option", backendOption)
         key.AddBool("use-built-references", useBuiltReferences)
         key.Add("lint-policy", "check-full-v1")

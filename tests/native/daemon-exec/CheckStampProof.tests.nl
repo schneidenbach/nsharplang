@@ -418,6 +418,34 @@ test "instrumentation and color settings do not change saved diagnostics" {
     }
 }
 
+test "check text replay respects changes to NSHARP_STACK_TRACE" {
+    project := CheckStampProject()
+    try {
+        quiet := InProcess()
+        quiet["NSHARP_STACK_TRACE"] = "0"
+        CheckStampRun(project, ["--text"], quiet)
+
+        traced := InProcess()
+        traced["NSHARP_STACK_TRACE"] = "1"
+        enabledStats := CheckStampStatsPath()
+        enabled := CheckStampRun(project, ["--text", "--stats=" + enabledStats], traced)
+        assert enabled.ExitCode == 0
+        assert CheckStampParsedFiles(enabledStats) > 0, "enabling the stack trace replayed quiet text"
+
+        replayStats := CheckStampStatsPath()
+        replay := CheckStampRun(project, ["--text", "--stats=" + replayStats], traced)
+        CheckStampAssertSame(enabled, replay, "the same stack setting replays")
+        assert CheckStampParsedFiles(replayStats) == 0
+
+        disabledStats := CheckStampStatsPath()
+        disabled := CheckStampRun(project, ["--text", "--stats=" + disabledStats], quiet)
+        assert disabled.ExitCode == 0
+        assert CheckStampParsedFiles(disabledStats) > 0, "disabling the stack trace replayed traced text"
+    } finally {
+        Directory.Delete(project, true)
+    }
+}
+
 test "check help only advertises supported output and diagnostic policy options" {
     project := CheckStampProject()
     try {
