@@ -173,3 +173,27 @@ async func* RelayInterfaceSequence(): IAsyncEnumerable<int> {
         yield v * 10
     }
 }
+
+func* ReturnsEarly(log: List<int>): IEnumerable<int> {
+    try {
+        yield 1
+        if log.Count == 0 {
+            return
+        }
+        yield 2
+    } finally {
+        log.Add(3)
+    }
+}
+
+async func* ReturnsEarlyAsync(log: List<int>): IAsyncEnumerable<int> {
+    try {
+        yield 1
+        if await RepairValue(log.Count) == 0 {
+            return
+        }
+        yield 2
+    } finally {
+        log.Add(await RepairValue(3))
+    }
+}

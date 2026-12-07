@@ -1415,7 +1415,9 @@ class ColumnarIteratorPlanner {
                 }
                 return false
             }
-            state.Decline("emit.iterator.unsupported-shape", "a `return` statement cannot appear in an iterator body; use `yield` to produce a value and `yield break` to stop")
+            if nodes.ChildCount(node) != 0 {
+                state.Decline("emit.iterator.unsupported-shape", "an iterator cannot return a value; use `yield` to produce an element")
+            }
             return false
         }
         if kind == ColumnarStatementNodeKind.BreakStatement || kind == ColumnarStatementNodeKind.ContinueStatement {
@@ -6496,7 +6498,11 @@ class ColumnarIteratorBodyPlanner {
         }
         if kind == ColumnarStatementNodeKind.ReturnStatement {
             if !emit.Context.Shape.IsAsyncTaskMethod {
-                emit.Context.Decline("emit.iterator.unsupported-shape", "a `return` statement cannot appear in an iterator body; use `yield` to produce a value and `yield break` to stop")
+                if nodes.ChildCount(node) == 0 {
+                    AppendBodyExit(emit, emit.EndLabel)
+                } else {
+                    emit.Context.Decline("emit.iterator.unsupported-shape", "an iterator cannot return a value; use `yield` to produce an element")
+                }
                 return false
             }
             resultType := emit.Context.AsyncResultType

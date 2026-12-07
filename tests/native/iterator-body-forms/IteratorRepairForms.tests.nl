@@ -74,3 +74,23 @@ test "#405 an async iterator relays an N#-declared IAsyncEnumerable<int> class" 
     }
     assert String.Join(",", seen) == "10,20,30"
 }
+
+test "bare return ends an iterator and runs its finally" {
+    log := new List<int>()
+    seen := new List<int>()
+    for v in ReturnsEarly(log) {
+        seen.Add(v)
+    }
+    assert String.Join(",", seen) == "1"
+    assert String.Join(",", log) == "3"
+}
+
+test "bare return ends an async iterator and awaits its finally" {
+    log := new List<int>()
+    seen := new List<int>()
+    await foreach v in ReturnsEarlyAsync(log) {
+        seen.Add(v)
+    }
+    assert String.Join(",", seen) == "1"
+    assert String.Join(",", log) == "3"
+}

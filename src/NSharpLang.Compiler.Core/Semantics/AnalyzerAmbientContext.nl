@@ -1365,9 +1365,9 @@ class AnalyzerAmbientContext {
 
     // A BARE `return` IN A FUNCTION THAT OWES A VALUE. Silent for `void`, and silent for an `async`
     // function whose return type is a UNIT task-like (`Task`/`ValueTask`), which owes nothing either.
-    // The span is the `return` keyword — six characters — in both shapes.
+    // A generator's bare return ends the sequence. The diagnostic span is the `return` keyword.
     func ReportMissingReturnValueIfNeeded(statement: ReturnStatement, returnType: TypeInfo) {
-        if BuiltInTypes.Is(returnType, BuiltInTypes.Void) {
+        if CurrentFunctionDeclaresGenerator || BuiltInTypes.Is(returnType, BuiltInTypes.Void) {
             return
         }
 
