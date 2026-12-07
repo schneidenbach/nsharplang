@@ -7893,15 +7893,11 @@ class ColumnarIteratorBodyPlanner {
         return definition.FullName == "System.Collections.Generic.IEnumerable`1"
     }
 
-    static func IsBuilderBoundElement(elementType: Type): bool {
-        return elementType is TypeBuilder || elementType is EnumBuilder || elementType.IsGenericParameter
-    }
-
     // GetEnumerator on IEnumerable<element>: a runtime handle for baked elements, a
     // TypeBuilder.GetMethod rebinding (with the declared signature) for builder-bound elements.
     static func AddSequenceGetEnumerator(emit: ColumnarMoveNextEmit, elementType: Type): int {
         enumerableType := EnumerableInterfaceTypeOf(elementType)
-        if IsBuilderBoundElement(elementType) {
+        if RuntimeTypeShapeFacts.ContainsBuilderBoundType(enumerableType) {
             handle := TypeBuilder.GetMethod(enumerableType, OpenSequenceMethod("System.Collections.Generic.IEnumerable`1", "GetEnumerator"))
             noParams := new Type[](0)
             return emit.Plan.AddMethodWithSignature(handle, enumerableType, noParams, EnumeratorInterfaceTypeOf(elementType), false, true)
@@ -7915,7 +7911,7 @@ class ColumnarIteratorBodyPlanner {
 
     static func AddSequenceCurrentGetter(emit: ColumnarMoveNextEmit, elementType: Type): int {
         enumeratorType := EnumeratorInterfaceTypeOf(elementType)
-        if IsBuilderBoundElement(elementType) {
+        if RuntimeTypeShapeFacts.ContainsBuilderBoundType(enumeratorType) {
             handle := TypeBuilder.GetMethod(enumeratorType, OpenSequenceMethod("System.Collections.Generic.IEnumerator`1", "get_Current"))
             noParams := new Type[](0)
             return emit.Plan.AddMethodWithSignature(handle, enumeratorType, noParams, elementType, false, true)

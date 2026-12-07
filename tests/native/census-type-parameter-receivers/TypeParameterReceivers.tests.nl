@@ -199,3 +199,17 @@ test "a generic async function calls its constrained members after an await" {
     assert SameLater(4, 4).Result
     assert !SameLater("a", "b").Result
 }
+
+test "a generic iterator enumerates dictionary entries with builder-bound type arguments" {
+    names := new System.Collections.Generic.Dictionary<int, string>()
+    names[7] = "seven"
+    keys := new System.Collections.Generic.List<int>(DictionaryKeys(names))
+    assert keys.Count == 1
+    assert keys[0] == 7
+
+    counts := new System.Collections.Generic.Dictionary<string, int>()
+    counts["eight"] = 8
+    labels := new System.Collections.Generic.List<string>(DictionaryKeys(counts))
+    assert labels.Count == 1
+    assert labels[0] == "eight"
+}

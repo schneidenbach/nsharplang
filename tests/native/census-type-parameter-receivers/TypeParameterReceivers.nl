@@ -184,6 +184,12 @@ func* AtMost<T>(items: List<T>, ceiling: T): IEnumerable<T> where T: IComparable
     }
 }
 
+func* DictionaryKeys<K, V>(items: Dictionary<K, V>): IEnumerable<K> {
+    for entry in items {
+        yield entry.Key
+    }
+}
+
 class Ranker<T> where T: IComparable<T> {
     func* Above(items: List<T>, floor: T): IEnumerable<T> {
         for x in items {
