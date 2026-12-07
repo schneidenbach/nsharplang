@@ -3165,7 +3165,7 @@ kernel change.
 - **FIXED (verified at `cfa0e36a0`, #468 triage S-length-of-call).** `.Length` read off a CALL RESULT declines at `emit.statement.block-child`, while `.Count` off a call
   result and `.DiagnosticId` off a static call both emit — it is `.Length` specifically (020/13).
 - **FIXED (verified at `cfa0e36a0`, #468 triage S-prop-of-call).** A property READ chained onto a call result must be bound first (`Only(sink).Severity`, 018/4; 017/16).
-- **FIXED (`10bf708f0` for the property SET through a FIELD, #468 triage S-set-through-field; the other four shapes verified at `cfa0e36a0`, triage S-set-list-index-field, S-set-peek-index, S-set-index-prop-prop).** Assignment targets are receivers too: a property SET whose receiver is a FIELD declines where the same
+- **PARTLY FIXED (#468).** The four index/chain shapes were verified at `cfa0e36a0` (triage S-set-list-index-field, S-set-peek-index, S-set-index-prop-prop). A property SET through a FIELD works on a local or parameter root (`10bf708f0`, S-set-through-field), on a bare or `this.`-qualified field root, a struct field by address, a static field and a nested call result (`17208a654`). An explicit `this.state.N = v` used to store into a same-named LOCAL; `17208a654` fixed that. It STILL declines through a field whose type is a generic parameter (`state: T` where `T: State`; ledger F.R2-generic-field-root). Assignment targets are receivers too: a property SET whose receiver is a FIELD declines where the same
   write through a local compiles (019/19); `list[i].Field = value` (019/10), `state.Depth = state.Depth+1`
   (019/12), `harness.Scopes.Peek().Types[k] = v` (017/63) and `elements[0].Type.Span = …` (016 N+1c/5) all
   decline; a chained property assignment declines where the same chained READ emits (018/1).
@@ -3194,7 +3194,7 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
 - **FIXED (verified at `cfa0e36a0`, #468 triage S-generic-method-on-class).** A GENERIC METHOD on a class declines at `parse.struct` naming the class header — a missing language
   construct, not a catalog gap, so NO repin (019/9). Explicit type arguments at a CALL site parse as a
   comparison (`G.Echo<int>(…)` → NL202 + NL411) (019/9).
-- **FIXED (`c7d7947da` for the BCL-interface constraint on the class AND function paths, #468 triage S-bcl-interface-constraint, S-generic-func-constraint; `List<List<T>>` verified at `cfa0e36a0`, triage S-nested-generic-shift).** ~~Classes do not take `where` (016 slice 6)~~ **OVERTURNED (chips 2a/2d/2d-ii)**: `where` parses,
+- **PARTLY FIXED (#468).** A BCL-interface constraint emits on the class and function paths (`c7d7947da`, triage S-bcl-interface-constraint, S-generic-func-constraint), and constraint calls inside async and iterator bodies load (`395168e23`). `List<List<T>>` was verified at `cfa0e36a0` (S-nested-generic-shift). STILL declining: a constraint call inside a lambda in a generic body, on an indexed element (`items[i].CompareTo`), on an inherited interface member, through `IDisposable`, and through a SOURCE interface constraint inside an iterator (ledger F.R2-constraint-*). ~~Classes do not take `where` (016 slice 6)~~ **OVERTURNED (chips 2a/2d/2d-ii)**: `where` parses,
   formats, reaches `nlc query ast` and reaches CLR metadata on `class`, `struct`, `record`,
   `interface` and `union`. A union is TWO owners — base and every case — and the CLR refuses a case
   less constrained than its base. A BCL-interface constraint still declines at
@@ -3209,10 +3209,10 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
 - **FIXED (verified at `cfa0e36a0`, #468 triage S-emitted-type-dict-key, S-tuple-hashset).** An EMITTED type cannot KEY a dictionary (`Dictionary<TypeInfo,…>` declines as field and as parameter;
   `Dictionary<Type,TypeInfo>` is fine) (017/12C). A tuple-keyed `HashSet` is off the surface while a
   tuple-keyed `Dictionary` is on it (017/10).
-- **FIXED (verified at `cfa0e36a0`, #468 triage S-tuple-local-annotation, S-tuple-nested-named, S-tuple-null-element).** A tuple-typed local needs `let`, a `(`-led type annotation does not parse in local position (tuple type
+- **FIXED (#468: the local annotation and nested named tuple were verified at `cfa0e36a0`, triage S-tuple-local-annotation, S-tuple-nested-named; a `null` element worked only in a local initializer there and works as a call ARGUMENT and store value since `fb74867a4`, S-tuple-null-element).** A tuple-typed local needs `let`, a `(`-led type annotation does not parse in local position (tuple type
   references parse only as parameter or return types), a NESTED named tuple is not emittable, and a `null`
   ELEMENT inside a tuple literal declines at `emit.expression.unhandled-kind` (017/51; 020/5, 11).
-- **FIXED (verified at `cfa0e36a0`, #468 triage S-tuple-dict-entry-element).** Reading a NAMED TUPLE ELEMENT off a walked dictionary entry declines at `emit.if.condition` while the
+- **PARTLY FIXED (#468, triage S-tuple-dict-entry-element).** Verified at `cfa0e36a0` over a dictionary declared in SOURCE. Over a dictionary property of a REFERENCED assembly (`PerformanceFactStore.All`), `entry.Key.Line` STILL declines at `emit.if.condition`, while `entry.Key.Item2` emits (ledger F.R2-dep-tuple-names). Reading a NAMED TUPLE ELEMENT off a walked dictionary entry declines at `emit.if.condition` while the
   walk itself emits (020/5).
 - TWO span heads, not one: `ReadOnlySpan<T>` and `Span<T>` must stay separate — a folded head differs on
   588 of 20,164 ordered span pairs, including `ReadOnlySpan<int> → Span<int>`, for which no CLR conversion
