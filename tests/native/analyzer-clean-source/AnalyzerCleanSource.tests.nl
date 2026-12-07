@@ -7795,25 +7795,25 @@ test "020 s31 analyzer error codes: `++` on a string is `NL202` naming the opera
     assert AcCensus(analysis) == "NL202:TypeMismatch@4:22+2;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs an integral numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
+    assert AcRow(analysis, 0) == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs a numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcRow(analysis, 1) == "<no-such-error>"
     assert AcCodeCount(analysis, "TypeMismatch") == 1
     assert AcCodeErrorCount(analysis, "TypeMismatch") == 1
-    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs an integral numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
+    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs a numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
     assert AcCodeAnchor(analysis, "TypeMismatch") == "NL202@4:22+2"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL202:TypeMismatch@4:22+2;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs an integral numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
+    assert AcRow(rich, 0) == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs a numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcRow(rich, 1) == "<no-such-error>"
     assert AcCodeCount(rich, "TypeMismatch") == 1
     assert AcCodeErrorCount(rich, "TypeMismatch") == 1
-    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs an integral numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
+    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs a numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@4:22+2"
 }
 
@@ -8796,8 +8796,8 @@ test "020 s31 analyzer error codes: `+=` on two bools is `NL202` naming the unde
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@4:23+1"
 }
 
-test "020 s31 analyzer error codes: `+=` whose promoted result is an `int` cannot be stored back into a `byte`, and THIS sentence names the compound operator `'+='` — the pair of fixtures is what shows the analyzer chooses between two spellings (was AnalyzerTests.CompoundAssignment_PromotedSmallIntegerResult_Error)" {
-    source := "\n            func Main() {\n                left: byte = 1 as byte\n                right: byte = 2 as byte\n                left += right\n            }\n        "
+test "020 s31 analyzer error codes: `+=` of a `byte` and a non-constant `int` produces an `int` that cannot be stored back into the `byte` (the right-hand side does not convert to `byte`, so C#'s narrowing rule does not apply), and THIS sentence names the compound operator `'+='` — the pair of fixtures is what shows the analyzer chooses between two spellings (was AnalyzerTests.CompoundAssignment_PromotedSmallIntegerResult_Error)" {
+    source := "\n            func Main() {\n                left: byte = 1 as byte\n                right: int = 2\n                left += right\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     analysis := AcAnalyze(source)
@@ -20903,27 +20903,27 @@ test "020 s36 analyzer clean source V-CONTROL V1b: the diagnostic mover that rep
     assert AcLookupIdentifier(richModel, "total") == "bool"
 }
 
-test "020 s36 analyzer clean source V-CONTROL V2: `ReadOnlySpan<int>` -> `ReadOnlySpan<string>` reports `NL202` on the compound assignment, and only the PLAIN route names the two types (the minimal negative of AnalyzerTests.ForeachLoop_SpanCollection_Valid)" {
+test "020 s36 analyzer clean source V-CONTROL V2: `ReadOnlySpan<int>` -> `ReadOnlySpan<string>` reports `NL202` on the compound assignment, naming the `string` that `int + string` concatenation produces (the minimal negative of AnalyzerTests.ForeachLoop_SpanCollection_Valid)" {
     source := "import System\n\nfunc Sum(numbers: ReadOnlySpan<string>): int {\n    total := 0\n    foreach value in numbers {\n        total += value\n    }\n\n    return total\n}"
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=1;FunctionDeclaration:Sum;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == "NL202:TypeMismatch@6:18+5;"
+    assert AcCensus(analysis) == "NL202:TypeMismatch@6:15+2;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "TypeMismatch|Type mismatch in assignment — expected 'int' but got 'string'|Ensure types are compatible or add explicit cast|Error"
+    assert AcRow(analysis, 0) == "TypeMismatch|The '+=' assignment produces 'string', which can't be stored in 'int'|Use an explicit assignment with a conversion, or choose operands whose operator result is assignable to the target.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSnippet(analysis, 0) == "<null>"
     assert AcRow(analysis, 1) == "<no-such-error>"
     plainModel := AcModel(analysis)
     assert AcLookupIdentifier(plainModel, "value") == "string"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == "NL202:TypeMismatch@6:18+5;"
+    assert AcCensus(rich) == "NL202:TypeMismatch@6:15+2;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "TypeMismatch|Type mismatch in assignment — expected 'int' but got 'string'|<null>|Error"
-    assert AcHint(rich, 0) == "Strings and integers are different types. To convert a string to an int,\nyou can use int.Parse(yourString) or int.TryParse(yourString, out result)."
+    assert AcRow(rich, 0) == "TypeMismatch|The '+=' assignment produces 'string', which can't be stored in 'int'|Use an explicit assignment with a conversion, or choose operands whose operator result is assignable to the target.|Error"
+    assert AcHint(rich, 0) == "<null>"
     assert AcSnippet(rich, 0) == "        total += value"
     assert AcRow(rich, 1) == "<no-such-error>"
     richModel := AcModel(rich)

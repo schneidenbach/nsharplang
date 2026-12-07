@@ -527,18 +527,13 @@ class AnalyzerOperatorExpressions {
     }
 
     // THE `x += y` DOOR. The compound-assignment rule builds a SYNTHETIC binary node over the target
-    // and the value and asks what that operator would be worth; only the four true arithmetic forms
-    // have an answer, because `%=` is not a compound assignment the language admits. This is the one
-    // entry into this owner that is not a walk, and it exists because the assignment arm has not
-    // moved yet.
+    // and the value and asks what that operator would be worth: the arithmetic (`+= -= *= /= %=`),
+    // bitwise (`&= |= ^=`) and shift (`<<= >>=`) forms answer exactly what the binary operator would.
+    // This is the one entry into this owner that is not a walk, and it exists because the assignment
+    // arm has not moved yet.
     func CompoundAssignmentOperatorResult(binaryOperator: BinaryOperator, targetType: TypeInfo, valueType: TypeInfo, operatorExpression: BinaryExpression): TypeInfo {
-        if binaryOperator == BinaryOperator.Add || binaryOperator == BinaryOperator.Subtract || binaryOperator == BinaryOperator.Multiply || binaryOperator == BinaryOperator.Divide {
-            liftedCompound: TypeInfo = BuiltInTypes.Unknown
-            if TryLiftedBinaryResult(binaryOperator, targetType, valueType, out liftedCompound) {
-                return liftedCompound
-            }
-
-            return ArithmeticResult(targetType, valueType, operatorExpression)
+        if IsArithmetic(binaryOperator) || IsShift(binaryOperator) || binaryOperator == BinaryOperator.BitwiseAnd || binaryOperator == BinaryOperator.BitwiseOr || binaryOperator == BinaryOperator.BitwiseXor {
+            return PlainOperatorResult(targetType, valueType, operatorExpression)
         }
 
         return BuiltInTypes.Unknown
@@ -1179,11 +1174,13 @@ class AnalyzerOperatorExpressions {
         }
 
         resolved := declarationsValue.ResolveDeclaredAlias(operandType)
-        if IsIntegralType(resolved) || IsBitwiseEnumType(resolved) {
+        // C#'s predefined `++`/`--`: every numeric type (the floating types and `decimal` included)
+        // and an enum.
+        if IsNumericType(resolved) || IsBitwiseEnumType(resolved) {
             return operandType
         }
 
-        ReportUnaryOperandMismatch(unaryNode, operandType, "the operand needs an integral numeric value")
+        ReportUnaryOperandMismatch(unaryNode, operandType, "the operand needs a numeric value")
         return BuiltInTypes.Unknown
     }
 
