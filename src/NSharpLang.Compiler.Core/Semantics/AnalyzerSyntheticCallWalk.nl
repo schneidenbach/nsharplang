@@ -230,6 +230,11 @@ class AnalyzerSyntheticCallWalk {
             return AnalyzerOverloadSpecificity.RightIsBetter
         }
 
+        leftParameterIndexByArgument: int[] = new int[0]
+        rightParameterIndexByArgument: int[] = new int[0]
+        TryGetScoringPlacement(left, call, argTypes, out leftParameterIndexByArgument)
+        TryGetScoringPlacement(right, call, argTypes, out rightParameterIndexByArgument)
+
         verdicts := new List<int>()
         index := 0
         while index < leftComparisons.Length && index < rightComparisons.Length {
@@ -267,6 +272,19 @@ class AnalyzerSyntheticCallWalk {
                 assignability.IsAssignable(rightExpected, leftExpected),
                 assignability.IsAssignable(leftExpected, rightExpected)
             ))
+
+            if currentIndex < call.Arguments.Count && TypeInfoIdentityFacts.AreEqual(leftExpected, rightExpected) {
+                leftParameterIndex := leftParameterIndexByArgument[currentIndex]
+                rightParameterIndex := rightParameterIndexByArgument[currentIndex]
+                directionPreference := AnalyzerOverloadFacts.CompareInputParameterPreference(
+                    AnalyzerOverloadFacts.SyntheticParameterModifier(left, leftParameterIndex),
+                    AnalyzerOverloadFacts.SyntheticParameterModifier(right, rightParameterIndex),
+                    call.Arguments[currentIndex].Modifier
+                )
+                if directionPreference != AnalyzerOverloadSpecificity.NeitherIsBetter {
+                    verdicts.Add(directionPreference)
+                }
+            }
         }
 
         conversionVerdict := AnalyzerOverloadSpecificity.FoldArgumentVerdicts(verdicts)
@@ -428,6 +446,13 @@ class AnalyzerSyntheticCallWalk {
             parameterIndex := parameterIndexByArgument[currentArgument]
             if parameterIndex < 0 || parameterIndex >= expectedCount {
                 continue
+            }
+
+            if !AnalyzerOverloadFacts.IsSyntheticArgumentModifierApplicable(
+                AnalyzerOverloadFacts.SyntheticParameterModifier(functionType, parameterIndex),
+                call.Arguments[currentArgument].Modifier
+            ) {
+                return -1
             }
 
             comparison := binder.GetArgumentComparisonTypes(functionType, call, argTypes, currentArgument, parameterIndex, paramsParameterIndex, parameterStartIndex, genericBindings)
@@ -708,6 +733,35 @@ class AnalyzerSyntheticCallWalk {
             }
         }
 
+        return bindings
+    }
+
+    // The receiver-only half of generic inference for a selected extension invocation. This is
+    // used when the compiler needs the closed method identity itself (for example, a pattern-based
+    // GetAwaiter call): no positional arguments exist to contribute bounds, so reuse the same
+    // receiver matcher and bound collector that extension applicability uses.
+    func InferReceiverTypeBindings(functionType: FunctionTypeInfo, receiverType: TypeInfo): Dictionary<string, TypeInfo>? {
+        if functionType == null || receiverType == null || !functionType.SourceHasReceiverParameter {
+            return null
+        }
+        typeParameters := functionType.TypeParameters
+        sourceParameterTypes := functionType.SourceParameterTypes
+        if typeParameters == null || typeParameters.Count == 0 || sourceParameterTypes == null || sourceParameterTypes.Count == 0 {
+            return null
+        }
+
+        let matchedReceiverType: TypeInfo? = null
+        bindings := new Dictionary<string, TypeInfo>()
+        if !binder.TryInferReceiverParameterBindings(
+            sourceParameterTypes[0],
+            receiverType,
+            typeParameters,
+            typeResolver,
+            out matchedReceiverType,
+            out bindings
+        ) || matchedReceiverType == null {
+            return null
+        }
         return bindings
     }
 

@@ -8,9 +8,8 @@ class ColumnarInterpolationPart {
     IsHole: bool
     Text: string
     Format: string?
-    // Where a hole's expression text starts inside the literal (the character after its `{`), so a
-    // consumer can place the hole back at its position in the source file; -1 for literal text.
-    Start: int
+    // A hole's expression start in the literal, or -1 for text.
+    SourceOffset: int
 }
 
 class ColumnarInterpolationSplitter {
@@ -20,9 +19,9 @@ class ColumnarInterpolationSplitter {
         texts := new string[](capacity)
         formats := new string[](capacity)
         formatFlags := new int[](capacity)
-        starts := new int[](capacity)
+        sourceOffsets := new int[](capacity)
 
-        count := ColumnarInterpolatedStringParts(literal, kinds, texts, formats, formatFlags, starts)
+        count := ColumnarInterpolatedStringParts(literal, kinds, texts, formats, formatFlags, sourceOffsets)
         if count < 0 {
             return false
         }
@@ -33,7 +32,7 @@ class ColumnarInterpolationSplitter {
                 IsHole: kinds[i] == 1,
                 Text: texts[i],
                 Format: formats[i],
-                Start: starts[i]
+                SourceOffset: sourceOffsets[i]
             }
 
             if formatFlags[i] == 0 {
@@ -47,7 +46,7 @@ class ColumnarInterpolationSplitter {
         return true
     }
 
-    static func ColumnarInterpolatedStringParts(literal: string, outKinds: int[], outTexts: string[], outFormats: string[], outFormatFlags: int[], outStarts: int[]): int {
+    static func ColumnarInterpolatedStringParts(literal: string, outKinds: int[], outTexts: string[], outFormats: string[], outFormatFlags: int[], outSourceOffsets: int[]): int {
         if literal.Length < 3 {
             return -1
         }
@@ -142,7 +141,7 @@ class ColumnarInterpolationSplitter {
                 }
 
                 if text.Length > 0 {
-                    partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outStarts, partCount, 0, text.ToString(), "", 0, -1)
+                    partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 0, text.ToString(), "", 0, -1)
                     if partCount < 0 {
                         return -1
                     }
@@ -155,7 +154,7 @@ class ColumnarInterpolationSplitter {
                     formatText = literal.Substring(formatStart, formatLength)
                 }
 
-                partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outStarts, partCount, 1, literal.Substring(exprStart, exprLength), formatText, hasFormat, exprStart)
+                partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 1, literal.Substring(exprStart, exprLength), formatText, hasFormat, exprStart)
                 if partCount < 0 {
                     return -1
                 }
@@ -189,7 +188,7 @@ class ColumnarInterpolationSplitter {
         }
 
         if text.Length > 0 {
-            partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outStarts, partCount, 0, text.ToString(), "", 0, -1)
+            partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 0, text.ToString(), "", 0, -1)
             if partCount < 0 {
                 return -1
             }
@@ -198,7 +197,7 @@ class ColumnarInterpolationSplitter {
         return partCount
     }
 
-    static func EmitColumnarInterpolatedStringPart(outKinds: int[], outTexts: string[], outFormats: string[], outFormatFlags: int[], outStarts: int[], partCount: int, kind: int, text: string, format: string, hasFormat: int, start: int): int {
+    static func EmitColumnarInterpolatedStringPart(outKinds: int[], outTexts: string[], outFormats: string[], outFormatFlags: int[], outSourceOffsets: int[], partCount: int, kind: int, text: string, format: string, hasFormat: int, sourceOffset: int): int {
         if partCount < 0 {
             return -1
         }
@@ -219,7 +218,7 @@ class ColumnarInterpolationSplitter {
             return -1
         }
 
-        if partCount >= outStarts.Length {
+        if partCount >= outSourceOffsets.Length {
             return -1
         }
 
@@ -227,7 +226,7 @@ class ColumnarInterpolationSplitter {
         outTexts[partCount] = text
         outFormats[partCount] = format
         outFormatFlags[partCount] = hasFormat
-        outStarts[partCount] = start
+        outSourceOffsets[partCount] = sourceOffset
         return partCount + 1
     }
 

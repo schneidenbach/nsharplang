@@ -2,6 +2,7 @@ namespace NSharpLang.FreeFunctionOverloads
 
 import System
 import System.Collections.Generic
+import System.Threading.Tasks
 
 // #294: a call into a top-level overload group runs the BEST applicable overload, not the first
 // declared one, wherever the call is written.
@@ -194,4 +195,21 @@ test "a one-letter call with one argument splits as an interpolation hole" {
     one := 1
     assert $"{U(one)}" == "2"
     assert $"[{U(one)}]" == "[2]"
+}
+
+
+async func AwaitedWidenInput(): Task<int> {
+    await Task.Yield()
+    return 1
+}
+
+async func WidenAfterAwait(): Task<string> {
+    input := await AwaitedWidenInput()
+    first := Widen(await AwaitedWidenInput())
+    return $"{first}/{Widen(input)}/{await AwaitedWidenInput()}/{Widen(2L)}"
+}
+
+test "async overload calls keep their analyzer bindings across awaits and interpolation holes" {
+    result := WidenAfterAwait().GetAwaiter().GetResult()
+    assert result == "int/int/1/long", result
 }
