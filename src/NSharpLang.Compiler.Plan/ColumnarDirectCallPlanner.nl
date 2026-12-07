@@ -2873,21 +2873,40 @@ class ColumnarDirectCallPlanner {
     }
 
     // Where the analyzer records a member-access callee's binding: the `.` (or the `?` of `?.`) in
-    // front of the member name, the token the member-access expression is anchored on. The node keeps
-    // the member name's offset, so the separator is found by stepping back over the whitespace
-    // between them.
+    // front of the member name, the token the member-access expression is anchored on. The node
+    // keeps the member name's offset. A comment in the gap requires lexing the receiver-to-name
+    // span so a dot in the comment cannot be mistaken for the separator.
     static func MemberAccessDotOffset(nodes: ColumnarNodeTable, source: string, memberAccess: int): int {
-        position := nodes.ValueStart(memberAccess) - 1
+        memberStart := nodes.ValueStart(memberAccess)
+        position := memberStart - 1
         while position >= 0 && Char.IsWhiteSpace(source[position]) {
             position = position - 1
         }
-        if position < 0 || source[position] != '.' {
+        if position >= 0 && source[position] == '.' {
+            if position > 0 && source[position - 1] == '?' {
+                return position - 1
+            }
+            return position
+        }
+        if nodes.ChildCount(memberAccess) != 1 {
             return -1
         }
-        if position > 0 && source[position - 1] == '?' {
-            return position - 1
+        receiver := nodes.Child(memberAccess, 0)
+        receiverEnd := nodes.SpanStart(receiver) + nodes.SpanLength(receiver)
+        if receiverEnd < 0 || receiverEnd >= memberStart {
+            return -1
         }
-        return position
+        between := source.Substring(receiverEnd, memberStart - receiverEnd)
+        lexer := new Lexer(between)
+        for token in lexer.Tokenize() {
+            if token.Type == TokenType.Dot || token.Type == TokenType.QuestionDot {
+                offset := 0
+                if CodeIntelligenceTextUtilities.TryGetEditorOffset(between, token.Line - 1, token.Column - 1, out offset) {
+                    return receiverEnd + offset
+                }
+            }
+        }
+        return -1
     }
 
     // Where the analyzer records a generic callee's binding: the callee EXPRESSION inside the

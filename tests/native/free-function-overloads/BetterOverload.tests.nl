@@ -41,6 +41,37 @@ test "receiver-style calls compare the receiver" {
     two := 2L
     assert one.Tagged() == "int-ext"
     assert two.Tagged() == "long-ext"
+    assert one /* receiver */ . /* method.name */ Tagged() == "int-ext"
+}
+
+interface IReceiverShape {
+}
+
+class ReceiverShape : BaseShape, IReceiverShape {
+}
+
+func ShapeLabel(this _shape: BaseShape): string => "base"
+func ShapeLabel(this _shape: ReceiverShape): string => "concrete"
+func ReverseShapeLabel(this _shape: ReceiverShape): string => "concrete"
+func ReverseShapeLabel(this _shape: BaseShape): string => "base"
+func InterfaceShapeLabel(this _shape: IReceiverShape): string => "interface"
+func InterfaceShapeLabel(this _shape: ReceiverShape): string => "concrete"
+
+class ReceiverShapeCaller {
+    func Label(shape: ReceiverShape): string => shape.ShapeLabel()
+}
+
+test "inherited member lookup leaves receiver overload selection to the original type" {
+    concrete := new ReceiverShape()
+    baseShape: BaseShape = concrete
+    interfaceShape: IReceiverShape = concrete
+    assert concrete.ShapeLabel() == "concrete"
+    assert concrete.ReverseShapeLabel() == "concrete"
+    assert baseShape.ShapeLabel() == "base"
+    assert baseShape.ReverseShapeLabel() == "base"
+    assert concrete.InterfaceShapeLabel() == "concrete"
+    assert interfaceShape.InterfaceShapeLabel() == "interface"
+    assert new ReceiverShapeCaller().Label(concrete) == "concrete"
 }
 
 class TaggedCaller {

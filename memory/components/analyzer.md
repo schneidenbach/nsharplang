@@ -2809,7 +2809,10 @@ narrow the pool to candidates of that arity (`m<int>(2)` against `m<T>` and `m(i
 one, never NL207), and a receiver-style call (`x.tag()` on `tag(this _: long)` / `tag(this _: int)`)
 compares the RECEIVER as one more argument, so the exact receiver wins instead of NL414; the receiver
 also counts in the generic-parameter cost and the written-signature tie-break, so `1.tag()` against
-`tag<T>(this _: T)` and `tag(this _: int)` picks the non-generic one. The choice is
+`tag<T>(this _: T)` and `tag(this _: int)` picks the non-generic one. Inherited member lookup
+searches base classes and interfaces for members before collecting extensions against the
+original receiver. Resolving extensions during the base walk would hide candidates specific
+to the derived receiver before overload comparison. The choice is
 recorded at the callee's position (the dot for a receiver-style call) and the emitter reads it back:
 the columnar planner's sibling facts carry a `ColumnarSiblingOverloadSelector` for every overloaded
 name, `ColumnarFragmentBindings.TryGetSiblingCallableAt` selects by callee offset and refuses to

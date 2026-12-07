@@ -206,6 +206,12 @@ class AnalyzerMemberResolution {
     // deciding whether that declaration hides the inherited group. Zero means that no explicit
     // arity was supplied and keeps the ordinary member read unchanged.
     func ResolveMember(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool, inheritedProtectedAccess: bool, writtenTypeArgumentCount: int): TypeInfo {
+        return ResolveMemberCore(objectType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, true)
+    }
+
+    // Base lookup searches inherited members only. Extensions are selected once, against the
+    // original receiver, after the whole inherited surface has been searched.
+    func ResolveMemberCore(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool, inheritedProtectedAccess: bool, writtenTypeArgumentCount: int, allowExtensions: bool): TypeInfo {
         current: TypeInfo = objectType
 
         oblivious := current as ObliviousTypeInfo
@@ -497,7 +503,7 @@ class AnalyzerMemberResolution {
             }
 
             // Nothing on the metadata surface; the extension surface still sees the SOURCE receiver.
-            return extensionMethodResolution.TryResolveExtensionMethod(extensionReceiverType, memberName, currentTypeName)
+            return ResolveExtensionIfAllowed(extensionReceiverType, memberName, currentTypeName, allowExtensions)
         }
 
         // A DECLARED SHAPE'S OWN MEMBERS. Value members before function members, then the primary
@@ -579,7 +585,7 @@ class AnalyzerMemberResolution {
 
             declaredBaseType := sourceShape.BaseType
             if declaredBaseType != null {
-                baseMember := ResolveMember(declaredBaseType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount)
+                baseMember := ResolveMemberCore(declaredBaseType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, false)
                 if !BuiltInTypes.IsUnknown(baseMember) {
                     return baseMember
                 }
@@ -591,7 +597,7 @@ class AnalyzerMemberResolution {
             // walk is a full re-resolution per base, in written order, exactly as the base-class walk
             // above is, so generic substitution and the base's OWN bases are carried along.
             for baseInterface2 in sourceShape.BaseInterfaces {
-                baseInterfaceMember := ResolveMember(baseInterface2, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount)
+                baseInterfaceMember := ResolveMemberCore(baseInterface2, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, false)
                 if !BuiltInTypes.IsUnknown(baseInterfaceMember) {
                     return baseInterfaceMember
                 }
@@ -679,7 +685,7 @@ class AnalyzerMemberResolution {
                 return BuiltInTypes.Object
             }
 
-            return extensionMethodResolution.TryResolveExtensionMethod(current, memberName, currentTypeName)
+            return ResolveExtensionIfAllowed(current, memberName, currentTypeName, allowExtensions)
         }
 
         // A DECLARED UNION ANSWERS WITH ITSELF for every name: the arms are resolved by the match
@@ -714,7 +720,14 @@ class AnalyzerMemberResolution {
             }
         }
 
-        return extensionMethodResolution.TryResolveExtensionMethod(extensionReceiverType, memberName, currentTypeName)
+        return ResolveExtensionIfAllowed(extensionReceiverType, memberName, currentTypeName, allowExtensions)
+    }
+
+    func ResolveExtensionIfAllowed(receiverType: TypeInfo, memberName: string, currentTypeName: string?, allowExtensions: bool): TypeInfo {
+        if !allowExtensions {
+            return BuiltInTypes.Unknown
+        }
+        return extensionMethodResolution.TryResolveExtensionMethod(receiverType, memberName, currentTypeName)
     }
 
     static func MethodGroupHasArity(member: TypeInfo, arity: int): bool {
