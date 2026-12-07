@@ -139,6 +139,7 @@ These are not style rules; style is `nlc format`'s job and produces no diagnosti
 | [`NL350`](./NL350.md) | A value returned from an iterator. |
 | [`NL351`](./NL351.md) | A `yield` or `await` inside a `lock` statement. |
 | [`NL352`](./NL352.md) | An `await` inside a catch filter. |
+| [`NL353`](./NL353.md) | A member that hides an inherited virtual member instead of overriding it (warning). |
 
 ## Calls — `NL4xx`
 

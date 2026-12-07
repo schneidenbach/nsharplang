@@ -15552,21 +15552,24 @@ test "020 s33 analyzer clean source: `DuckInterface_StructImplementsInterface_Va
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s33 analyzer clean source: `DuckInterface_RecordImplementsInterface_Valid` parses to 1 interface + 1 record + 2 functions and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_RecordImplementsInterface_Valid)" {
+test "020 s33 analyzer clean source: `DuckInterface_RecordImplementsInterface_Valid` parses to 1 interface + 1 record + 2 functions and BOTH routes report NO ERROR — only the `NL353` WARNING that the record's `func ToString()` hides `object.ToString()` instead of overriding it (GitHub #302); the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_RecordImplementsInterface_Valid)" {
     source := "\n            duck interface IPrintable {\n                func ToString(): string\n            }\n\n            record Person {\n                Name: string\n                Age: int\n\n                func ToString(): string {\n                    return Name\n                }\n            }\n\n            func Print(p: IPrintable) {\n            }\n\n            func Main() {\n                person := new Person { Name: \"John\", Age: 30 }\n                Print(person)\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=0;InterfaceDeclaration:IPrintable;RecordDeclaration:Person;FunctionDeclaration:Print;FunctionDeclaration:Main;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
+    // The plain route anchors the member at its `func` keyword (column 17); the rich route reads the
+    // source and moves it onto the name, as every member-name report does.
+    assert AcCensus(analysis) == "NL353:HidesInheritedMember@10:17+8;"
     assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcErrorCount(analysis) == 1
+    assert AcCodeErrorCount(analysis, "HidesInheritedMember") == 0
+    assert AcRow(analysis, 1) == "<no-such-error>"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
+    assert AcCensus(rich) == "NL353:HidesInheritedMember@10:22+8;"
     assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcErrorCount(rich) == 1
+    assert AcRow(rich, 1) == "<no-such-error>"
 }
 
 test "020 s33 analyzer clean source: `DuckInterface_MultipleMethodsAllImplemented_Valid` parses to 1 interface + 1 class + 2 functions and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_MultipleMethodsAllImplemented_Valid)" {

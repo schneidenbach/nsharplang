@@ -450,6 +450,9 @@ class AnalyzerTypeDeclarations {
         ValidateInterfaceImplementations(state)
         state.OwnerType = OwnerTypeFor(state)
         DeclareNestedTypesInCurrentScope(state.OwnerType)
+        // AFTER the nested types are declared: the hide check resolves parameter types, and a
+        // parameter naming a nested type must find it — not a metadata type of the same spelling.
+        WarnHiddenInheritedMembers(state)
         if state.Form == 3 {
             state.Phase = 6
             return null
@@ -3413,6 +3416,281 @@ class AnalyzerTypeDeclarations {
         }
 
         return ClassifyOverridePropertySetter(shape.BaseType, name, depth + 1)
+    }
+
+    // ---- a member that silently hides an inherited virtual one (NL353) ----------------------------
+    //
+    // `func ToString(): string` WITHOUT `override` DECLARES A NEW METHOD BESIDE `object.ToString`, it
+    // does not replace it. Every caller that reaches the value through `object`, an interface, string
+    // interpolation, `Dictionary<K, V>` or a base-class reference still dispatches to the inherited
+    // slot, so the member the author wrote runs only when the static type is exactly the declaring
+    // type — `Equals`/`GetHashCode` written this way leave hashing and equality on reference identity
+    // while looking customised. C# reports the same declaration as CS0114; N# has no `new` modifier
+    // to say "I meant to hide it", so the only sentence worth writing is the one that names
+    // `override`.
+    //
+    // IT IS A WARNING, NOT AN ERROR, exactly as CS0114 is: the program is well-formed and does what
+    // the metadata says, and a hide can be deliberate when the base member is unrelated. It never
+    // fires on an interface — an interface member declares a contract, not a slot of its own — nor on
+    // a `static` member, which has no slot to hide. A form with no written base (a struct, a record, a
+    // union, a base-less class) walks to `object`; a struct's real base `ValueType` overrides the same
+    // three slots, so the walk names the same members either way.
+    //
+    // A FUNCTION HIDES ONLY ON AN EXACT SIGNATURE MATCH. `func Equals(other: Point): bool` is the
+    // ordinary `IEquatable<Point>` overload beside `object.Equals(object?)` and hides nothing, so the
+    // parameter list is compared type by type, and a parameter this owner cannot resolve answers "no
+    // match" — the warning is silent whenever it cannot be sure.
+    func WarnHiddenInheritedMembers(state: TypeDeclarationState) {
+        members := TypeMembers(state)
+        if members == null || state.Form == 3 {
+            return
+        }
+
+        declaredBase := DeclaredBaseTypeFor(state)
+        for member in members {
+            function := member as FunctionDeclaration
+            if function != null {
+                if !HasOverrideModifier(function.Modifiers) {
+                    WarnIfFunctionHidesInheritedVirtual(state, declaredBase, function)
+                }
+
+                continue
+            }
+
+            property := member as PropertyDeclaration
+            if property != null {
+                if !HasOverrideModifier(property.Modifiers) {
+                    WarnIfPropertyHidesInheritedVirtual(state, declaredBase, property.Name, Convert.ToInt32(property.Modifiers), spansValue.GetPropertyNameDiagnosticSpan(property))
+                }
+
+                continue
+            }
+
+            field := member as FieldDeclaration
+            if field != null && !HasOverrideModifier(field.Modifiers) && MemberStorageRules.IsAutoPropertyField(state.Declaration, field) {
+                WarnIfPropertyHidesInheritedVirtual(state, declaredBase, field.Name, Convert.ToInt32(field.Modifiers), spansValue.GetFieldNameDiagnosticSpan(field))
+            }
+        }
+    }
+
+    func WarnIfFunctionHidesInheritedVirtual(state: TypeDeclarationState, declaredBase: TypeInfo?, function: FunctionDeclaration) {
+        if state.Form == 3 {
+            return
+        }
+
+        modifierBits := Convert.ToInt32(function.Modifiers)
+        if (modifierBits & Convert.ToInt32(Modifiers.Static)) != 0 {
+            return
+        }
+
+        typeParameters := function.TypeParameters
+        if typeParameters != null && typeParameters.Count > 0 {
+            return
+        }
+
+        parameterTypes := new List<TypeInfo>()
+        for parameter in function.Parameters {
+            if parameter.Modifier != NSharpLang.Compiler.Ast.ParameterModifier.None {
+                return
+            }
+
+            resolved := QuietlyResolveMemberType(parameter.Type)
+            if resolved == null {
+                return
+            }
+
+            parameterTypes.Add(resolved)
+        }
+
+        hidden := FindHiddenVirtualMethod(InheritedClassBase(declaredBase), function.Name, parameterTypes, 0)
+        if hidden == null {
+            return
+        }
+
+        span := spansValue.GetFunctionNameDiagnosticSpan(function)
+        diagnosticsValue.Warn(ErrorCode.HidesInheritedMember, "'" + function.Name + "' hides the inherited virtual member '" + hidden + "' instead of overriding it, so calls through a base type or 'object' never reach it", span.Line, span.Column, "Write 'override func " + function.Name + "(…)' to replace the inherited member. If a separate member is what you want, give it another name.", span.Length)
+    }
+
+    // A PROPERTY HIDES BY NAME, the way the CLR binds a property override by name and accessor
+    // signature: `Message: string => …` on an `Exception` subclass is read through `Exception` by
+    // every logger, `catch` handler and `ToString()` in the runtime, and all of them see the base text.
+    func WarnIfPropertyHidesInheritedVirtual(state: TypeDeclarationState, declaredBase: TypeInfo?, name: string, modifierBits: int, span: DiagnosticSpan) {
+        if state.Form == 3 || (modifierBits & Convert.ToInt32(Modifiers.Static)) != 0 {
+            return
+        }
+
+        if ClassifyOverridePropertyTarget(InheritedClassBase(declaredBase), name, 0) != 1 {
+            return
+        }
+
+        diagnosticsValue.Warn(ErrorCode.HidesInheritedMember, "'" + name + "' hides the inherited virtual property '" + name + "' instead of overriding it, so reads through a base type never reach it", span.Line, span.Column, "Write 'override " + name + ": <type> => …' to replace the inherited property. If a separate property is what you want, give it another name.", span.Length)
+    }
+
+    // THE CLASS CHAIN, NOT THE IMPLEMENTS LIST. The parser hands a class's FIRST `:` entry to the
+    // base-class slot whatever it names, so `class Converter: IYamlTypeConverter` arrives with an
+    // interface there. Implementing an interface member is not hiding anything — its methods are
+    // abstract slots the class fills — so an interface in that slot means the class inherits from
+    // `object`, which is what `null` walks to.
+    static func InheritedClassBase(declaredBase: TypeInfo?): TypeInfo? {
+        if declaredBase != null && IsInterfaceType(declaredBase) {
+            return null
+        }
+
+        return declaredBase
+    }
+
+    func QuietlyResolveMemberType(reference: TypeReference): TypeInfo? {
+        mark := diagnosticsValue.ErrorCount
+        resolved := typeResolverValue.ResolveType(reference)
+        diagnosticsValue.RollbackErrorsTo(mark)
+        if BuiltInTypes.IsUnknown(resolved) {
+            return null
+        }
+
+        return resolved
+    }
+
+    // The display name of the virtual, non-final base method this signature would hide, or null.
+    // The walk mirrors `ClassifyOverrideTarget`: source shapes first, then metadata, then `object`.
+    func FindHiddenVirtualMethod(candidate: TypeInfo?, name: string, parameterTypes: List<TypeInfo>, depth: int): string? {
+        if depth > 24 {
+            return null
+        }
+
+        if candidate == null {
+            return FindHiddenReflectionMethod(typeof(object), name, parameterTypes)
+        }
+
+        if BuiltInTypes.IsUnknown(candidate) {
+            return null
+        }
+
+        reflectionType := candidate as ReflectionTypeInfo
+        if reflectionType != null {
+            return FindHiddenReflectionMethod(reflectionType.Type, name, parameterTypes)
+        }
+
+        shape := new AnalyzerSourceMemberShape()
+        if !declarationContextValue.TryGetSourceMemberShape(candidate, null, out shape) {
+            return null
+        }
+
+        for declared in shape.DeclaredMembers {
+            if declared.Kind == DeclaredMemberKind.Function && declared.Name == name && SourceParametersMatch(declared, parameterTypes) {
+                if declared.IsOverridable {
+                    return TypeMismatchDisplay.Display(candidate) + "." + name + "(" + DisplayParameterList(parameterTypes) + ")"
+                }
+
+                return null
+            }
+        }
+
+        if shape.BaseType == null && WritesUnresolvedBase(candidate) {
+            return null
+        }
+
+        return FindHiddenVirtualMethod(shape.BaseType, name, parameterTypes, depth + 1)
+    }
+
+    func SourceParametersMatch(declared: DeclaredMemberInfo, parameterTypes: List<TypeInfo>): bool {
+        declaredTypes := declared.ParameterTypes
+        if declaredTypes == null || declaredTypes.Length != parameterTypes.Count {
+            return false
+        }
+
+        index := 0
+        while index < declaredTypes.Length {
+            resolved := QuietlyResolveMemberType(declaredTypes[index])
+            if resolved == null || TypeMismatchDisplay.Display(resolved) != TypeMismatchDisplay.Display(parameterTypes[index]) {
+                return false
+            }
+
+            index = index + 1
+        }
+
+        return true
+    }
+
+    static func FindHiddenReflectionMethod(clrType: Type, name: string, parameterTypes: List<TypeInfo>): string? {
+        flags := BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance
+        for method in clrType.GetMethods(flags) {
+            if method.Name != name || method.IsSpecialName || method.IsGenericMethodDefinition || !method.IsVirtual || method.IsFinal {
+                continue
+            }
+
+            if ReflectionParametersMatch(method.GetParameters(), parameterTypes) {
+                declaring := method.DeclaringType
+                owner := name
+                if declaring != null {
+                    owner = ClrOwnerDisplay(declaring) + "." + name
+                }
+
+                return owner + "(" + DisplayParameterList(parameterTypes) + ")"
+            }
+        }
+
+        return null
+    }
+
+    // `object`'s members are named the way a reader writes them; any other CLR type by its short name.
+    static func ClrOwnerDisplay(declaring: Type): string {
+        if declaring.FullName == "System.Object" {
+            return "object"
+        }
+
+        return declaring.Name
+    }
+
+    static func ReflectionParametersMatch(parameters: ParameterInfo[], parameterTypes: List<TypeInfo>): bool {
+        if parameters.Length != parameterTypes.Count {
+            return false
+        }
+
+        index := 0
+        while index < parameters.Length {
+            parameterType := parameters[index].ParameterType
+            if parameterType.IsByRef {
+                return false
+            }
+
+            ours := ClrTypeFor(parameterTypes[index])
+            if ours == null || ours.FullName != parameterType.FullName {
+                return false
+            }
+
+            index = index + 1
+        }
+
+        return true
+    }
+
+    // The CLR type a parameter's TypeInfo stands for, or null when it has none this owner can name.
+    // A nullable REFERENCE type is the same CLR type as its inner type — `object?` is `object` — so
+    // the annotation is looked through; a nullable VALUE type stays `Nullable<T>`.
+    static func ClrTypeFor(candidate: TypeInfo): Type? {
+        reflectionType := candidate as ReflectionTypeInfo
+        if reflectionType != null {
+            return reflectionType.Type
+        }
+
+        nullableType := candidate as NullableTypeInfo
+        if nullableType != null {
+            inner := ClrTypeFor(nullableType.InnerType)
+            if inner != null && !inner.IsValueType {
+                return inner
+            }
+        }
+
+        return AnalyzerWellKnownTypeFacts.BuiltInRuntimeClrType(candidate)
+    }
+
+    static func DisplayParameterList(parameterTypes: List<TypeInfo>): string {
+        parts := new List<string>()
+        for parameterType in parameterTypes {
+            parts.Add(TypeMismatchDisplay.Display(parameterType))
+        }
+
+        return string.Join(", ", parts)
     }
 
     // A GET-ONLY OVERRIDE LEAVES AN ABSTRACT SETTER UNFILLED. Overriding only the getter of a

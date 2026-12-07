@@ -145,6 +145,16 @@ test "NL352 is a build-blocking compiler diagnostic for await in catch filters" 
     assert descriptor.BlocksBuildByDefault
 }
 
+test "NL353 is a NON-blocking compiler warning, as C#'s CS0114 is" {
+    descriptor := DiagnosticCatalog.EmptyDescriptor()
+    assert DiagnosticCatalog.TryGetDescriptor("NL353", out descriptor)
+    assert descriptor.Source == DiagnosticSource.Compiler
+    assert descriptor.Category == DiagnosticCategory.Semantic
+    assert descriptor.DefaultSeverity == DiagnosticSeverity.Warning
+    assert !descriptor.BlocksBuildByDefault
+    assert descriptor.Title == "Hides Inherited Member"
+}
+
 test "NL416 is a build-blocking compiler FUNCTION error for an entry point the runtime refuses" {
     descriptor := DiagnosticCatalog.EmptyDescriptor()
     assert DiagnosticCatalog.TryGetDescriptor("NL416", out descriptor)
@@ -204,9 +214,9 @@ test "EVERY code is distinct, and the catalog is exactly its two builders" {
     // generic interface named without the arguments the implements list writes), NL933 (an attribute
     // outside its AttributeUsage targets), NL934 (an attribute repeated without AllowMultiple) and
     // NL935 (an attribute at a position N# has none — a target prefix), NL936 (a project with no
-    // non-test source file to build) and NL416 (a `main` whose signature the runtime refuses as an
-    // entry point).
-    assert codes.Count == 119
+    // non-test source file to build), NL353 (a member that hides an inherited virtual one instead of
+    // overriding it) and NL416 (a `main` whose signature the runtime refuses as an entry point).
+    assert codes.Count == 120
 
     duplicates := 0
     outer := 0
@@ -226,7 +236,7 @@ test "EVERY code is distinct, and the catalog is exactly its two builders" {
     assert duplicates == 0
 
     // The builders, counted where they are OBSERVABLE: the linter rows are the ones sourced to the
-    // linter, the rest are the compiler's. 109 + 10 = 119, so nothing is uncounted or double-counted.
+    // linter, the rest are the compiler's. 110 + 10 = 120, so nothing is uncounted or double-counted.
     //
     // The performance and AOT categories are asserted at ZERO, not omitted. A row in either one is
     // a row for a rule this compiler does not produce - that is exactly how NL950-954 and NL960-963
@@ -238,7 +248,7 @@ test "EVERY code is distinct, and the catalog is exactly its two builders" {
     assert linterRows == 10
     assert performanceRows == 0
     assert aotRows == 0
-    assert compilerRows == 109
+    assert compilerRows == 110
     assert compilerRows + linterRows == codes.Count
 }
 

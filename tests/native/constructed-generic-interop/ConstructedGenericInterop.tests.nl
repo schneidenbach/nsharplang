@@ -51,7 +51,7 @@ struct Outcome<TOk, TErr>: IEquatable<Outcome<TOk, TErr>> {
         return true
     }
 
-    func GetHashCode(): int {
+    override func GetHashCode(): int {
         if state == 1 {
             return HashCode.Combine(state, ok)
         }

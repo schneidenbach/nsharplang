@@ -694,6 +694,12 @@ class Dog : Animal {
 }
 ```
 
+`override` is what replaces the inherited slot. A method with the same name and parameters but no
+`override` — most often `func ToString(): string` or `func Equals(other: object?): bool` — declares a
+**second** method beside the inherited one: string interpolation, a `Dictionary` key and any call
+through the base type or `object` still reach the original. N# warns about that with
+[NL353](./errors/NL353.md).
+
 ### A base from a referenced assembly
 
 The `:` clause may name a type the CLR already holds. It states a fact about your type: a `Names`
@@ -2451,7 +2457,7 @@ struct Outcome<TOk, TErr>: IEquatable<Outcome<TOk, TErr>> {
         return EqualityComparer<TOk>.Default.Equals(ok, other.ok)
     }
 
-    func GetHashCode(): int {
+    override func GetHashCode(): int {
         return HashCode.Combine(state, ok)
     }
 }
@@ -2492,7 +2498,7 @@ struct Plain: IEquatable<Plain> {
     tag: string
 
     func Equals(other: Plain): bool => value == other.value
-    func GetHashCode(): int => value
+    override func GetHashCode(): int => value
 }
 
 class Item: IComparable<Item> {

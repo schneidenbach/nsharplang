@@ -1200,13 +1200,12 @@ internal sealed class PlaygroundRunner {
     }
 }
 
+// The message goes to the BASE constructor, so `Exception.Message` — what a `catch` clause, a logger
+// and `ToString()` read — is this text. A bare `Message: string =>` member here only hid it (NL353).
 internal sealed class PlaygroundRunUnsupportedException: Exception {
     Code: string
-    private messageValue: string
-    Message: string => messageValue
 
-    constructor(code: string, message: string) {
+    constructor(code: string, message: string): base(message) {
         Code = code
-        messageValue = message
     }
 }
