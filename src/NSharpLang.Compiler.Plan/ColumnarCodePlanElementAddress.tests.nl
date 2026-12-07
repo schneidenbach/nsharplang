@@ -21,7 +21,11 @@ func ElementAddressPlan(arrayType: Type, elementOperand: Type, consumeWithTicks:
         if ticks == null {
             throw new InvalidOperationException("TimeSpan.Ticks was not found.")
         }
-        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(ticks.GetGetMethod()))
+        getter := ticks.GetGetMethod()
+        if getter == null {
+            throw new InvalidOperationException("TimeSpan.Ticks has no getter.")
+        }
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(getter))
     } else {
         plan.AppendTypeInstruction(ColumnarCodePlanContract.Ldobj(), plan.AddType(elementOperand))
         resultType = elementOperand
