@@ -54,6 +54,16 @@ sealed class ColumnarIlEmitter {
     // value in a local is not a place names can be lost. `_labeledTypeByVariable` answers what a
     // binding IS; this answers where it CAME FROM, and only one of the two is ever set for a name.
     private readonly _labeledContextByVariable: Dictionary<string, string>
+    // THE TUPLE A LAMBDA LITERAL'S EXPRESSION BODY PRODUCED, keyed by the lambda's node: its CLR type
+    // and the element names the body spelled. `xs.Select(x => (Name: "n", Age: x))` names the
+    // elements of the sequence it returns in the SELECTOR, not in any written type, so a later hop
+    // of the same chain (`.Where(t => t.Age > 1)`, `for t in ...`) finds them here by the type the
+    // value still has.
+    private readonly _lambdaBodyTupleTypes: Dictionary<int, Type>
+    private readonly _lambdaBodyTupleNames: Dictionary<int, string[]>
+    // The initializer an untyped local was bound from, so the chain search above continues through
+    // `q := xs.Select(x => (Name: "n", Age: x))` into `q.First().Name`.
+    private readonly _chainOriginByVariable: Dictionary<string, int>
     // THE PATHS FLOW HAS PROVED PRESENT AT THIS POINT IN THE BODY — the emit-side half of the
     // analyzer's narrowing, and the only thing that lets a `Nullable<T>` read be READ as its `T`.
     // The analyzer rewrites the SYMBOL's type when a guard clause proves a name non-null, and
@@ -548,6 +558,9 @@ sealed class ColumnarIlEmitter {
         _tupleNamesByVariable = new Dictionary<string, string[]>(StringComparer.Ordinal)
         _labeledTypeByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
         _labeledContextByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
+        _lambdaBodyTupleTypes = new Dictionary<int, Type>()
+        _lambdaBodyTupleNames = new Dictionary<int, string[]>()
+        _chainOriginByVariable = new Dictionary<string, int>(StringComparer.Ordinal)
         _narrowedNonNull = new HashSet<string>(StringComparer.Ordinal)
         _preserveNullableNode = -1
         _neverReturningCallStatements = new HashSet<int>()
@@ -1533,6 +1546,176 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
+    // A LAMBDA PARAMETER'S TUPLE ELEMENT NAMES. A parameter is a binding like any other, and the names
+    // its value carries come from the same three places C# reads them from:
+    //   * a WRITTEN parameter type (`(t: (Name: string, Age: int)) => t.Age`) names them itself;
+    //   * a CONTEXTUAL parameter takes the element its call's receiver (or another argument) was
+    //     declared with: `people.Where(t => t.Age > 1)` over `List<(Name: string, Age: int)>` hands
+    //     `t` the very sub-type of that written spelling whose CLR handle the parameter has;
+    //   * a receiver produced by an earlier lambda of the chain hands over the names that lambda's
+    //     body spelled (`xs.Select(x => (Name: "n", Age: x)).Where(t => t.Age > 1)`).
+    // The parameter's CLR type always decides which sub-type is meant; a spelling that does not
+    // resolve to it is never borrowed.
+    private func SeedLambdaParameterTupleNames(bodyEmitter: ColumnarIlEmitter, lambdaIdx: int, parameterNames: string[], parameterTypes: Type[]) {
+        if (parameterNames == null || parameterTypes == null || parameterNames.Length != parameterTypes.Length) {
+            return
+        }
+        callNode := EnclosingCallOfArgument(lambdaIdx)
+        for p := 0; p < parameterNames.Length; p++ {
+            name := parameterNames[p]
+            parameterType := parameterTypes[p]
+            if (name == null || name.Length == 0 || parameterType == null) {
+                continue
+            }
+            // The parameter SHADOWS any enclosing binding of the same name, names and all.
+            bodyEmitter._labeledTypeByVariable.Remove(name)
+            bodyEmitter._tupleNamesByVariable.Remove(name)
+            bodyEmitter._labeledContextByVariable.Remove(name)
+            written := WrittenLambdaParameterTypeText(lambdaIdx, p)
+            if (written != null && ColumnarTupleElementNames.HasAnyName(ColumnarTupleElementNames.Flatten(written))) {
+                bodyEmitter.SeedTupleBinding(name, written, null)
+                continue
+            }
+            if (callNode < 0) {
+                continue
+            }
+            contextualLabeled := ContextualArgumentLabeled(callNode, lambdaIdx, parameterType)
+            if (contextualLabeled != null) {
+                bodyEmitter.SeedTupleBinding(name, contextualLabeled, null)
+                continue
+            }
+            chainNames := LambdaChainTupleNames(ReceiverOfExpressionNode(callNode), parameterType)
+            if (chainNames != null) {
+                bodyEmitter.SeedTupleBinding(name, null, chainNames)
+            }
+        }
+    }
+
+    private func SeedTupleBinding(name: string, labeled: string?, names: string[]?) {
+        tupleNames := names
+        if (labeled != null) {
+            _labeledTypeByVariable[name] = labeled
+            if (tupleNames == null) {
+                tupleNames = ColumnarTupleElementNames.TopLevelNames(labeled)
+            }
+        }
+        if (tupleNames != null) {
+            _tupleNamesByVariable[name] = tupleNames
+        }
+    }
+
+    // The written type of lambda parameter `p`, whitespace removed, or null when it is contextual.
+    private func WrittenLambdaParameterTypeText(lambdaIdx: int, p: int): string? {
+        parameterNode := Child(lambdaIdx, p)
+        parameterSpan := _source.Substring(_nodes.SpanStart(parameterNode), _nodes.SpanLength(parameterNode))
+        colon := parameterSpan.IndexOf(":", StringComparison.Ordinal)
+        if (colon < 0) {
+            return null
+        }
+        written := ColumnarTypeCanonicalizer.RemoveWhitespace(parameterSpan.Substring(colon + 1))
+        if (written.Length == 0) {
+            return null
+        }
+        return written
+    }
+
+    // The call a node is a direct argument of, or -1. The node table records children only, so the
+    // owner is found by scanning for the one call that lists this node after its callee.
+    private func EnclosingCallOfArgument(argumentNode: int): int {
+        nodeCount := _nodes.Kinds.Length
+        for candidate := 0; candidate < nodeCount; candidate++ {
+            if (_nodes.Kind(candidate) != ColumnarExpressionNodeKind.CallExpression) {
+                continue
+            }
+            childCount := _nodes.ChildCount(candidate)
+            for c := 1; c < childCount; c++ {
+                if (Child(candidate, c) == argumentNode) {
+                    return candidate
+                }
+            }
+        }
+        return -1
+    }
+
+    // The written sub-type, of the call's receiver or of another argument, whose CLR handle is the
+    // parameter's type.
+    private func ContextualArgumentLabeled(callNode: int, lambdaIdx: int, parameterType: Type): string? {
+        receiver := ReceiverOfExpressionNode(callNode)
+        if (receiver >= 0) {
+            receiverContext := LabeledContextOfCollection(receiver)
+            found: string? = null
+            if (receiverContext != null && TryFindLabeledSubtreeForType(receiverContext, parameterType, out found)) {
+                return found
+            }
+        }
+        argumentCount := _nodes.ChildCount(callNode)
+        for a := 1; a < argumentCount; a++ {
+            argument := Child(callNode, a)
+            if (argument == lambdaIdx || ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(argument))) {
+                continue
+            }
+            argumentContext := LabeledContextOfCollection(argument)
+            argumentFound: string? = null
+            if (argumentContext != null && TryFindLabeledSubtreeForType(argumentContext, parameterType, out argumentFound)) {
+                return argumentFound
+            }
+        }
+        return null
+    }
+
+    // Walk a receiver chain for a lambda argument whose expression body produced a tuple of exactly
+    // `target`'s type with element names.
+    private func LambdaChainTupleNames(node: int, target: Type): string[]? {
+        if (target == null) {
+            return null
+        }
+        current := node
+        depth := 0
+        while (current >= 0 && depth < 64) {
+            current = UnwrapParenthesizedNode(current)
+            if (_nodes.Kind(current) == ColumnarExpressionNodeKind.CallExpression) {
+                argumentCount := _nodes.ChildCount(current)
+                for a := 1; a < argumentCount; a++ {
+                    argument := Child(current, a)
+                    let bodyType: System.Type? = null
+                    bodyNames: string[]? = null
+                    if (_lambdaBodyTupleTypes.TryGetValue(argument, out bodyType) && bodyType != null && TypesEquivalent(bodyType, target) && _lambdaBodyTupleNames.TryGetValue(argument, out bodyNames)) {
+                        // The NEAREST selector producing this type decides: one that built an unnamed
+                        // tuple ends the search with no names rather than borrowing an earlier hop's.
+                        if (bodyNames == null || bodyNames.Length == 0) {
+                            return null
+                        }
+                        return bodyNames
+                    }
+                }
+            }
+            next := ReceiverOfExpressionNode(current)
+            if (next < 0 && _nodes.Kind(current) == ColumnarExpressionNodeKind.IdentifierExpression && _nodes.ValueStart(current) >= 0) {
+                origin := 0
+                if (_chainOriginByVariable.TryGetValue(ColumnarNodeTextFacts.Text(_nodes, _source, current), out origin)) {
+                    next = origin
+                }
+            }
+            current = next
+            depth += 1
+        }
+        return null
+    }
+
+    // Remember the names an EXPRESSION-bodied lambda's tuple result carried, read by the body's own
+    // emitter (where the lambda's parameters and their names are bound).
+    private func RecordLambdaBodyTupleNames(lambdaIdx: int, bodyNode: int, bodyReturnType: Type, bodyEmitter: ColumnarIlEmitter) {
+        if (bodyReturnType == null || _nodes.Kind(bodyNode) == ColumnarStatementNodeKind.BlockStatement) {
+            return
+        }
+        if (!ColumnarTypeOfPlanner.IsSupportedType(bodyReturnType) || !bodyReturnType.IsGenericType || !(bodyReturnType.GetGenericTypeDefinition().FullName ?? "").StartsWith("System.ValueTuple`", StringComparison.Ordinal)) {
+            return
+        }
+        bodyNames := bodyEmitter.TupleNamesOfExpressionNode(bodyNode)
+        _lambdaBodyTupleTypes[lambdaIdx] = bodyReturnType
+        _lambdaBodyTupleNames[lambdaIdx] = bodyNames ?? new string[](0)
+    }
+
     // Emit a NON-CAPTURING expression-bodied LAMBDA literal (kind 39 — L1b): synthesize an Assembly|Static
     // `<Lambda>_{n}` method on Program typed from the delegate's Invoke (params are contextually typed — the legacy
     // GetLambdaSignature), emit the body via a SUB-emitter scoped to ONLY the lambda params (an enclosing-binding
@@ -1723,9 +1906,11 @@ sealed class ColumnarIlEmitter {
                     null,
                     null
                 )
+                SeedLambdaParameterTupleNames(subEmitter, lambdaIdx, lambdaSignature.ParameterNames, signatureTypes)
                 if (!subEmitter.EmitLambdaBody(bodyIl, bodyNode, bodyReturnType)) {
                     return DeclineMember("emit.body", "lambda body emission declined", bodyNode, "lambda")
                 }
+                RecordLambdaBodyTupleNames(lambdaIdx, bodyNode, bodyReturnType, subEmitter)
             }
             if (placement.Mode == ColumnarLambdaPlacementMode.InstanceThis) {
                 _il.Emit(OpCodes.Ldarg_0)
@@ -1828,9 +2013,11 @@ sealed class ColumnarIlEmitter {
                 null,
                 null
             )
+            SeedLambdaParameterTupleNames(closureEmitter, lambdaIdx, lambdaSignature.ParameterNames, signatureTypes)
             if (!closureEmitter.EmitLambdaBody(closureIl, bodyNode, bodyReturnType)) {
                 return DeclineMember("emit.body", "capturing lambda body emission declined", bodyNode, "lambda")
             }
+            RecordLambdaBodyTupleNames(lambdaIdx, bodyNode, bodyReturnType, closureEmitter)
         }
         (must _displayClasses).Add(display)
         if (!TryEmitLambdaDisplayConstruction(displayBuild)) {
@@ -10007,6 +10194,7 @@ sealed class ColumnarIlEmitter {
             local := _il.DeclareLocal(initType)
             _il.Emit(OpCodes.Stloc, local)
             _locals[name] = local
+            _chainOriginByVariable[name] = Child(idx, 0)
             // Tuple ELEMENT NAMES derived from the initializer (a named literal, an identifier copy,
             // or a sibling call with a named return type) carry onto the local for member access.
             inferredTupleNames := TupleNamesOfExpressionNode(Child(idx, 0))
@@ -11542,6 +11730,7 @@ sealed class ColumnarIlEmitter {
             // follows, asked of the element type the foreach plan settled.
             foreachElementLabeled := LabeledElementOfCollection(collectionNode, foreachPlan.ElementType)
             foreachCollectionContext: string? = null
+            foreachChainNamed := false
             if (foreachElementLabeled != null) {
                 _labeledTypeByVariable[varName] = foreachElementLabeled
                 foreachElementNames := ColumnarTupleElementNames.TopLevelNames(foreachElementLabeled)
@@ -11561,6 +11750,14 @@ sealed class ColumnarIlEmitter {
                 if (foreachCollectionContext != null) {
                     _labeledContextByVariable[varName] = foreachCollectionContext
                 }
+                // A SEQUENCE WHOSE ELEMENTS A SELECTOR NAMED: `xs.Select(x => (Name: "n", Age: x))`
+                // spells the names in the lambda, not in any written type.
+                _chainOriginByVariable[varName] = collectionNode
+                foreachChainNames := LambdaChainTupleNames(collectionNode, foreachPlan.ElementType)
+                if (foreachChainNames != null) {
+                    _tupleNamesByVariable[varName] = foreachChainNames
+                    foreachChainNamed = true
+                }
             }
 
             if (!EmitForeachLoopBody(foreachPlan, collectionType, varName, body, declaredElementType)) {
@@ -11574,6 +11771,10 @@ sealed class ColumnarIlEmitter {
             if (foreachCollectionContext != null) {
                 _labeledContextByVariable.Remove(varName)
             }
+            if (foreachChainNamed) {
+                _tupleNamesByVariable.Remove(varName)
+            }
+            _chainOriginByVariable.Remove(varName)
 
             columnarStringKeySnapshot13 := new List<string>(_locals.Keys)
 
@@ -20252,10 +20453,26 @@ sealed class ColumnarIlEmitter {
         // names one level inside the WRITTEN type of whatever it was read out of, and the labelled
         // canonical is the only spelling that still has them there.
         labeled := LabeledTypeOfExpressionNode(node)
-        if (labeled == null) {
-            return null
+        if (labeled != null) {
+            labeledNames := ColumnarTupleElementNames.TopLevelNames(labeled)
+            if (labeledNames != null) {
+                return labeledNames
+            }
         }
-        return ColumnarTupleElementNames.TopLevelNames(labeled)
+        // A VALUE TAKEN OUT OF A SEQUENCE A SELECTOR NAMED: `....OrderBy(t => t.Age).First()` (or
+        // `list[1]` of its `ToList()`) is the tuple `Select(x => (Name: "n", Age: x))` built, and only
+        // that lambda spelled it. A written type further up the chain (`xs: List<int>`) names nothing
+        // here, so it does not end the search.
+        if (_lambdaBodyTupleTypes.Count > 0) {
+            let resultType: System.Type? = null
+            if (TryGetPreflightExpressionType(node, out resultType) && resultType != null) {
+                return LambdaChainTupleNames(node, resultType)
+            }
+            if (TryIndexedElementTypeOfBinding(node, out resultType) && resultType != null) {
+                return LambdaChainTupleNames(node, resultType)
+            }
+        }
+        return null
     }
 
     private func TupleNamesOfExpressionNodeCore(node: int): string[]? {
@@ -20563,6 +20780,33 @@ sealed class ColumnarIlEmitter {
             return false
         }
         elementLabeled = arguments[position]
+        return true
+    }
+
+    // The element type an index read `binding[i]` answers, from the BINDING's declared type, for the
+    // reads preflight cannot type before the receiver is emitted.
+    private func TryIndexedElementTypeOfBinding(node: int, out elementType: Type): bool {
+        elementType = null
+        unwrapped := UnwrapParenthesizedNode(node)
+        if (_nodes.Kind(unwrapped) != ColumnarExpressionNodeKind.IndexAccessExpression) {
+            return false
+        }
+        let receiverType: System.Type? = null
+        if (!TryGetDeclaredBindingType(ReceiverOfExpressionNode(unwrapped), out receiverType) || receiverType == null) {
+            return false
+        }
+        if (receiverType.IsArray) {
+            elementType = receiverType.GetElementType()
+            return elementType != null
+        }
+        if (!receiverType.IsGenericType) {
+            return false
+        }
+        position := IndexerResultArgumentPosition(receiverType.GetGenericTypeDefinition())
+        if (position < 0) {
+            return false
+        }
+        elementType = receiverType.GetGenericArguments()[position]
         return true
     }
 
@@ -26259,6 +26503,7 @@ sealed class ColumnarIlEmitter {
         // may read one, and this is the only place a preflight can learn its type. The slots are the
         // caller's live handles — nothing is emitted here, so nothing stores through them.
         subEmitter.SeedPreflightFrame(_locals, _liftedLocals, _tupleNamesByVariable, _labeledTypeByVariable)
+        SeedLambdaParameterTupleNames(subEmitter, lambdaNode, signature.ParameterNames, parameterTypes)
         // A CONTEXTUALLY TYPED DELEGATE PARAMETER CAN BE INVOKED IN THE BODY, and its invocation
         // shape is candidate-specific. `Use(async (ctx, next) => { await next(); })` must reject
         // `Func<HttpContext, RequestDelegate, Task>` while accepting
@@ -26292,7 +26537,13 @@ sealed class ColumnarIlEmitter {
             return subEmitter.TryPreflightBlockBodyReturnType(signature.BodyNode, out returnType)
         }
 
-        return subEmitter.TryGetPreflightExpressionType(signature.BodyNode, out returnType) && returnType != ColumnarTypeOfPlanner.RequiredVoidType() && ColumnarTypeOfPlanner.IsSupportedType(returnType)
+        if (!subEmitter.TryGetPreflightExpressionType(signature.BodyNode, out returnType) || returnType == ColumnarTypeOfPlanner.RequiredVoidType() || !ColumnarTypeOfPlanner.IsSupportedType(returnType)) {
+            return false
+        }
+        // The names a tuple-building selector spells are known here, before the chain is emitted, so
+        // a member read on the chain's result (`....OrderBy(t => t.Age).First().Name`) can be typed.
+        RecordLambdaBodyTupleNames(lambdaNode, signature.BodyNode, returnType, subEmitter)
+        return true
     }
 
     // THE TASK AN `async` BODY'S VALUE TRAVELS IN. A body that produced NO value converts to the unit

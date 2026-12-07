@@ -5980,8 +5980,16 @@ The KEY, though, is the very tuple the collection's written type named. The fore
 to `LabeledContextOfCollection` (the factored "own written type ?? the binding's remembered context ??
 the nearest receiver-chain link") into `_labeledContextByVariable`, exactly as a `:=` local already
 does, and the ordinary member walk finds the element. Names whose ONLY source is a lambda's own tuple
-LITERAL (`GroupBy(r => (Code: r.Code, Amount: r.Amount))`) still do not survive: nothing WRITTEN names
-them, which is a different gap from this one.
+LITERAL (`GroupBy(r => (Code: r.Code, Amount: r.Amount))`) are a different mechanism (#325): the
+emitter records, per lambda node, the tuple type and names an expression-bodied lambda produced
+(`_lambdaBodyTupleTypes`/`_lambdaBodyTupleNames`, written by the final body emission AND by
+`TryPreflightContextualLambdaReturnType`, so a member read can be typed before the chain is emitted).
+`LambdaChainTupleNames` walks a receiver chain for the NEAREST such lambda whose body type equals the
+value's type (an unnamed tuple body ends the search), continuing through `_chainOriginByVariable` (the
+initializer of a `:=` local, the collection of a `for` variable). Lambda parameters are seeded from the
+written parameter type, the receiver's labelled context, or that chain walk
+(`SeedLambdaParameterTupleNames`). A direct index read of a `ToList()` of such a chain (`l[0].Name`)
+is still owned by `ColumnarRangeIndexPlanner`, which only sees the per-variable maps, and declines.
 
 **And a coalesce has a preflight type.** Deleting the `string.IndexOf` table exposed the reason it
 existed: `ColumnarIlEmitter.TryGetPreflightBinaryExpressionType` typed both operands of a `??` and then
