@@ -158,6 +158,43 @@ NEITHER operand takes the surrounding target, so a suffixless literal on the lef
 reports a type mismatch rather than silently truncating. Write the suffix — `1UL << 40` — when the
 shift is meant to run in 64 bits.
 
+### Compound assignment, `++` and `--`
+
+Every binary operator above has a compound form: `+= -= *= /= %= &= |= ^= <<= >>=`, plus `??=`.
+`x op= y` computes `x op y` with the ordinary promotion rules and stores the result back, following
+C#'s two rules:
+
+- if the result converts implicitly to `x`'s type, it is stored as is (`total += 1` on a `long`,
+  `ratio += count` on a `double` with an `int` count);
+- otherwise, for a built-in numeric operator, the result is converted back explicitly when `y`
+  itself converts to `x`'s type — or when the operator is a shift. `b += 1` on a `byte` is
+  `b = (byte)(b + 1)` and wraps at 255; `b += n` with an `int` variable `n` is still refused,
+  because `n` does not convert to `byte`.
+
+`++` and `--` work on every numeric type (the integral types, `char`, `float`, `double` and
+`decimal`) and on enums, and wrap in the operand's own type: `b++` on a `byte` holding 255 gives 0.
+Both forms, and `??=`, work on any assignable location — a local, a parameter (including `ref`), a
+field or property (instance or static, including a referenced assembly's, such as
+`Environment.ExitCode += 1`), an array element and an indexer. The receiver and the index are
+evaluated once:
+
+```n#
+import System
+import System.Collections.Generic
+
+func Bump(counts: int[], hits: Dictionary<string, int>, key: string, slot: Func<int>) {
+    counts[slot()]++            // slot() runs once
+    hits[key] += 2
+    counts[0] <<= 3
+}
+```
+
+`+=` and `-=` on a delegate combine and remove handlers, and `+=` on a `string` appends any value,
+exactly as `+` does: `label += count` is `label = label + count`.
+
+`x ??= y` stores `y` only when `x` is null, and as an expression its value is the non-null result:
+for a `string?` target and a `string` value it is a `string`.
+
 ## Arrays
 
 An array is written `T[]`, indexed from zero, and sized by `.Length`. A literal `[a, b, c]` builds
@@ -2119,8 +2156,8 @@ func Elapsed(start: DateTime, finish: DateTime): TimeSpan {
 
 `+ - * / % & | ^ << >>`, the comparisons `== != < <= > >=`, and the unary `- + ! ~` all resolve to the
 type's own `op_*` declarations, with C#'s overload rules — including the more-specific rule that
-decides between two applicable operators. Compound assignment (`+=`, `-=`, `*=`, `/=`) uses the same
-operators, on a local, a field, an array element or a collection indexer:
+decides between two applicable operators. Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`,
+`^=`, `<<=`, `>>=`) uses the same operators, on a local, a field, an array element or a collection indexer:
 
 ```n#
 func SumBlocks(values: int[], lanes: int): int {
