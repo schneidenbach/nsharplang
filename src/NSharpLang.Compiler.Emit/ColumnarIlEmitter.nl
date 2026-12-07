@@ -5784,6 +5784,7 @@ sealed class ColumnarIlEmitter {
             s := structMethodOrder[so]
             def := structDefsInOrder[s]
             typeResolution := structTypeResolutions[s]
+            explicitSlotClaims := new ColumnarExplicitInterfaceSlotClaims()
             // Reference-type (record/class) instance methods are supported: the body emit (bare field -> `ldarg.0;
             // ldfld`) is identical to a value type's (ldfld works on both a managed pointer and an object ref), and
             // the instance CALL branches on IsReference (ldloc + callvirt for a ref receiver vs ldloca + call for a
@@ -6180,7 +6181,13 @@ sealed class ColumnarIlEmitter {
                     return false
                 }
                 ColumnarSignatureMetadataEmitter.ApplyToReturn(mb, mSignatureReturn, m.ReturnLabeledCanonical)
-                methodOverrideCompletion.Apply(def.Builder, mb, typeResolution.Structs.StructuralTypeReferences)
+                // An explicit member's rows go in now and claim their slots; an implicit member's
+                // rows wait until the whole type is declared (`ColumnarExplicitInterfaceSlotClaims`).
+                if (explicitInterfaceQualifier != "") {
+                    methodOverrideCompletion.ApplyClaiming(def.Builder, mb, typeResolution.Structs.StructuralTypeReferences, explicitSlotClaims, mParamTypes)
+                } else {
+                    explicitSlotClaims.Defer(methodOverrideCompletion, mb, mParamTypes, typeResolution.Structs.StructuralTypeReferences)
+                }
                 instanceDefinition := new ColumnarInstanceMethodDef(mb, mParamTypes, m.ParamModifierKinds, mSignatureReturn, m.ReturnLabeledCanonical)
                 instanceDefinition.ParamNames = m.ParamNames
                 instanceDefinition.ParamDefaultKinds = m.ParamDefaultKinds
@@ -6199,6 +6206,7 @@ sealed class ColumnarIlEmitter {
                 }
                 structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, m, mb, mSignatureReturn, mReturn, mAsyncWrappedReturn, mOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(mParamTypeMap, false)))
             }
+            explicitSlotClaims.ApplyDeferred(def.Builder)
         }
 
         // PASS 0b' (property accessors): declare each computed property as a `get_Name` instance
