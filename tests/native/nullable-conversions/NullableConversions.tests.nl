@@ -265,6 +265,14 @@ test "a null arm and a null cast of a class-constrained type parameter are the n
     assert NullOf<string>() == null
 }
 
+test "a null cast to a class-constrained type parameter works in iterators and async functions" {
+    values := new System.Collections.Generic.List<string?>(NullStep("value"))
+    assert values.Count == 2
+    assert values[0] == "value"
+    assert values[1] == null
+    assert NullLater<string>().Result == null
+}
+
 test "a tuple literal with a null element takes the key and argument element types" {
     assert TupleKeyLookups() == "True/5/False"
 }

@@ -845,9 +845,9 @@ class ColumnarRangeIndexPlanner {
         }
         operandNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(node, 1))
         isNull := nodes.Kind(operandNode) == ColumnarExpressionNodeKind.NullLiteralExpression
-        // A plan's verification stack never gives the null reference a type PARAMETER's type, even a
-        // reference-constrained one, so `(T)null` stays with the method-body emitter.
-        if isNull && !ColumnarNullableArgumentLowering.CanAdoptNull(targetType) {
+        // A reference-constrained parameter's default value is null. Use the typed local
+        // emitted by AppendDefaultValue, so the verification stack sees an exact T.
+        if isNull && !ColumnarNullableArgumentLowering.CanAdoptNull(targetType) && !IsReferenceConstrainedCastTarget(targetType) {
             return false
         }
         if !ColumnarNullableArgumentLowering.AppendDefaultValue(plan, targetType) {
@@ -855,6 +855,17 @@ class ColumnarRangeIndexPlanner {
         }
         resultType = targetType
         return true
+    }
+
+    static func IsReferenceConstrainedCastTarget(targetType: Type): bool {
+        if !targetType.IsGenericParameter {
+            return false
+        }
+        try {
+            return ColumnarRuntimeGenericMethodResolver.HasReferenceTypeGuarantee(targetType)
+        } catch ex: NotSupportedException {
+            return false
+        }
     }
 
     // The eleven builtin numeric cast targets the Conv-opcode table serves. decimal is excluded

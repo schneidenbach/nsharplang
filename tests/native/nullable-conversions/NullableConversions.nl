@@ -315,6 +315,16 @@ func NullOf<T>(): T? where T: class {
     return (T?)null
 }
 
+func* NullStep<T>(value: T): IEnumerable<T?> where T: class {
+    yield value
+    yield (T?)null
+}
+
+async func NullLater<T>(): Task<T?> where T: class {
+    await Task.Yield()
+    return (T?)null
+}
+
 // A TUPLE LITERAL WITH A `null` ELEMENT AT A TYPED POSITION — a dictionary key, a call argument — takes
 // the position's element types, as it already did as a return value. It declined at
 // `emit.expression.unhandled-kind` (node kind 5).
