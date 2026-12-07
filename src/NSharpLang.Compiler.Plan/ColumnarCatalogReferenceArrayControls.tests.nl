@@ -176,11 +176,14 @@ test "a tuple is an array's element type, and a foreign value-type generic still
     assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(System.Numerics.Vector<int>))
 }
 
-test "Guid is an external struct array element while other value shapes stay excluded" {
+test "closed non-generic external structs are array elements while byref-like and generic structs stay excluded" {
     assert ColumnarTypeOfPlanner.IsSupportedElementType(typeof(Guid))
     assert ColumnarTypeOfPlanner.IsSupportedType(typeof(Guid[]))
-    assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(DateTime))
-    assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(System.Text.Json.JsonElement))
+    assert ColumnarTypeOfPlanner.IsSupportedElementType(typeof(decimal))
+    assert ColumnarTypeOfPlanner.IsSupportedType(typeof(decimal[]))
+    assert ColumnarTypeOfPlanner.IsSupportedElementType(typeof(DateTime))
+    assert ColumnarTypeOfPlanner.IsSupportedElementType(typeof(TimeSpan))
+    assert ColumnarTypeOfPlanner.IsSupportedElementType(typeof(System.Text.Json.JsonElement))
     assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(Span<int>))
     assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(System.Numerics.Vector<int>))
 }
@@ -198,7 +201,6 @@ test "catalog reference element admission keeps unsupported runtime shapes out" 
     assert !ColumnarTypeOfPlanner.IsSupportedElementType(dictionary.MakeByRefType())
     assert !ColumnarTypeOfPlanner.IsSupportedElementType(openDictionary)
     assert !ColumnarTypeOfPlanner.IsSupportedElementType(voidType)
-    assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(decimal))
     assert !rankTwo.get_IsSZArray()
     assert !ColumnarTypeOfPlanner.IsSupportedElementType(rankTwo)
     assert !ColumnarTypeOfPlanner.IsSupportedType(rankTwo)

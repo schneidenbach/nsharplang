@@ -1295,12 +1295,17 @@ class ColumnarTypeOfPlanner {
         if IsClosedSourceGeneric(valueType) {
             return true
         }
-        // A small number of external structs have an explicit array-element contract. `Guid` is
-        // representable with the same element-handle opcodes as a source struct. The broader catalog
-        // value surface is not an array-element surface: DateTime and JSON value structs remain outside
-        // it, as do generic and by-ref-like structs.
+        // A CLOSED NON-GENERIC EXTERNAL STRUCT -- `decimal`, `Guid`, `DateTime`, `TimeSpan` -- is an
+        // element like a struct declared here: `newarr`, `ldelem <type>`, `stelem <type>` and
+        // `ldelema <type>` all take the element HANDLE, not a per-type opcode, so nothing in the
+        // lowering depends on which struct it is. `decimal` is not an IL primitive, but an array of it
+        // is an ordinary `System.Decimal[]` with exactly that handle. Two shapes stay out: a
+        // by-ref-like struct may not be an element of anything, and a constructed external generic
+        // value type (`Vector<int>[]`) is a documented limit of its own.
         if IsValueTypeSafely(valueType) {
-            return valueType == typeof(Guid) && IsSupportedCatalogType(valueType)
+            if RuntimeTypeShapeFacts.IsByRefLike(valueType) || valueType.IsGenericType {
+                return false
+            }
         }
         return IsSupportedCatalogType(valueType)
     }

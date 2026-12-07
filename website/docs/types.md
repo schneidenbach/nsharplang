@@ -2626,7 +2626,8 @@ Two rules the compiler enforces about the type-argument list itself:
 ### Current limits
 
 - An **array of a constructed external value-type generic** (`Vector<int>[]`) does not emit yet.
-  Arrays of your own types, of reference types, of the primitive types and of **tuples**
+  Arrays of your own types, of reference types, of the primitive types, of closed non-generic
+  external structs (`decimal[]`, `DateTime[]`, `TimeSpan[]`, `Guid[]`) and of **tuples**
   (`(Item: string, Count: int)[]`) are unaffected. The same limit applies to an array of an external
   generic closed over your own type parameter (`List<T>[]`); `T[]` itself is unaffected.
 - **Implementing `IEnumerable<T>` on a GENERIC class of your own** (`class Bag<T>: IEnumerable<T>`)
