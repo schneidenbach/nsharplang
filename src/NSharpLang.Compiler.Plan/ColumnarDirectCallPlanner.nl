@@ -3290,7 +3290,7 @@ class ColumnarDirectCallPlanner {
         argumentIndex := 0
         while argumentIndex < argumentTypes.Length {
             if !argumentFacts.IsContextualGenericUnionConstruction[argumentIndex] && !argumentFacts.IsNullLiteral[argumentIndex] {
-                if !ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgument(typeParameters, typeArguments, parameterTypes[argumentIndex], argumentTypes[argumentIndex]) {
+                if !ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(typeParameters, typeArguments, parameterTypes[argumentIndex], argumentTypes[argumentIndex]) {
                     return false
                 }
             }

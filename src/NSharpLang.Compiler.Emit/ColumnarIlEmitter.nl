@@ -3161,7 +3161,7 @@ sealed class ColumnarIlEmitter {
 
             let preflightType: System.Type? = null
             if TryGetPreflightExpressionType(argNode, out preflightType) {
-                if (!ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgument(target.TypeParams, binding, declared, preflightType)) {
+                if (!ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(target.TypeParams, binding, declared, preflightType)) {
                     return Decline("emit.call.generic-unification", "generic call argument " + inferencePosition.ToString() + " did not unify with the selected signature", argNode)
                 }
             }
@@ -3684,6 +3684,21 @@ sealed class ColumnarIlEmitter {
             }
             effectiveParamTypes = substitutedParamTypes
             effectiveReturnType = SubstituteOwnerTypeArguments(declaredReturnType, ownerParameters, ownerTypeArguments)
+        }
+
+        // A PLAIN VALUE AT A `T?` POSITION BINDS `T` BEFORE ANY ARGUMENT IS EMITTED, so the loop
+        // below emits it against the closed `Nullable<T>` (which converts it) instead of emitting a
+        // bare value that no binding can unify. `c.Same(1, absent)` is the shape.
+        for liftPosition := 1; liftPosition <= argCount; liftPosition++ {
+            liftDeclared := effectiveParamTypes[liftPosition - 1]
+            liftNode := Child(callIdx, liftPosition)
+            if (liftDeclared.IsByRef || !liftDeclared.IsGenericType || liftDeclared.IsGenericTypeDefinition || !ColumnarNullableMetadata.IsNullableValueTypeShape(liftDeclared.GetGenericTypeDefinition()) || ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(liftNode))) {
+                continue
+            }
+            let liftActual: System.Type? = null
+            if (TryGetPreflightExpressionType(liftNode, out liftActual) && liftActual != null && liftActual.IsValueType && !ColumnarNullableMetadata.IsNullableValueTypeShape(liftActual)) {
+                ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(generics.TypeParams, binding, liftDeclared, liftActual)
+            }
         }
 
         for a := 1; a <= argCount; a++ {

@@ -2876,6 +2876,17 @@ NOT YET: a collection expression whose elements have no common type, written aga
 overload set of the same arity, type-checks and then declines at emission — `ColumnarIlEmitter`'s
 static-call arm selects a same-arity candidate before it looks at the argument.
 
+### A plain value at a `T?` position binds `T` (#338)
+
+C#'s lower-bound inference from a non-nullable value type `U` to `V1?` is an inference from `U` to
+`V1`. The emitter's unifier (`ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgument`) is
+structural and stays so; `TryUnifyGenericCallArgumentLiftingToNullable` adds the lift and is used
+ONLY where each argument is then emitted against its substituted parameter type (which performs the
+`int` -> `int?` conversion): the sibling preflight pass, `TryInferBareSiblingTypeArguments` (free and
+static source generics in the call door), and a lift-only pre-pass in `TryEmitGenericSourceMethodCall`
+(instance methods). A caller that unifies AFTER emitting a bare argument must not use it — that is
+an `InvalidProgramException`, not a decline.
+
 ### Generic methods declared by user types
 
 A `class`, `struct` or `record` may declare a generic method. The analyzer treats its type
