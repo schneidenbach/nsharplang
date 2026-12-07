@@ -2,8 +2,10 @@ namespace NSharpLang.CensusEmitShapes.Tests
 
 import System
 import System.Collections.Concurrent
+import System.Collections.Generic
 import System.Linq
 import System.Text
+import System.Threading
 import System.Threading.Tasks
 
 // A member call the analyzer has bound is emitted as THAT method, wherever it is written. Each
@@ -85,4 +87,100 @@ func InheritedValueMembers(): string {
     x := 5
     d := new DateTime(2020, 1, 2)
     return x.GetType().Name + "|" + d.GetType().Name + "|" + x.GetHashCode().ToString() + "|" + x.Equals(5).ToString()
+}
+
+func ParallelSumFromExpression(count: int): int {
+    return Enumerable.Range(0, count + 1).AsParallel().Sum()
+}
+
+async func AwaitNestedCalls(): Task<int> {
+    tasks := new List<Task<int>>()
+    tasks.Add(Task.Run(() => 1))
+    tasks.Add(Task.Run(() => 2))
+    values := await Task.WhenAll(tasks)
+    return values.Sum()
+}
+
+class SpinWaitStorage {
+    static Shared: SpinWait
+    counter: SpinWait
+
+    static func AdvanceShared(): int {
+        answer := 1
+        Shared.SpinOnce(match answer {
+            1 => -1,
+            _ => 5
+        })
+        SpinWaitStorage.Shared.SpinOnce(match answer {
+            1 => -1,
+            _ => 5
+        })
+        return Shared.Count
+    }
+
+    func AdvanceField(): int {
+        answer := 1
+        counter.SpinOnce(match answer {
+            1 => -1,
+            _ => 5
+        })
+        return counter.Count
+    }
+
+    static func AdvanceFrom(factory: SpinWaitStorageFactory): int {
+        answer := 1
+        factory.Get().counter.SpinOnce(match answer {
+            1 => -1,
+            _ => 5
+        })
+        return factory.Storage.counter.Count
+    }
+}
+
+class SpinWaitStorageFactory {
+    Reads: int
+    Storage: SpinWaitStorage = new SpinWaitStorage()
+
+    func Get(): SpinWaitStorage {
+        Reads++
+        return Storage
+    }
+}
+
+func AdvanceSpinWaitLocal(): int {
+    counter := new SpinWait()
+    answer := 1
+    counter.SpinOnce(match answer {
+        1 => -1,
+        _ => 5
+    })
+    counter.SpinOnce(match answer {
+        1 => -1,
+        _ => 5
+    })
+    return counter.Count
+}
+
+func AdvanceBorrowedSpinWait(in counter: SpinWait): int {
+    answer := 1
+    counter.SpinOnce(match answer {
+        1 => -1,
+        _ => 5
+    })
+    return counter.Count
+}
+
+func AdvanceReferencedSpinWait(ref counter: SpinWait): int {
+    answer := 1
+    counter.SpinOnce(match answer {
+        1 => -1,
+        _ => 5
+    })
+    return counter.Count
+}
+
+func* YieldTaskResults(n: int): IEnumerable<int> {
+    task := Task.Run(() => n + 1)
+    yield task.Result
+    yield Task.Run(() => 42).Result
 }

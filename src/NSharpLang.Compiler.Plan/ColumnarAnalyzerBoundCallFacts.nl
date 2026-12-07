@@ -1,6 +1,7 @@
 namespace NSharpLang.Compiler.Columnar
 
 import System
+import System.IO
 import System.Reflection
 import System.Text
 import NSharpLang.Compiler
@@ -66,33 +67,13 @@ class ColumnarAnalyzerBoundCallFacts {
         return true
     }
 
-    // WHERE THE ANALYZER KEYS A CALL: the `(` that opens its argument list (the parser stamps a
-    // `CallExpression` with that token's position). It is found by walking BACK from the first written
-    // argument — or from the closing `)` of an empty list — over whitespace, which is the one spelling
-    // that cannot be confused with a `(` inside the callee or its type arguments.
+    // Both parsers anchor an invocation at its opening parenthesis.
     static func CallOpenParenOffset(nodes: ColumnarNodeTable, source: string, callIdx: int): int {
-        argumentCount := nodes.ChildCount(callIdx) - 1
-        position := -1
-        if argumentCount > 0 {
-            position = nodes.SpanStart(nodes.Child(callIdx, 1)) - 1
-        } else {
-            closing := nodes.SpanStart(callIdx) + nodes.SpanLength(callIdx) - 1
-            if closing < 0 || closing >= source.Length || source[closing] != ')' {
-                return -1
-            }
-
-            position = closing - 1
-        }
-
-        while position >= 0 && position < source.Length && Char.IsWhiteSpace(source[position]) {
-            position = position - 1
-        }
-
-        if position < 0 || position >= source.Length || source[position] != '(' {
+        offset := nodes.ValueStart(callIdx)
+        if offset < 0 || offset >= source.Length || source[offset] != '(' {
             return -1
         }
-
-        return position
+        return offset
     }
 
     // Arguments written in parameter order: argument `i` fills parameter `i`, except that a `params`
@@ -143,11 +124,14 @@ class ColumnarAnalyzerBoundCallFacts {
                 definition = definition.GetGenericMethodDefinition()
             }
 
-            declaringType := definition.DeclaringType
-            if declaringType == null {
+            declaredOn := definition.DeclaringType
+            if declaredOn == null {
                 return null
             }
 
+            // A non-null local of its own: the type is replaced by its definition below, and a
+            // reassigned nullable local is no longer narrowed by the guard above.
+            let declaringType: Type = declaredOn
             if declaringType.IsGenericType && !declaringType.IsGenericTypeDefinition {
                 openDeclaringType := declaringType.GetGenericTypeDefinition()
                 let openDefinition: MethodInfo? = null
@@ -248,6 +232,125 @@ class ColumnarAnalyzerBoundCallFacts {
         return shape.FullName ?? shape.Name
     }
 
+    // THE ANALYZER'S TYPE ARGUMENTS, APPLIED TO THE EMITTER'S DECLARATION. The analyzer closes a
+    // generic method only when every type argument is a CLR type (one bound to a type this compilation
+    // declares leaves the method open), so a closed binding's arguments name types the runtime has
+    // too. Each is carried across by its identity, and only when the runtime's own copy comes from the
+    // shared framework the emitter targets: a type from an application reference is the emitter's to
+    // resolve, not this process's. False — and nothing closed — when any argument cannot be carried.
+    static func TryCloseLikeAnalyzer(analyzerMethod: MethodInfo?, runtimeDefinition: MethodInfo?, out closed: MethodInfo?): bool {
+        closed = null
+        if analyzerMethod == null || runtimeDefinition == null || !runtimeDefinition.IsGenericMethodDefinition || !analyzerMethod.IsGenericMethod || analyzerMethod.IsGenericMethodDefinition {
+            return false
+        }
+
+        analyzerArguments := analyzerMethod.GetGenericArguments()
+        if analyzerArguments.Length != runtimeDefinition.GetGenericArguments().Length {
+            return false
+        }
+
+        runtimeArguments := new Type[](analyzerArguments.Length)
+        index := 0
+        while index < analyzerArguments.Length {
+            let mapped: Type? = null
+            if !TryGetFrameworkRuntimeType(analyzerArguments[index], out mapped) || mapped == null {
+                return false
+            }
+
+            runtimeArguments[index] = mapped
+            index = index + 1
+        }
+
+        // A constraint the carried arguments do not meet is the runtime's refusal, not a crash.
+        let made: MethodInfo? = null
+        try {
+            made = runtimeDefinition.MakeGenericMethod(runtimeArguments)
+        } catch ex: ArgumentException {
+            made = null
+        }
+
+        closed = made
+        return made != null
+    }
+
+    // A metadata type's runtime twin from the shared framework, composed the way it was written.
+    private static func TryGetFrameworkRuntimeType(shape: Type, out runtimeType: Type?): bool {
+        runtimeType = null
+        if shape == null || shape.IsGenericParameter || shape.IsPointer || shape.IsByRef {
+            return false
+        }
+
+        if shape.IsArray {
+            let element: Type? = null
+            if !TryGetFrameworkRuntimeType(RequiredElement(shape), out element) || element == null {
+                return false
+            }
+
+            if ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(shape) {
+                runtimeType = element.MakeArrayType()
+            } else {
+                runtimeType = element.MakeArrayType(shape.GetArrayRank())
+            }
+
+            return true
+        }
+
+        if shape.IsGenericType && !shape.IsGenericTypeDefinition {
+            let definition: Type? = null
+            if !TryGetFrameworkRuntimeType(shape.GetGenericTypeDefinition(), out definition) || definition == null {
+                return false
+            }
+
+            arguments := shape.GetGenericArguments()
+            runtimeArguments := new Type[](arguments.Length)
+            index := 0
+            while index < arguments.Length {
+                let argument: Type? = null
+                if !TryGetFrameworkRuntimeType(arguments[index], out argument) || argument == null {
+                    return false
+                }
+
+                runtimeArguments[index] = argument
+                index = index + 1
+            }
+
+            runtimeType = definition.MakeGenericType(runtimeArguments)
+            return true
+        }
+
+        qualifiedName := shape.AssemblyQualifiedName
+        if qualifiedName == null {
+            return false
+        }
+
+        // An assembly the process cannot load is an argument that cannot be carried.
+        let resolved: Type? = null
+        try {
+            resolved = Type.GetType(qualifiedName, false)
+        } catch ex: IOException {
+            resolved = null
+        } catch ex: BadImageFormatException {
+            resolved = null
+        }
+
+        if resolved == null || !IsSharedFrameworkAssembly(resolved.Assembly) {
+            return false
+        }
+
+        runtimeType = resolved
+        return true
+    }
+
+    private static func IsSharedFrameworkAssembly(assembly: Assembly): bool {
+        location := assembly.Location
+        coreLocation := typeof(object).Assembly.Location
+        if location == null || location.Length == 0 || coreLocation == null || coreLocation.Length == 0 {
+            return false
+        }
+
+        return String.Equals(System.IO.Path.GetDirectoryName(location), System.IO.Path.GetDirectoryName(coreLocation), StringComparison.Ordinal)
+    }
+
     private static func RequiredElement(shape: Type): Type {
         element := shape.GetElementType()
         if element == null {
@@ -255,5 +358,29 @@ class ColumnarAnalyzerBoundCallFacts {
         }
 
         return element
+    }
+}
+
+// THE ANALYZER'S CHOICE, FOUND ON THE EMITTER'S OWN TYPES AND NOT YET WRITTEN.
+//
+// Choosing and writing are two steps so that the choice can be asked for its result type before any
+// instruction exists: a call is typed (by the emitter's preflight) wherever an enclosing call, member
+// read or `print` needs to know what it produces before emitting it, and a call the emitter could
+// WRITE but not TYPE still declined one level up. Exactly one of `Ordinary` (a non-generic
+// declaration, with its normal, expanded-`params` or optional-fill shape) and `Contextual` (a
+// generic declaration or a reduced extension, closed by inference) is set.
+class ColumnarAnalyzerBoundCallSelection {
+    Ordinary: ColumnarOrdinaryRuntimeDirectCallSelection?
+    Contextual: ColumnarExtensionMethodCandidate?
+    IsExtension: bool
+    IsStatic: bool
+    ReturnType: Type
+
+    constructor(ordinary: ColumnarOrdinaryRuntimeDirectCallSelection?, contextual: ColumnarExtensionMethodCandidate?, isExtension: bool, isStatic: bool, returnType: Type) {
+        Ordinary = ordinary
+        Contextual = contextual
+        IsExtension = isExtension
+        IsStatic = isStatic
+        ReturnType = returnType
     }
 }

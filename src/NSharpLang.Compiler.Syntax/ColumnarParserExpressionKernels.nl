@@ -2119,7 +2119,8 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
             }
 
             st.ArgStackTop = argBase
-            expr = EmitExpressionNode(st, nodes, 9, -1, 0, childRunStart, childCount, objSpanStart, rightParenEnd - objSpanStart)
+            // The analyzer also anchors this call on the opening parenthesis.
+            expr = EmitExpressionNode(st, nodes, 9, tokens.Starts[pos], tokens.ValueLengths[pos], childRunStart, childCount, objSpanStart, rightParenEnd - objSpanStart)
         } else if pos + 1 < count && tokens.Kinds[pos] == 71 && tokens.Kinds[pos + 1] == 129 {
 
             // `expr with { Field: value, ... }` (With 71) -- WithExpression kind 52: children
