@@ -480,7 +480,9 @@ class ColumnarExternalStaticMemberPlanner {
 
         constantType := fieldType
         if constantType.IsEnum {
-            constantType = constantType.GetEnumUnderlyingType()
+            // MetadataLoadContext gives the field a reference-world type. The Constant row itself
+            // is boxed in the execution-world primitive that determines the literal instruction.
+            constantType = value.GetType()
         }
 
         if constantType == typeof(int) || constantType == typeof(short) || constantType == typeof(ushort) || constantType == typeof(byte) || constantType == typeof(sbyte) || constantType == typeof(bool) || constantType == typeof(char) {
