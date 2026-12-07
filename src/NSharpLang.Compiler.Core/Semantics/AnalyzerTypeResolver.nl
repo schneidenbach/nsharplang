@@ -70,6 +70,12 @@ class AnalyzerTypeResolver {
         reportedSoaRowTypeRefsValue = new Dictionary<(Name: string, Line: int, Column: int), bool>()
     }
 
+    // The file being analysed, or null for in-memory text. Source declarations read from this file
+    // carry it as their declaring file.
+    func CurrentFilePath(): string? {
+        return currentFilePathValue
+    }
+
     // One call per analysis, from the analyzer's own reset block. The semantic model and the binding
     // map are REPLACED per analysis, not cleared, so they arrive here rather than being held from
     // construction.

@@ -151,16 +151,27 @@ class AnalyzerExtensionMethodResolution {
         }
 
         if applicableExtensions.Count == 1 {
-            return functionTypeFactory.CreateFromDeclaration(applicableExtensions[0], currentTypeName)
+            return SourceExtensionType(applicableExtensions[0], currentTypeName)
         }
 
         // Several source extensions claim the name; overload resolution picks between them later.
         functionTypes := new List<FunctionTypeInfo>()
         for applicableExtension in applicableExtensions {
-            functionTypes.Add(functionTypeFactory.CreateFromDeclaration(applicableExtension, currentTypeName))
+            functionTypes.Add(SourceExtensionType(applicableExtension, currentTypeName))
         }
 
         return NSharpMethodGroupInfoFactory.FromFunctions(functionTypes)
+    }
+
+    // THE SOURCE EXTENSIONS ARE THE ANALYSED FILE'S OWN DECLARATIONS (the list is cleared per
+    // analysis and filled as the file's functions are walked), so the signature names that file as
+    // its declaring file, as `DeclareTopLevelFunction` does for the same function called by name.
+    // The emitter matches the analyzer's chosen overload back to a declaration by file, line and
+    // column; a receiver-style call into an overload group is otherwise unmatchable there.
+    func SourceExtensionType(declaration: FunctionDeclaration, currentTypeName: string?): FunctionTypeInfo {
+        functionType := functionTypeFactory.CreateFromDeclaration(declaration, currentTypeName)
+        functionType.SourceFilePath = typeResolver.CurrentFilePath()
+        return functionType
     }
 
     // Does this source extension accept this receiver?

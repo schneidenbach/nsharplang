@@ -403,14 +403,35 @@ class ColumnarFragmentBindings {
     // THE ONE READ OF A SIBLING'S FACTS BY NAME. Every owner that selects a sibling for a bare callee
     // asks here rather than indexing `SiblingCallables`, so a colliding sibling stays unavailable to
     // all provisional member-binding paths at once.
+    //
+    // AN OVERLOADED NAME ANSWERS ONLY FOR A CALL SITE. Which declaration `w(1)` calls is the analyzer's
+    // decision at that callee, so the caller passes the callee's source offset and the facts are the
+    // selected declaration's. Without an offset — or for a site the analyzer bound nothing at — an
+    // overloaded name has no facts, and the owner yields rather than planning the first declaration.
     func TryGetSiblingCallable(name: string, out facts: ColumnarSiblingCallFacts?): bool {
+        return TryGetSiblingCallableAt(name, -1, out facts)
+    }
+
+    func TryGetSiblingCallableAt(name: string, calleeOffset: int, out facts: ColumnarSiblingCallFacts?): bool {
         facts = null
-        if !SiblingCallables.TryGetValue(name, out facts) || IsSiblingBlockedByMemberBinding(name) {
+        if !SiblingCallables.TryGetValue(name, out facts) || IsSiblingBlockedByMemberBinding(name) || facts == null {
             facts = null
             return false
         }
 
-        return facts != null
+        selector := facts.OverloadSelector
+        if selector == null {
+            return true
+        }
+
+        selectedFacts: ColumnarSiblingCallFacts? = null
+        if !selector.TrySelect(calleeOffset, out selectedFacts) || selectedFacts == null {
+            facts = null
+            return false
+        }
+
+        facts = selectedFacts
+        return true
     }
 
     // Preserve the analyzer's provisional member binding after its NL209 name-collision check.

@@ -610,7 +610,7 @@ class ColumnarDirectCallPlanner {
         }
         name := nodes.Text(source, callee)
         facts: ColumnarSiblingCallFacts? = null
-        if !bindings.TryGetSiblingCallable(name, out facts) || facts == null || facts.TypeParameterCount != 0 || facts.ParameterTypes.Length <= argumentTypes.Length || facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length {
+        if !bindings.TryGetSiblingCallableAt(name, nodes.SpanStart(callee), out facts) || facts == null || facts.TypeParameterCount != 0 || facts.ParameterTypes.Length <= argumentTypes.Length || facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length {
             return false
         }
 
@@ -1288,7 +1288,7 @@ class ColumnarDirectCallPlanner {
         if calleeKind == ColumnarExpressionNodeKind.IdentifierExpression {
             bareName := nodes.Text(source, callee)
             siblingFacts: ColumnarSiblingCallFacts? = null
-            if bindings.TryGetSiblingCallable(bareName, out siblingFacts) && siblingFacts != null {
+            if bindings.TryGetSiblingCallableAt(bareName, nodes.SpanStart(callee), out siblingFacts) && siblingFacts != null {
                 ColumnarNamedArgumentBinder.AddCandidate(candidates, siblingFacts.ParameterNames, arity)
             }
             ColumnarNamedArgumentBinder.CollectSourceInstanceParameterNames(bindings.ImplicitInstanceDefinition(), bareName, arity, candidates)
@@ -1299,7 +1299,7 @@ class ColumnarDirectCallPlanner {
         if calleeKind == 38 {
             genericName := nodes.Text(source, callee)
             siblingFacts: ColumnarSiblingCallFacts? = null
-            if genericName.IndexOf(".", StringComparison.Ordinal) < 0 && bindings.TryGetSiblingCallable(genericName, out siblingFacts) && siblingFacts != null && siblingFacts.TypeParameterCount == ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) {
+            if genericName.IndexOf(".", StringComparison.Ordinal) < 0 && bindings.TryGetSiblingCallableAt(genericName, GenericCalleeOffset(nodes, callee), out siblingFacts) && siblingFacts != null && siblingFacts.TypeParameterCount == ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) {
                 ColumnarNamedArgumentBinder.AddCandidate(candidates, siblingFacts.ParameterNames, arity)
             }
             return ColumnarNamedArgumentBinder.TryAgreedPlacement(nodes, source, callNode, 1, arity, candidates, out placement)
@@ -1363,7 +1363,7 @@ class ColumnarDirectCallPlanner {
         if calleeKind == ColumnarExpressionNodeKind.IdentifierExpression {
             bareName := nodes.Text(source, callee)
             siblingFacts: ColumnarSiblingCallFacts? = null
-            if bindings.TryGetSiblingCallable(bareName, out siblingFacts) && siblingFacts != null {
+            if bindings.TryGetSiblingCallableAt(bareName, nodes.SpanStart(callee), out siblingFacts) && siblingFacts != null {
                 ColumnarNamedArgumentBinder.AddTypedCandidate(candidates, siblingFacts.ParameterNames, siblingFacts.ParameterTypes, arity)
             }
 
@@ -1380,7 +1380,7 @@ class ColumnarDirectCallPlanner {
         if calleeKind == 38 {
             genericName := nodes.Text(source, callee)
             siblingFacts: ColumnarSiblingCallFacts? = null
-            if genericName.IndexOf(".", StringComparison.Ordinal) < 0 && bindings.TryGetSiblingCallable(genericName, out siblingFacts) && siblingFacts != null && siblingFacts.TypeParameterCount == ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) {
+            if genericName.IndexOf(".", StringComparison.Ordinal) < 0 && bindings.TryGetSiblingCallableAt(genericName, GenericCalleeOffset(nodes, callee), out siblingFacts) && siblingFacts != null && siblingFacts.TypeParameterCount == ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) {
                 ColumnarNamedArgumentBinder.AddTypedCandidate(candidates, siblingFacts.ParameterNames, siblingFacts.ParameterTypes, arity)
             }
             return ColumnarNamedArgumentBinder.TryBestPlacement(nodes, source, callNode, 1, argumentTypes, argumentFacts, candidates, out placement)
@@ -1710,8 +1710,16 @@ class ColumnarDirectCallPlanner {
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
 
+        memberCallee := nodes.Child(callNode, 0)
+        if genericCallee >= 0 {
+            memberCallee = ColumnarGenericCalleeFacts.CalleeExpressionNode(nodes, genericCallee)
+        }
+        memberOffset := -1
+        if memberCallee >= 0 {
+            memberOffset = MemberAccessDotOffset(nodes, source, memberCallee)
+        }
         facts: ColumnarSiblingCallFacts? = null
-        if !bindings.TryGetSiblingCallable(memberName, out facts) || facts == null || facts.ParameterTypes.Length == 0 || facts.ParameterModifierKinds.Length != facts.ParameterTypes.Length || facts.ParameterModifierKinds[0] != 4 {
+        if !bindings.TryGetSiblingCallableAt(memberName, memberOffset, out facts) || facts == null || facts.ParameterTypes.Length == 0 || facts.ParameterModifierKinds.Length != facts.ParameterTypes.Length || facts.ParameterModifierKinds[0] != 4 {
             return false
         }
         if facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length || facts.Method == null || !facts.Method.IsStatic || facts.ParameterTypes[0] == null || facts.ParameterTypes[0].IsByRef {
@@ -1973,7 +1981,7 @@ class ColumnarDirectCallPlanner {
 
         name := nodes.Text(source, callee)
         facts: ColumnarSiblingCallFacts? = null
-        if name.IndexOf(".", StringComparison.Ordinal) >= 0 || !bindings.TryGetSiblingCallable(name, out facts) || facts == null || facts.TypeParameterCount != ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) || facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length || facts.ParameterModifierKinds.Length != facts.ParameterTypes.Length || bindings.IsSiblingShadowedByValue(name) {
+        if name.IndexOf(".", StringComparison.Ordinal) >= 0 || !bindings.TryGetSiblingCallableAt(name, GenericCalleeOffset(nodes, callee), out facts) || facts == null || facts.TypeParameterCount != ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) || facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length || facts.ParameterModifierKinds.Length != facts.ParameterTypes.Length || bindings.IsSiblingShadowedByValue(name) {
             legacyWholeSubtreePlanning = true
             return false
         }
@@ -2779,7 +2787,7 @@ class ColumnarDirectCallPlanner {
         resultType = typeof(int)
 
         facts: ColumnarSiblingCallFacts? = null
-        if !bindings.TryGetSiblingCallable(memberName, out facts) || facts == null {
+        if !bindings.TryGetSiblingCallableAt(memberName, nodes.SpanStart(nodes.Child(callNode, 0)), out facts) || facts == null {
             legacyWholeSubtreePlanning = true
             plan.Rollback(checkpoint)
             return false
@@ -2862,6 +2870,35 @@ class ColumnarDirectCallPlanner {
 
         ownership = ColumnarDirectCallOwnership.Planned
         return true
+    }
+
+    // Where the analyzer records a member-access callee's binding: the `.` (or the `?` of `?.`) in
+    // front of the member name, the token the member-access expression is anchored on. The node keeps
+    // the member name's offset, so the separator is found by stepping back over the whitespace
+    // between them.
+    static func MemberAccessDotOffset(nodes: ColumnarNodeTable, source: string, memberAccess: int): int {
+        position := nodes.ValueStart(memberAccess) - 1
+        while position >= 0 && Char.IsWhiteSpace(source[position]) {
+            position = position - 1
+        }
+        if position < 0 || source[position] != '.' {
+            return -1
+        }
+        if position > 0 && source[position - 1] == '?' {
+            return position - 1
+        }
+        return position
+    }
+
+    // Where the analyzer records a generic callee's binding: the callee EXPRESSION inside the
+    // `name<...>` wrapper, the position the host's own generic sibling arm reads.
+    static func GenericCalleeOffset(nodes: ColumnarNodeTable, callee: int): int {
+        calleeExpression := ColumnarGenericCalleeFacts.CalleeExpressionNode(nodes, callee)
+        if calleeExpression < 0 {
+            return -1
+        }
+
+        return nodes.SpanStart(calleeExpression)
     }
 
     static func TryInferBareSiblingTypeArguments(typeParameters: Type[], parameterTypes: Type[], argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, typeArguments: Type[]): bool {

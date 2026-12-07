@@ -7200,7 +7200,8 @@ sealed class ColumnarIlEmitter {
                         freeFunctionScope.ViewFor(fn.SourceFileId),
                         typeResolution.Structs.Resolver.ExactSourceTypes,
                         null,
-                        typeResolution.StructuralTypeReferences
+                        typeResolution.StructuralTypeReferences,
+                        emitContext.ForSourceFile(fn.SourceFileId)
                     )
                     generatorFacts.ModifiedMemberReferences = modifiedMemberReferences
                     if (fn.IsAsync ? !TryEmitAsyncIteratorStateMachine(
@@ -7404,7 +7405,8 @@ sealed class ColumnarIlEmitter {
                         freeFunctionScope.ViewFor(job.Item2.SourceFileId),
                         bodyTypeResolution2.Structs.Resolver.ExactSourceTypes,
                         job.Item1,
-                        bodyTypeResolution2.StructuralTypeReferences
+                        bodyTypeResolution2.StructuralTypeReferences,
+                        emitContext.ForSourceFile(job.Item2.SourceFileId)
                     )
                     memberGeneratorFacts.ModifiedMemberReferences = modifiedMemberReferences
                     if (!TryEmitMemberIterator(
@@ -7511,7 +7513,7 @@ sealed class ColumnarIlEmitter {
                 memberVisibleLocalFuncNames = memberLocalFunctionLowering.VisibleNames
                 memberLocalFunctionClosure = memberLocalFunctionLowering.Closure
             }
-            memberBodyContext := emitContext.WithRegistries(methodJobEnumRegistry, methodJobStructRegistry, methodJobUnionRegistry, methodJobUnionCaseRegistry).WithSiblings(methodJobSiblings, freeFunctionScope.ReturnLabeledCanonicalsFor(job.Item2.SourceFileId)).WithSourceFileId(job.Item2.SourceFileId).WithProgramHolder(new ColumnarFreeFunctionHolderSlot(holders, job.Item2.SourceFileId)).WithTypeResolution(bodyTypeResolution).WithGenericInterfaceConstraints(memberGenericInterfaceConstraints)
+            memberBodyContext := emitContext.WithRegistries(methodJobEnumRegistry, methodJobStructRegistry, methodJobUnionRegistry, methodJobUnionCaseRegistry).WithSiblings(methodJobSiblings, freeFunctionScope.ReturnLabeledCanonicalsFor(job.Item2.SourceFileId), freeFunctionScope.OverloadsFor(job.Item2.SourceFileId)).WithSourceFileId(job.Item2.SourceFileId).WithProgramHolder(new ColumnarFreeFunctionHolderSlot(holders, job.Item2.SourceFileId)).WithTypeResolution(bodyTypeResolution).WithGenericInterfaceConstraints(memberGenericInterfaceConstraints)
             emitter := new ColumnarIlEmitter(
                 memberBodyContext,
                 methodJobNodes,
@@ -13894,7 +13896,7 @@ sealed class ColumnarIlEmitter {
         if (_siblingCallFacts != null) {
             return _siblingCallFacts
         }
-        facts := ColumnarSiblingViewProjections.CallFactsFor(_siblings)
+        facts := ColumnarSiblingViewProjections.WithOverloadSelection(ColumnarSiblingViewProjections.CallFactsFor(_siblings), _context)
         _siblingCallFacts = facts
         return facts
     }

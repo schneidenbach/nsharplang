@@ -63,7 +63,8 @@ class ColumnarIteratorBodyFacts {
         siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>,
         exactSourceTypes: Dictionary<string, Type>,
         enclosingTypeDefinition: ColumnarStructDef?,
-        structuralTypeReferences: ColumnarStructuralTypeReferenceTable
+        structuralTypeReferences: ColumnarStructuralTypeReferenceTable,
+        overloadContext: ColumnarEmitContext? = null
     ): ColumnarIteratorBodyFacts {
         structDefinitions := new List<ColumnarStructDef>()
         for entry in structs {
@@ -76,20 +77,7 @@ class ColumnarIteratorBodyFacts {
         callables := new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal)
         names := new List<string>()
         for entry in siblings {
-            sibling := entry.Value
-            callables[entry.Key] = new ColumnarSiblingCallFacts(
-                sibling.Method,
-                sibling.ParamTypes,
-                sibling.ParamModifierKinds,
-                sibling.ReturnType,
-                sibling.TypeParams.Length,
-                sibling.ParamNames,
-                sibling.ParamDefaultKinds,
-                sibling.ParamDefaultTexts,
-                sibling.SpecialConstraints,
-                sibling.BaseConstraints,
-                sibling.InterfaceConstraints
-            )
+            callables[entry.Key] = ColumnarSiblingViewProjections.CallFactsForDefinition(entry.Value)
             names.Add(entry.Key)
         }
         return new ColumnarIteratorBodyFacts(
@@ -97,7 +85,7 @@ class ColumnarIteratorBodyFacts {
             structDefinitions,
             unionDefinitions,
             exactSourceTypes,
-            callables,
+            ColumnarSiblingViewProjections.WithOverloadSelection(callables, overloadContext),
             names,
             enclosingTypeDefinition,
             structuralTypeReferences

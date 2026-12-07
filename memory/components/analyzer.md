@@ -2801,6 +2801,21 @@ a LONE declaration bound, because a lone declaration is never scored.
   `Deserialize<Nonsense>(…)` is still a report. This one DOES emit for a generic free function:
   `tests/native/census-conversions/ReflectedParameterTargets` runs four instantiations of it.
 
+#### Top-level overload groups: the analyzer picks, the emitter obeys (#294)
+
+`AnalyzerSyntheticCallWalk.BindNSharpCall` picks the best source overload with
+`AnalyzerOverloadSpecificity`, and two inputs join the comparison: written type arguments first
+narrow the pool to candidates of that arity (`m<int>(2)` against `m<T>` and `m(int)` is the generic
+one, never NL207), and a receiver-style call (`x.tag()` on `tag(this _: long)` / `tag(this _: int)`)
+compares the RECEIVER as one more argument, so the exact receiver wins instead of NL414. The choice is
+recorded at the callee's position (the dot for a receiver-style call) and the emitter reads it back:
+the columnar planner's sibling facts carry a `ColumnarSiblingOverloadSelector` for every overloaded
+name, `ColumnarFragmentBindings.TryGetSiblingCallableAt` selects by callee offset and refuses to
+fall back to the first-declared overload. Member, static and iterator bodies get the same overload
+groups. A source extension's `FunctionTypeInfo` carries the analysed file as `SourceFilePath`
+(`AnalyzerExtensionMethodResolution.SourceExtensionType`), without which the emitter cannot match it
+to a declaration. Pinned by `tests/native/free-function-overloads/BetterOverload.tests.nl`.
+
 ### Argument conversions in overload resolution (census 2026-09-13, CONV2/3 and CONV2/4)
 
 Applicability is not decided by the STANDARD conversions alone, and a collection expression written
