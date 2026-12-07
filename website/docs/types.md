@@ -702,7 +702,7 @@ class Dog : Animal {
 `override` — most often `func ToString(): string` or `func Equals(other: object?): bool` — declares a
 **second** method beside the inherited one: string interpolation, a `Dictionary` key and any call
 through the base type or `object` still reach the original. N# warns about that with
-[NL353](./errors/NL353.md).
+[NL354](./errors/NL354.md).
 
 ### A base from a referenced assembly
 
@@ -1586,6 +1586,11 @@ Satisfaction is checked when a value flows to a duck-interface target, including
 function arguments, returns, fields, and generic APIs such as `List<IReader>.Add`.
 The source class does not declare `: IReader`; matching the required exported
 member signatures is the contract.
+
+For a constructed generic duck interface, its type arguments close the required
+signatures before the source type is checked. A class with `Read(int): int` can
+therefore satisfy `IReader<int>`, while the same class must also declare a
+matching `Read(string): string` to satisfy `IReader<string>`.
 
 ### Duck Interface Constraints
 

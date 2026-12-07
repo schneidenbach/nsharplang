@@ -8,7 +8,7 @@ import NSharpLang.Compiler.Columnar
 
 // A MEMBER THAT HIDES AN INHERITED VIRTUAL ONE (GitHub #302, #400). `func ToString()` without
 // `override` declared a second method beside `object.ToString`, so string interpolation, `object`
-// receivers and `Dictionary` hashing never reached it — silently. NL353 is the warning C# gives as
+// receivers and `Dictionary` hashing never reached it — silently. NL354 is the warning C# gives as
 // CS0114, and a getter-only override of an abstract get/set property is NL324, as C#'s CS0534.
 func HiddenMemberDiagnostics(source: string): List<CompilerError> {
     projectRoot := Path.Combine(Path.GetTempPath(), "nsharp-hidden-member-" + Guid.NewGuid().ToString("N"))
@@ -126,7 +126,7 @@ test "the hide check reads a NESTED type as the nested type, never as a metadata
 
 // A SAME-NAMED MEMBER WITHOUT `override` DOES NOT FILL AN ABSTRACT SLOT. It used to satisfy NL324,
 // so `class Dog: Animal { func Speak() … }` over `abstract func Speak()` passed check with only the
-// NL353 warning and died at load with `TypeLoadException: Method 'Speak' … does not have an
+// NL354 warning and died at load with `TypeLoadException: Method 'Speak' … does not have an
 // implementation`. It is NL324 now, on the class, naming the missing word.
 test "a member that only HIDES an abstract slot leaves it empty, and the concrete class is NL324" {
     source := "abstract class Animal {\n    abstract func Speak(): string\n}\n\nclass Dog: Animal {\n    func Speak(): string => \"woof\"\n}\n\nclass Cat: Animal {\n    override func Speak(): string => \"meow\"\n}\n"
