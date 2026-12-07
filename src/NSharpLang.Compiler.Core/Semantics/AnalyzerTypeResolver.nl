@@ -593,6 +593,20 @@ class AnalyzerTypeResolver {
             return builtInType
         }
 
+        // `nint` AND `nuint` ARE BUILT-IN SPELLINGS WITH NO `BuiltInTypes` MEMBER (see
+        // `AnalyzerTypeReferenceFacts.IsBuiltInTypeName`). They denote `System.IntPtr` and
+        // `System.UIntPtr` exactly as the columnar binder reads them, so they resolve to that external
+        // type here rather than falling through every channel to an NL201 the emitter disagrees with.
+        if AnalyzerTypeReferenceFacts.IsBuiltInTypeName(lookupName) {
+            nativeClrName := BuiltInTypeSpellings.BuiltInClrTypeName(lookupName)
+            if nativeClrName != null {
+                nativeType := externalTypeProbeValue.ResolveExternalType(nativeClrName)
+                if nativeType != null {
+                    return nativeType
+                }
+            }
+        }
+
         localType: TypeInfo? = null
         if lookupName == writtenName {
             localType = scopesValue.LookupType(writtenName)
