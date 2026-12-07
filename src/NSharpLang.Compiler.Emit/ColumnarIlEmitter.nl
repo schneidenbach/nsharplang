@@ -110,6 +110,10 @@ sealed class ColumnarIlEmitter {
     private readonly _nullConditionalEscapes: Stack<Label>
     private _nullConditionalRoot: int
     private _nullConditionalReceivers: bool[]?
+    // The storage type an assignment-shaped position offers the `match` it is about to emit, so a match
+    // whose every arm is `null` can take it (EmitMatchForStorage sets it; the match arm consumes it).
+    private _matchStorageType: Type?
+    private _matchStorageNode: int
     private readonly _genericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]>
     private readonly _enumRegistry: Dictionary<string, ColumnarEnumDef>
     private readonly _typeResolutionEnums: ColumnarSemanticRegistry<ColumnarEnumDef>
@@ -547,6 +551,7 @@ sealed class ColumnarIlEmitter {
         _rethrowTargetFinallyDepth = 0
         _overflowCheckingEnabled = false
         _nullConditionalRoot = -1
+        _matchStorageNode = -1
         _nullConditionalEscapes = new Stack<Label>()
         _nullConditionalReceivers = null
         _tupleNamesByVariable = new Dictionary<string, string[]>(StringComparer.Ordinal)
@@ -9928,7 +9933,7 @@ sealed class ColumnarIlEmitter {
                                             return false
                                         }
                                     } else {
-                                        if (!EmitExpression(retNode, out retType)) {
+                                        if (!EmitExpressionForStorage(retNode, _returnType, out retType)) {
                                             return Decline("emit.return.expression", "return expression could not be emitted", retNode)
                                         }
                                     }
@@ -10125,7 +10130,7 @@ sealed class ColumnarIlEmitter {
                                             }
                                         } else {
                                             let declaredInitType: System.Type? = null
-                                            if (!EmitExpression(declaredInit, out declaredInitType)) {
+                                            if (!EmitExpressionForStorage(declaredInit, declaredType, out declaredInitType)) {
                                                 return Decline("emit.typed-local.initializer", "typed local initializer expression emission declined for '" + declaredName + "'", declaredInit)
                                             }
                                             if (!TypesEquivalent(declaredInitType, declaredType) && !TryEmitImplicitWidening(declaredInitType, declaredType) && !ColumnarReferenceCoercionPlanner.TryEmitInterfaceUpcast(declaredInitType, declaredType, _structRegistry, _il) && !ColumnarReferenceCoercionPlanner.TryEmitExternalInterfaceUpcast(declaredInitType, declaredType, _structRegistry, _il) && !ColumnarReferenceConversionFacts.TryEmitReferenceConversion(declaredInitType, declaredType) && !ColumnarReferenceCoercionPlanner.TryEmitObjectConversion(declaredInitType, declaredType, _structRegistry, _il) && !TryEmitAnonymousUnionConversion(declaredInitType, declaredType) && !TryEmitUserDefinedConversion(declaredInitType, declaredType, false)) {
@@ -16128,7 +16133,7 @@ sealed class ColumnarIlEmitter {
             castOperandNode := UnwrapParenthesizedNode(Child(idx, 1))
             castOperandKind := _nodes.Kind(castOperandNode)
             if (castOperandKind == ColumnarExpressionNodeKind.NullLiteralExpression || castOperandKind == ColumnarExpressionNodeKind.DefaultExpression) {
-                if (castOperandKind == ColumnarExpressionNodeKind.NullLiteralExpression && targetType.IsGenericParameter) {
+                if (castOperandKind == ColumnarExpressionNodeKind.NullLiteralExpression && targetType.IsGenericParameter && !IsNullAdoptingReferenceType(targetType)) {
                     return false
                 }
                 let typelessCastType: System.Type? = null
@@ -16921,6 +16926,14 @@ sealed class ColumnarIlEmitter {
                 return false
             }
             caseCount := (childCount - 1) / 2
+            // The storage type an assignment-shaped position offered THIS match (see
+            // EmitMatchForStorage). It is taken here so no nested expression sees it.
+            let matchStorageType: System.Type? = null
+            if (_matchStorageNode == idx) {
+                matchStorageType = _matchStorageType
+            }
+            _matchStorageType = null
+            _matchStorageNode = -1
 
             let matchValueType: System.Type? = null
             if (!EmitExpression(Child(idx, 0), out matchValueType) || !IsSupportedMatchValueType(matchValueType)) {
@@ -17226,8 +17239,13 @@ sealed class ColumnarIlEmitter {
             ColumnarEmitReflectionFacts.EmitConstructor(_il, OpCodes.Newobj, typeof(InvalidOperationException).GetConstructor([typeof(string)]), "required CLR constructor with the emitted signature")
             _il.Emit(OpCodes.Throw)
             _il.MarkLabel(matchEnd)
-            if (matchHasNullArm && (matchResultType == null || matchResultType.IsValueType || matchResultType.IsGenericParameter)) {
-                // every arm is `null`, or the other arms agree on a type `null` is not known to be a value of.
+            if (matchHasNullArm && matchResultType == null) {
+                // Every arm is `null`: the match has no type of its own, so it takes the storage type
+                // the position offered it, exactly as a lone `null` does.
+                matchResultType = matchStorageType
+            }
+            if (matchHasNullArm && (matchResultType == null || !IsNullAdoptingReferenceType(matchResultType))) {
+                // no storage type was offered, or `null` is not known to be a value of the agreed type.
                 return false
             }
             columnarResolvedType = matchResultType
@@ -22814,6 +22832,40 @@ sealed class ColumnarIlEmitter {
     // function, `s = null`, a null argument) — N#'s null-assignability for the modelled set; a value-typed
     // target declines, because `null` is not a value of one. `default` (kind 74) adopts EVERY target,
     // including a value type and an unconstrained type PARAMETER, because that is what the keyword means.
+    // Whether the null reference is a value of `type`: any reference type, and a type parameter the
+    // constraints guarantee is one (`where T: class`, or a class base constraint).
+    private static func IsNullAdoptingReferenceType(candidate: Type): bool {
+        if (candidate == null || candidate.IsByRef || candidate.IsPointer) {
+            return false
+        }
+        if (candidate.IsGenericParameter) {
+            try {
+                return ColumnarRuntimeGenericMethodResolver.HasReferenceTypeGuarantee(candidate)
+            } catch ex: NotSupportedException {
+                return false
+            }
+        }
+        return !candidate.IsValueType
+    }
+
+    // A value written where a storage type is already chosen. A `match` there is offered that type, so a
+    // match whose every arm is `null` adopts it the way a lone `null` does; anything else is emitted as
+    // itself.
+    private func EmitExpressionForStorage(node: int, storageType: Type, out valueType: Type): bool {
+        matchNode := UnwrapParenthesizedNode(node)
+        if (_nodes.Kind(matchNode) == ColumnarExpressionNodeKind.MatchExpression && IsNullAdoptingReferenceType(storageType)) {
+            _matchStorageType = storageType
+            _matchStorageNode = matchNode
+            try {
+                return EmitExpression(node, out valueType)
+            } finally {
+                _matchStorageType = null
+                _matchStorageNode = -1
+            }
+        }
+        return EmitExpression(node, out valueType)
+    }
+
     private func TryEmitZeroLiteralAsType(node: int, target: Type, out resolvedClrType: Type): bool {
         resolvedClrType = null
         nodeKind := _nodes.Kind(node)
@@ -29797,6 +29849,12 @@ sealed class ColumnarIlEmitter {
             }
         } else if (IsTargetTypedConditionalNode(argumentNode)) {
             return false
+        } else if (CanUseTupleLiteralAsType(argumentNode, expected)) {
+            // a tuple literal whose element has no type of its own (`(File: null, Line: 1)`) takes
+            // the parameter's element types.
+            if (!TryEmitTupleLiteralAsType(argumentNode, expected, out argType)) {
+                return false
+            }
         } else if (!(TryEmitTargetTypedNewAsType(argumentNode, expected, out argType) || TryEmitCollectionLiteralAsType(argumentNode, expected, out argType) || TryEmitArrayLiteralAsType(argumentNode, expected, out argType) || TryEmitZeroLiteralAsType(argumentNode, expected, out argType) || TryEmitIntLiteralAsType(argumentNode, expected, out argType) || EmitExpression(argumentNode, out argType))) {
             return false
         }
@@ -29838,6 +29896,11 @@ sealed class ColumnarIlEmitter {
         let ignoredTargetTypedNewType: System.Type? = null
         if (TryEmitTargetTypedNewAsType(argNode, expectedParamType, out ignoredTargetTypedNewType)) {
             return true
+        }
+        // A tuple literal whose element has no type of its own takes the parameter's element types.
+        if (CanUseTupleLiteralAsType(argNode, expectedParamType)) {
+            let ignoredTupleType: System.Type? = null
+            return TryEmitTupleLiteralAsType(argNode, expectedParamType, out ignoredTupleType)
         }
         let ignoredCollectionType: System.Type? = null
         if (TryEmitCollectionLiteralAsType(argNode, expectedParamType, out ignoredCollectionType)) {
@@ -31887,7 +31950,13 @@ sealed class ColumnarIlEmitter {
                 return false
             }
         } else {
-            if (TryEmitTargetTypedNewAsType(valueNode, targetType, out valueType)) {
+            // A tuple literal whose element has no type of its own (`(File: null, Line: 1)`) takes the
+            // storage's element types, exactly as `return (null, 1)` takes the return type's.
+            if (CanUseTupleLiteralAsType(valueNode, targetType)) {
+                if (!TryEmitTupleLiteralAsType(valueNode, targetType, out valueType)) {
+                    return false
+                }
+            } else if (TryEmitTargetTypedNewAsType(valueNode, targetType, out valueType)) {
             } else {
                 // `new(args)` adopts the target storage type.
                 if (TryEmitIntLiteralAsType(valueNode, targetType, out valueType)) {
@@ -31917,7 +31986,7 @@ sealed class ColumnarIlEmitter {
                                         return false
                                     }
                                 } else {
-                                    if (!EmitExpression(valueNode, out valueType)) {
+                                    if (!EmitExpressionForStorage(valueNode, targetType, out valueType)) {
                                         return false
                                     }
                                 }

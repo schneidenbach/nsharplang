@@ -231,3 +231,40 @@ test "null and int literals stored through a collection indexer take the element
     assert counts[1] == null
     assert counts[2] == 3
 }
+
+test "a cast of null or default in an async body is the literal written as the cast's type" {
+    assert AsyncNullCast().Result == null
+    assert AsyncDefaultCast().Result == 1
+}
+
+test "null and default stored through an indexer in an async body take the element type" {
+    assert AsyncIndexerStores().Result == 0
+}
+
+test "a cast of null or default in an iterator body is the literal written as the cast's type" {
+    steps := new System.Collections.Generic.List<int?>(NullableSteps())
+    assert steps.Count == 3
+    assert !steps[0].HasValue
+    assert !steps[1].HasValue
+    assert steps[2] == 4
+    locals := new System.Collections.Generic.List<long>(CastLocals())
+    assert locals.Count == 2
+    assert locals[0] == 1L
+    assert locals[1] == 0L
+}
+
+test "a match whose every arm is null takes the type of the position it is written to" {
+    assert NothingFor(3) == null
+    assert TypedLocalAllNull(1) == null
+    assert TypedLocalAllNull(2) == null
+}
+
+test "a null arm and a null cast of a class-constrained type parameter are the null reference" {
+    assert PickOrNull(1, "a") == "a"
+    assert PickOrNull(2, "b") == null
+    assert NullOf<string>() == null
+}
+
+test "a tuple literal with a null element takes the key and argument element types" {
+    assert TupleKeyLookups() == "True/5/False"
+}

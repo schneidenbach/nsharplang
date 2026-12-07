@@ -183,8 +183,20 @@ class ColumnarStoreTargetPlanner {
 
         indexType := typeof(int)
         valueType := typeof(int)
-        if !TryDiscoverType(nodes, source, indexNode, bindings, out indexType) || !TryDiscoverType(nodes, source, valueNode, bindings, out valueType) {
-            declineReason = "the indexed target's index or value could not be planned"
+        if !TryDiscoverType(nodes, source, indexNode, bindings, out indexType) {
+            declineReason = "the indexed target's index could not be planned"
+            return false
+        }
+        // A `null` or `default` VALUE HAS NO TYPE OF ITS OWN: the indexer's element type is what it is
+        // stored as, the same as any other assignment. That type is the one the indexer's getter reads
+        // for this index; the setter below is then selected for it exactly as for a typed value.
+        if IsTypelessValue(nodes, valueNode) {
+            if !TryDiscoverIndexerElementType(receiverType, indexType, out valueType) {
+                declineReason = "'" + receiverType.Name + "' has no indexer that reads a '" + indexType.Name + "' index"
+                return false
+            }
+        } else if !TryDiscoverType(nodes, source, valueNode, bindings, out valueType) {
+            declineReason = "the indexed target's value could not be planned"
             return false
         }
 
@@ -344,6 +356,30 @@ class ColumnarStoreTargetPlanner {
     // THE TYPE OF A VALUE, DISCOVERED BY PLANNING IT INTO A PLAN NOBODY EXECUTES. `set_Item` overload
     // selection needs the written index and value types before any row goes down, exactly as the read
     // path needs a receiver's type before it appends a receiver it cannot reach again.
+    // A `null`, or a bare `default`: a value with no type of its own, which takes its storage's type.
+    static func IsTypelessValue(nodes: ColumnarNodeTable, node: int): bool {
+        valueNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
+        if valueNode < 0 || valueNode >= nodes.Kinds.Length {
+            return false
+        }
+        kind := nodes.Kind(valueNode)
+        return kind == ColumnarExpressionNodeKind.NullLiteralExpression || (kind == ColumnarExpressionNodeKind.DefaultExpression && nodes.ChildCount(valueNode) == 0)
+    }
+
+    // The element type of the indexer `receiverType[index]` for an index of `indexType`: the type its
+    // getter reads, which is the type its setter stores.
+    static func TryDiscoverIndexerElementType(receiverType: Type, indexType: Type, out elementType: Type): bool {
+        elementType = typeof(int)
+        getterArgumentTypes := new Type[](1)
+        getterArgumentTypes[0] = indexType
+        getter := ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(receiverType, "get_Item", getterArgumentTypes, false)
+        if !getter.IsSelected || getter.Method == null || getter.ReturnType.IsByRef || ColumnarCodePlanExecutor.IsVoidType(getter.ReturnType) {
+            return false
+        }
+        elementType = getter.ReturnType
+        return true
+    }
+
     static func TryDiscoverType(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, out resultType: Type): bool {
         resultType = typeof(int)
         scratch := new ColumnarCodePlan()
