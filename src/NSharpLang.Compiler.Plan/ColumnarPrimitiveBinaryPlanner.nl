@@ -360,7 +360,7 @@ class ColumnarPrimitiveBinaryPlanner {
                 }
             }
 
-            if HasExactOperatorText(nodes, source, candidate, "+")
+            if plan.IsMethodBodySchema() && HasExactOperatorText(nodes, source, candidate, "+")
                 && !runtimeSelection.IsSelected && TryAppendStringValueConcat(plan, leftType, rightType) {
                 resultType = typeof(string)
                 return true
