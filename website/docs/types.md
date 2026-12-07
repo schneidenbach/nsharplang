@@ -525,6 +525,10 @@ What changes when a member is a slot:
   get-only base (`Exception.Message`) cannot be overridden this way. Override its getter with a
   computed member instead — `override Message: string => "…"` — and every reader that sees the value
   as an `Exception` (a `catch`, a logger, `ToString()`) gets the override.
+- **An override keeps the property's type.** `override Name: int => 3` over `virtual Name: string`
+  is a type mismatch ([NL202](./errors/NL202.md), C#'s CS1715): the CLR would bind it as a separate
+  property, and every read through the base type would still return the base value. Only a nullable
+  reference annotation (`string` over `string?`) may differ.
 - **A getter-only override of an `abstract` get/set property is refused** ([NL324](./errors/NL324.md)):
   the abstract setter would have no body. Override both accessors, or keep the class abstract.
 - **An `override` with no accessibility word takes the slot's**, as a method override does: a

@@ -1982,13 +1982,23 @@ test "a first sighting that is ABSTRACT is missing; a first sighting that is not
     AnalyzerTypeDeclarations.RecordAbstractCandidate(TypeDeclMemberInfo("Area", TypeDeclAbstractBits()), TypeDeclNamesOf("Area"), TypeDeclEmptyNames(), TypeDeclEmptyNames(), closed)
     assert closed.Count == 0
 
-    // A non-abstract first sighting records the name WITHOUT requiring it: that is how an intermediate
+    // An OVERRIDE first sighting records the name WITHOUT requiring it: that is how an intermediate
     // class that already overrode the member discharges the obligation for everything below it.
     concrete := new List<string>()
     concreteSeen := TypeDeclEmptyNames()
-    AnalyzerTypeDeclarations.RecordAbstractCandidate(TypeDeclMemberInfo("Area", 0), concreteSeen, TypeDeclEmptyNames(), TypeDeclEmptyNames(), concrete)
+    AnalyzerTypeDeclarations.RecordAbstractCandidate(TypeDeclMemberInfo("Area", Convert.ToInt32(Modifiers.Override)), concreteSeen, TypeDeclEmptyNames(), TypeDeclEmptyNames(), concrete)
     assert concrete.Count == 0
     assert concreteSeen.Contains("Area")
+
+    // A plain or `virtual` member of the same name WITHOUT `override` is a new member beside the
+    // slot, so it closes nothing: the name stays unseen and the abstract declaration further up the
+    // chain is still the first sighting (the #302 hole: it used to satisfy NL324 and die at load).
+    hiddenSeen := TypeDeclEmptyNames()
+    AnalyzerTypeDeclarations.RecordAbstractCandidate(TypeDeclMemberInfo("Area", 0), hiddenSeen, TypeDeclEmptyNames(), TypeDeclEmptyNames(), concrete)
+    AnalyzerTypeDeclarations.RecordAbstractCandidate(TypeDeclMemberInfo("Area", Convert.ToInt32(Modifiers.Virtual)), hiddenSeen, TypeDeclEmptyNames(), TypeDeclEmptyNames(), concrete)
+    assert !hiddenSeen.Contains("Area")
+    AnalyzerTypeDeclarations.RecordAbstractCandidate(TypeDeclMemberInfo("Area", TypeDeclAbstractBits()), hiddenSeen, TypeDeclEmptyNames(), TypeDeclEmptyNames(), concrete)
+    assert TypeDeclNames(concrete) == "Area"
 
     // A PROPERTY answers the property slot and a FUNCTION answers the function slot — a field named
     // `Area` does not implement `abstract func Area()`, so the two name sets stay disjoint.
@@ -2072,7 +2082,7 @@ test "`NL324` NAMES EVERY MISSING MEMBER IN ONE DIAGNOSTIC, and the singular is 
     oneHarness := TypeDeclDefault()
     oneMissing := new List<string>()
     oneMissing.Add("Area")
-    oneHarness.Declarations.ReportUnimplementedAbstractMembers(TypeDeclClass("Circle", new List<Declaration>(), null, null, Modifiers.None), oneMissing)
+    oneHarness.Declarations.ReportUnimplementedAbstractMembers(TypeDeclClass("Circle", new List<Declaration>(), null, null, Modifiers.None), oneMissing, TypeDeclEmptyNames())
     assert oneHarness.Errors.Count == 1
     assert oneHarness.Errors[0].Code == ErrorCode.AbstractMemberNotImplemented
     assert oneHarness.Errors[0].Message == "'Circle' does not implement inherited abstract member 'Area'"
@@ -2084,10 +2094,20 @@ test "`NL324` NAMES EVERY MISSING MEMBER IN ONE DIAGNOSTIC, and the singular is 
     manyMissing.Add("Area")
     manyMissing.Add("Perimeter")
     manyMissing.Add("Name")
-    manyHarness.Declarations.ReportUnimplementedAbstractMembers(TypeDeclClass("Circle", new List<Declaration>(), null, null, Modifiers.None), manyMissing)
+    manyHarness.Declarations.ReportUnimplementedAbstractMembers(TypeDeclClass("Circle", new List<Declaration>(), null, null, Modifiers.None), manyMissing, TypeDeclEmptyNames())
     assert manyHarness.Errors.Count == 1
     assert manyHarness.Errors[0].Message == "'Circle' does not implement 3 inherited abstract members: 'Area', 'Perimeter', 'Name'"
     assert manyHarness.Errors[0].Suggestion == "Implement all 3 in 'Circle', or declare 'Circle' abstract so a subclass must."
+
+    // A member of the missing name declared WITHOUT `override` is named, with the word it lacks.
+    hidingHarness := TypeDeclDefault()
+    hidingMissing := new List<string>()
+    hidingMissing.Add("Speak")
+    hidingHarness.Declarations.ReportUnimplementedAbstractMembers(TypeDeclClass("Dog", new List<Declaration>(), null, null, Modifiers.None), hidingMissing, TypeDeclNamesOf("Speak"))
+    assert hidingHarness.Errors.Count == 1
+    assert hidingHarness.Errors[0].Code == ErrorCode.AbstractMemberNotImplemented
+    assert hidingHarness.Errors[0].Message == "'Dog' does not implement inherited abstract member 'Speak' ('Speak' is declared without 'override', so it is a new member beside the abstract one)"
+    assert hidingHarness.Errors[0].Suggestion == "Write 'override' on 'Speak' so it fills the inherited abstract slot. Implement it in 'Dog', or declare 'Dog' abstract so a subclass must."
 }
 
 test "the four outright exemptions are checked before any chain is walked" {

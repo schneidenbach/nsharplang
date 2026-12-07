@@ -123,3 +123,102 @@ test "the hide check reads a NESTED type as the nested type, never as a metadata
 
     assert all.Count == 0, text
 }
+
+// A SAME-NAMED MEMBER WITHOUT `override` DOES NOT FILL AN ABSTRACT SLOT. It used to satisfy NL324,
+// so `class Dog: Animal { func Speak() … }` over `abstract func Speak()` passed check with only the
+// NL353 warning and died at load with `TypeLoadException: Method 'Speak' … does not have an
+// implementation`. It is NL324 now, on the class, naming the missing word.
+test "a member that only HIDES an abstract slot leaves it empty, and the concrete class is NL324" {
+    source := "abstract class Animal {\n    abstract func Speak(): string\n}\n\nclass Dog: Animal {\n    func Speak(): string => \"woof\"\n}\n\nclass Cat: Animal {\n    override func Speak(): string => \"meow\"\n}\n"
+    found := HiddenMemberDiagnostics(source)
+    errors := new List<CompilerError>()
+    for diagnostic in found {
+        if diagnostic.Code == ErrorCode.AbstractMemberNotImplemented {
+            errors.Add(diagnostic)
+        }
+    }
+
+    assert errors.Count == 1
+    assert errors[0].Severity == ErrorSeverity.Error
+    assert errors[0].Line == 5
+    assert errors[0].Column == 7
+    assert errors[0].Message.Contains("'Dog' does not implement inherited abstract member 'Speak'")
+    assert errors[0].Message.Contains("without 'override'")
+}
+
+test "a plain member in an ABSTRACT intermediate class does not discharge the slot for its subclass" {
+    source := "abstract class Animal {\n    abstract func Speak(): string\n}\n\nabstract class Mid: Animal {\n    func Speak(): string => \"mid\"\n}\n\nclass Dog: Mid {\n}\n\nabstract class Good: Animal {\n    override func Speak(): string => \"good\"\n}\n\nclass Puppy: Good {\n}\n"
+    errors := new List<CompilerError>()
+    for diagnostic in HiddenMemberDiagnostics(source) {
+        if diagnostic.Code == ErrorCode.AbstractMemberNotImplemented {
+            errors.Add(diagnostic)
+        }
+    }
+
+    assert errors.Count == 1
+    assert errors[0].Line == 9
+    assert errors[0].Message.Contains("'Dog' does not implement inherited abstract member 'Speak'")
+}
+
+test "a bare computed property over an abstract property is NL324, not a warning check passes" {
+    source := "abstract class Shape {\n    abstract Name: string\n}\n\nclass Sq: Shape {\n    Name: string => \"sq\"\n}\n"
+    errors := new List<CompilerError>()
+    for diagnostic in HiddenMemberDiagnostics(source) {
+        if diagnostic.Code == ErrorCode.AbstractMemberNotImplemented {
+            errors.Add(diagnostic)
+        }
+    }
+
+    assert errors.Count == 1
+    assert errors[0].Line == 5
+    assert errors[0].Message.Contains("'Sq' does not implement inherited abstract member 'Name'")
+}
+
+func OverrideTypeMismatches(source: string): List<CompilerError> {
+    found := new List<CompilerError>()
+    for diagnostic in HiddenMemberAllDiagnostics(source) {
+        if diagnostic.Code == ErrorCode.TypeMismatch {
+            found.Add(diagnostic)
+        }
+    }
+
+    return found
+}
+
+// AN OVERRIDE KEEPS THE TYPE OF THE SLOT IT TAKES (#400). `override Name: int => 3` over `virtual
+// Name: string` was accepted and emitted as a separate `get_Name`, so a read through the base type
+// printed the base value. It is a type mismatch on the member's name now, as C#'s CS1715 / CS0508.
+test "an override property whose type differs from the base property's is a type mismatch" {
+    source := "class A {\n    virtual Name: string => \"A\"\n}\n\nclass B: A {\n    override Name: int => 3\n}\n"
+    found := OverrideTypeMismatches(source)
+    assert found.Count == 1
+    assert found[0].Line == 6
+    assert found[0].Column == 14
+    assert found[0].Message == "'Name' has type 'int', but the base property it overrides has type 'string'"
+}
+
+test "a metadata base property (`Exception.Message`) holds an override to its type too" {
+    source := "import System\n\nclass E: Exception {\n    override Message: int => 42\n}\n\nclass F: Exception {\n    override Message: string => \"ok\"\n}\n"
+    found := OverrideTypeMismatches(source)
+    assert found.Count == 1
+    assert found[0].Line == 4
+    assert found[0].Message == "'Message' has type 'int', but the base property it overrides has type 'string'"
+}
+
+test "an auto-property override and a method override are held to the slot's type as well" {
+    source := "class A {\n    virtual Name: string\n\n    virtual func Label(): string => \"A\"\n\n    virtual func Touch() {\n    }\n}\n\nclass B: A {\n    override Name: int\n\n    override func Label(): int => 3\n\n    override func Touch(): int => 1\n}\n"
+    found := OverrideTypeMismatches(source)
+    assert found.Count == 3
+    assert found[0].Line == 11
+    assert found[0].Message.Contains("'Name' has type 'int'")
+    assert found[1].Line == 13
+    assert found[1].Message == "'Label' returns 'int', but the base method it overrides returns 'string'"
+    assert found[2].Line == 15
+    assert found[2].Message == "'Touch' returns 'int', but the base method it overrides returns 'void'"
+}
+
+test "matching overrides are silent, and a nullable REFERENCE annotation may differ" {
+    source := "import System\n\nclass A {\n    virtual Name: string? => \"A\"\n\n    virtual Count: int => 1\n\n    virtual func Label(): string => \"A\"\n}\n\nclass B: A {\n    override Name: string => \"B\"\n\n    override Count: int => 2\n\n    override func Label(): string => \"B\"\n\n    override func ToString(): string => \"b\"\n}\n\nclass E: Exception {\n    override Message: string => \"m\"\n\n    override StackTrace: string? => \"t\"\n}\n"
+    found := OverrideTypeMismatches(source)
+    assert found.Count == 0
+}
