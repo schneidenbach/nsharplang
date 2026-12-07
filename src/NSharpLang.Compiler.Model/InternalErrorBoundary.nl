@@ -10,6 +10,16 @@ class InternalErrorBoundary {
         try {
             return action()
         } catch error: Exception {
+            // A CANCELLATION IS NOT A COMPILER BUG. The command catch-alls report one as their ordinary
+            // failure; one that escapes a command (a package-index request that timed out, say) is
+            // reported here as what it is, with the ordinary failure status, never as NL924.
+            if CompilerFault.IsCancellation(error) {
+                Console.Error.WriteLine(RenderCancellation(error))
+                if CompilerFault.StackTraceRequested() {
+                    Console.Error.WriteLine(error.ToString())
+                }
+                return CancellationExitCode()
+            }
             Console.Error.WriteLine(Render(error, ""))
             // The stack is for the report; it is printed only when asked for (`NSHARP_STACK_TRACE=1`).
             if CompilerFault.StackTraceRequested() {
@@ -21,6 +31,15 @@ class InternalErrorBoundary {
 
     static func ExitCode(): int {
         return 2
+    }
+
+    // A canceled command failed the ordinary way: status 1, the status every command's own failure has.
+    static func CancellationExitCode(): int {
+        return 1
+    }
+
+    static func RenderCancellation(error: Exception): string {
+        return "error: The operation was canceled: " + error.Message
     }
 
     // The boundary does not guess a source span. Callers with a known source file may supply it;

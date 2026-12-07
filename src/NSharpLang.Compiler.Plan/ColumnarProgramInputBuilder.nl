@@ -542,7 +542,7 @@ sealed class ColumnarProgramInputBuilder {
             program = built
             return true
         } catch ex: Exception {
-            if CompilerFault.IsFatal(ex) {
+            if CompilerFault.IsNotConverted(ex) {
                 throw
             }
             spanStart := -1
@@ -561,9 +561,11 @@ sealed class ColumnarProgramInputBuilder {
         }
     }
 
-    // A declaration's parse scope: the span of the token it starts at, and its name — the identifier
-    // after that token (`func Name`), or the token itself when none follows (`constructor(`, a
-    // property's own name, `test "..."`).
+    // A declaration's parse scope: the span of the token it starts at, and its name, spelled the way
+    // the emission stage's member scope spells it so the two stages name one member alike: the
+    // identifier after that token (`func Name`), `test <description>` for a test block, or the token
+    // itself when neither follows (a property's own name). A constructor names its type
+    // (`EnterOwnedParseDeclaration`).
     private static func EnterParseDeclaration(source: string, cs: int[], cv: int[], n: int, index: int): ColumnarParseDeclaration? {
         if index < 0 || index >= n {
             return ColumnarDeclineTrace.EnterParseDeclaration(-1, 0, "")
@@ -573,9 +575,33 @@ sealed class ColumnarProgramInputBuilder {
             following := TokenText(source, cs, cv, index + 1)
             if following.Length > 0 && (char.IsLetter(following[0]) || following[0] == '_') {
                 name = following
+            } else if name == "test" && following.Length >= 2 && following[0] == '"' && following[following.Length - 1] == '"' {
+                name = "test " + following.Substring(1, following.Length - 2)
             }
         }
         return ColumnarDeclineTrace.EnterParseDeclaration(cs[index], cv[index], name)
+    }
+
+    // A declaration whose name is its owner's (a constructor is named by the type it constructs), at
+    // the span of the token it starts at.
+    private static func EnterOwnedParseDeclaration(cs: int[], cv: int[], n: int, index: int, ownerName: string): ColumnarParseDeclaration? {
+        if index < 0 || index >= n {
+            return ColumnarDeclineTrace.EnterParseDeclaration(-1, 0, ownerName)
+        }
+        return ColumnarDeclineTrace.EnterParseDeclaration(cs[index], cv[index], ownerName)
+    }
+
+    // The test seam (`CompilerFaultInjection`) at every declaration parse scope, keyed by the scope's
+    // name; it throws from inside the scope, as a real parser fault there would.
+    private static func ThrowInjectedParseFault(): void {
+        declaration := ColumnarDeclineTrace.CurrentParseDeclaration()
+        if declaration == null {
+            return
+        }
+        injected := CompilerFaultInjection.Fault(CompilerFault.ParseStage, declaration.Name)
+        if injected != null {
+            throw injected
+        }
     }
 
     private static func TokenText(source: string, cs: int[], cv: int[], index: int): string {
@@ -792,6 +818,7 @@ sealed class ColumnarProgramInputBuilder {
     private static func TryParseColumnarTestAt(ck: int[], cs: int[], cv: int[], n: int, testIndex: int, source: string, out input: ColumnarTestInput): bool {
         previous := EnterParseDeclaration(source, cs, cv, n, testIndex)
         try {
+            ThrowInjectedParseFault()
             return TryParseColumnarTestAtCore(ck, cs, cv, n, testIndex, source, out input)
         } catch {
             ColumnarDeclineTrace.NoteParseFault()
@@ -1207,7 +1234,7 @@ sealed class ColumnarProgramInputBuilder {
             c := 0
             while c < ctorCount {
                 ctorInput: ColumnarConstructorInput = null
-                if !TryParseColumnarConstructorAt(ck, cs, cv, n, outCtorIndices[c], source, out ctorInput) {
+                if !TryParseColumnarConstructorAt(ck, cs, cv, n, outCtorIndices[c], source, structName, out ctorInput) {
                     return DeclineAtToken(
                         ColumnarParseDeclines.StructConstructor,
                         cs,
@@ -1444,13 +1471,7 @@ sealed class ColumnarProgramInputBuilder {
     private static func TryParseColumnarFunctionAt(ck: int[], cs: int[], cv: int[], n: int, funcIndex: int, source: string, out input: ColumnarFunctionInput, isStatic: bool = false, isAsync: bool = false, isLocalFunction: bool = false, modifierFlags: int = 0, isBodylessNativeImport: bool = false, isBodylessAbstract: bool = false): bool {
         previous := EnterParseDeclaration(source, cs, cv, n, funcIndex)
         try {
-            declaration := ColumnarDeclineTrace.CurrentParseDeclaration()
-            if declaration != null {
-                injected := CompilerFaultInjection.Fault(CompilerFault.ParseStage, declaration.Name)
-                if injected != null {
-                    throw injected
-                }
-            }
+            ThrowInjectedParseFault()
             return TryParseColumnarFunctionAtCore(ck, cs, cv, n, funcIndex, source, out input, isStatic, isAsync, isLocalFunction, modifierFlags, isBodylessNativeImport, isBodylessAbstract)
         } catch {
             ColumnarDeclineTrace.NoteParseFault()
@@ -1821,9 +1842,10 @@ sealed class ColumnarProgramInputBuilder {
 
     // The declaration's parse scope (`ColumnarDeclineTrace.EnterParseDeclaration`), so a parse-stage
     // fault inside it names the declaration and its position.
-    private static func TryParseColumnarConstructorAt(ck: int[], cs: int[], cv: int[], n: int, ctorIndex: int, source: string, out input: ColumnarConstructorInput): bool {
-        previous := EnterParseDeclaration(source, cs, cv, n, ctorIndex)
+    private static func TryParseColumnarConstructorAt(ck: int[], cs: int[], cv: int[], n: int, ctorIndex: int, source: string, ownerName: string, out input: ColumnarConstructorInput): bool {
+        previous := EnterOwnedParseDeclaration(cs, cv, n, ctorIndex, ownerName)
         try {
+            ThrowInjectedParseFault()
             return TryParseColumnarConstructorAtCore(ck, cs, cv, n, ctorIndex, source, out input)
         } catch {
             ColumnarDeclineTrace.NoteParseFault()
@@ -2011,6 +2033,7 @@ sealed class ColumnarProgramInputBuilder {
     private static func TryParseColumnarPropertyAt(ck: int[], cs: int[], cv: int[], n: int, propIndex: int, source: string, out input: ColumnarPropertyInput, isStatic: bool = false, hasMsBuildRequiredAttribute: bool = false, hasMsBuildOutputAttribute: bool = false, isRequired: bool = false, isInitOnly: bool = false): bool {
         previous := EnterParseDeclaration(source, cs, cv, n, propIndex)
         try {
+            ThrowInjectedParseFault()
             return TryParseColumnarPropertyAtCore(ck, cs, cv, n, propIndex, source, out input, isStatic, hasMsBuildRequiredAttribute, hasMsBuildOutputAttribute, isRequired, isInitOnly)
         } catch {
             ColumnarDeclineTrace.NoteParseFault()

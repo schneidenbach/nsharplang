@@ -4973,49 +4973,99 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
+    // THE FAULT BOUNDARIES FOR BODIES THAT BYPASS `EmitBody`. A generator (`func*`), an async iterator
+    // and an async function, method or local function never pass through `EmitBody`:
+    // `ColumnarIteratorRealization` plans and emits the whole state machine itself. Nor do the instance
+    // initializer statements inlined into a constructor. Each of those entries is a boundary of its
+    // own, with `EmitBody`'s contract: an exception is a compiler bug, recorded here as an internal
+    // compiler error with the member the caller's scope names (the function's own name when no scope
+    // is open), the body's span, the stage read from the exception's own stack, and the whole trace —
+    // while that scope is still open, because the caller's `finally` clears it as the exception
+    // unwinds. The caller has already rethrown cancellation and fatal exceptions.
+    private static func RecordMemberFault(ex: Exception, fn: ColumnarFunctionInput): bool {
+        spanStart := -1
+        spanLength := 0
+        nodes := fn.BodyNodes
+        if nodes != null && fn.BodyRoot >= 0 {
+            spanStart = nodes.SpanStart(fn.BodyRoot)
+            spanLength = nodes.SpanLength(fn.BodyRoot)
+        }
+        memberName := ColumnarDeclineTrace.CurrentMemberName()
+        if memberName.Length == 0 {
+            memberName = fn.Name
+        }
+        stage := CompilerFault.StageFromStack(ex, CompilerFault.EmitStage)
+        ColumnarDeclineTrace.RecordFault(CompilerFault.FromException(stage, memberName, ex), spanStart, spanLength)
+        return false
+    }
+
+    // The test seam (`CompilerFaultInjection`) at the state-machine boundaries, keyed like `EmitBody`'s.
+    private static func ThrowInjectedStateMachineFault(): void {
+        injected := CompilerFaultInjection.Fault(CompilerFault.EmitStage, ColumnarDeclineTrace.CurrentMemberName())
+        if injected != null {
+            throw injected
+        }
+    }
+
     // Preserve the established host signature while N# owns the complete synchronous declaration and
     // body-realization sequence. Ambient decline tracing remains at this existing caller boundary.
     private static func TryEmitIteratorStateMachine(module: ModuleBuilder, fn: ColumnarFunctionInput, funcOrdinal: int, functionSource: string, typeResolution: ColumnarSemanticTypeResolution, factoryIl: ILGenerator, synthesizedTypes: List<TypeBuilder>, methodTypeParams: Type[], precomputedShape: ColumnarIteratorShape? = null, memberLabel: string = "", enclosingType: Type? = null, enclosingFieldNames: string[]? = null, enclosingFields: FieldInfo[]? = null, enclosingFieldCanonicals: string[]? = null, bodyFacts: ColumnarIteratorBodyFacts? = null): bool {
-        result := ColumnarIteratorRealization.EmitSync(
-            module,
-            fn,
-            funcOrdinal,
-            functionSource,
-            typeResolution,
-            factoryIl,
-            synthesizedTypes,
-            methodTypeParams,
-            precomputedShape,
-            memberLabel,
-            enclosingType,
-            enclosingFieldNames,
-            enclosingFields,
-            enclosingFieldCanonicals,
-            bodyFacts
-        )
-        if (result.Succeeded) {
-            return true
+        try {
+            ThrowInjectedStateMachineFault()
+            result := ColumnarIteratorRealization.EmitSync(
+                module,
+                fn,
+                funcOrdinal,
+                functionSource,
+                typeResolution,
+                factoryIl,
+                synthesizedTypes,
+                methodTypeParams,
+                precomputedShape,
+                memberLabel,
+                enclosingType,
+                enclosingFieldNames,
+                enclosingFields,
+                enclosingFieldCanonicals,
+                bodyFacts
+            )
+            if (result.Succeeded) {
+                return true
+            }
+            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
+        } catch ex: Exception {
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            return RecordMemberFault(ex, fn)
         }
-        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     // Preserve the established host signature while N# owns the complete asynchronous realization.
     private static func TryEmitAsyncIteratorStateMachine(module: ModuleBuilder, fn: ColumnarFunctionInput, funcOrdinal: int, functionSource: string, typeResolution: ColumnarSemanticTypeResolution, factoryIl: ILGenerator, synthesizedTypes: List<TypeBuilder>, methodTypeParams: Type[], bodyFacts: ColumnarIteratorBodyFacts?): bool {
-        result := ColumnarIteratorRealization.EmitAsync(
-            module,
-            fn,
-            funcOrdinal,
-            functionSource,
-            typeResolution,
-            factoryIl,
-            synthesizedTypes,
-            bodyFacts,
-            methodTypeParams
-        )
-        if (result.Succeeded) {
-            return true
+        try {
+            ThrowInjectedStateMachineFault()
+            result := ColumnarIteratorRealization.EmitAsync(
+                module,
+                fn,
+                funcOrdinal,
+                functionSource,
+                typeResolution,
+                factoryIl,
+                synthesizedTypes,
+                bodyFacts,
+                methodTypeParams
+            )
+            if (result.Succeeded) {
+                return true
+            }
+            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
+        } catch ex: Exception {
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            return RecordMemberFault(ex, fn)
         }
-        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     private static func AsyncFunctionUsesTaskBuilder(fn: ColumnarFunctionInput, program: ColumnarProgramInput): bool {
@@ -5052,58 +5102,74 @@ sealed class ColumnarIlEmitter {
     }
 
     private static func TryEmitAsyncTaskStateMachine(module: ModuleBuilder, fn: ColumnarFunctionInput, funcOrdinal: int, functionSource: string, typeResolution: ColumnarSemanticTypeResolution, kickoff: MethodBuilder, synthesizedTypes: List<TypeBuilder>, bodyFacts: ColumnarIteratorBodyFacts?, resultType: Type, usesTaskBuilder: bool, defaultUsesTaskBuilder: bool): bool {
-        result := ColumnarIteratorRealization.EmitTask(
-            module,
-            fn,
-            funcOrdinal,
-            functionSource,
-            typeResolution,
-            kickoff,
-            synthesizedTypes,
-            bodyFacts,
-            resultType,
-            false,
-            "",
-            null,
-            null,
-            null,
-            null,
-            false,
-            usesTaskBuilder,
-            defaultUsesTaskBuilder,
-            null,
-            null,
-            null,
-            null,
-            false
-        )
-        if result.Succeeded {
-            return true
+        try {
+            ThrowInjectedStateMachineFault()
+            result := ColumnarIteratorRealization.EmitTask(
+                module,
+                fn,
+                funcOrdinal,
+                functionSource,
+                typeResolution,
+                kickoff,
+                synthesizedTypes,
+                bodyFacts,
+                resultType,
+                false,
+                "",
+                null,
+                null,
+                null,
+                null,
+                false,
+                usesTaskBuilder,
+                defaultUsesTaskBuilder,
+                null,
+                null,
+                null,
+                null,
+                false
+            )
+            if result.Succeeded {
+                return true
+            }
+            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
+        } catch ex: Exception {
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            return RecordMemberFault(ex, fn)
         }
-        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     private static func TryEmitAsyncTaskMemberStateMachine(module: ModuleBuilder, structDef: ColumnarStructDef, fn: ColumnarFunctionInput, funcOrdinal: int, functionSource: string, typeResolution: ColumnarSemanticTypeResolution, kickoff: MethodBuilder, synthesizedTypes: List<TypeBuilder>, bodyFacts: ColumnarIteratorBodyFacts?, resultType: Type, program: ColumnarProgramInput, isStatic: bool, usesTaskBuilder: bool): bool {
-        result := ColumnarIteratorRealization.EmitTaskMember(
-            module,
-            structDef,
-            fn,
-            funcOrdinal,
-            functionSource,
-            typeResolution,
-            kickoff,
-            synthesizedTypes,
-            bodyFacts,
-            resultType,
-            program,
-            isStatic,
-            usesTaskBuilder,
-            program.AsyncDefaultFamily == AsyncTaskFamily.Task
-        )
-        if result.Succeeded {
-            return true
+        try {
+            ThrowInjectedStateMachineFault()
+            result := ColumnarIteratorRealization.EmitTaskMember(
+                module,
+                structDef,
+                fn,
+                funcOrdinal,
+                functionSource,
+                typeResolution,
+                kickoff,
+                synthesizedTypes,
+                bodyFacts,
+                resultType,
+                program,
+                isStatic,
+                usesTaskBuilder,
+                program.AsyncDefaultFamily == AsyncTaskFamily.Task
+            )
+            if result.Succeeded {
+                return true
+            }
+            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
+        } catch ex: Exception {
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            return RecordMemberFault(ex, fn)
         }
-        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     // A type-member generator: a STATIC method's machine nests in the declaring type and is generic over
@@ -5112,23 +5178,31 @@ sealed class ColumnarIlEmitter {
     // `<>__this` and resolves member reads / member-call sources.
     // from the def) so the planner hoists `<>__this` and resolves member reads / member-call sources.
     private static func TryEmitMemberIterator(module: ModuleBuilder, structDef: ColumnarStructDef, method: ColumnarFunctionInput, builder: MethodBuilder, isStatic: bool, program: ColumnarProgramInput, typeResolution: ColumnarSemanticTypeResolution, methodSource: string, synthesizedTypes: List<TypeBuilder>, ordinalCounter: int[], bodyFacts: ColumnarIteratorBodyFacts?): bool {
-        result := ColumnarIteratorRealization.EmitMember(
-            module,
-            structDef,
-            method,
-            builder,
-            isStatic,
-            program,
-            typeResolution,
-            methodSource,
-            synthesizedTypes,
-            ordinalCounter,
-            bodyFacts
-        )
-        if (result.Succeeded) {
-            return true
+        try {
+            ThrowInjectedStateMachineFault()
+            result := ColumnarIteratorRealization.EmitMember(
+                module,
+                structDef,
+                method,
+                builder,
+                isStatic,
+                program,
+                typeResolution,
+                methodSource,
+                synthesizedTypes,
+                ordinalCounter,
+                bodyFacts
+            )
+            if (result.Succeeded) {
+                return true
+            }
+            return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
+        } catch ex: Exception {
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            return RecordMemberFault(ex, method)
         }
-        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
     }
 
     private static func EmitInlineInstanceInitializers(context: ColumnarEmitContext, constructorIl: ILGenerator, def: ColumnarStructDef, program: ColumnarProgramInput, typeResolutionCatalog: ColumnarSemanticTypeResolutionCatalog): bool {
@@ -5170,6 +5244,13 @@ sealed class ColumnarIlEmitter {
         inlineResult := false
         try {
             inlineResult = inlineEmitter.EmitSelectedInitializerStatements(initCtor.Body.BodyRoot, inlinePlan.InlineOrdinals)
+        } catch ex: Exception {
+            // Initializer statements inlined into a constructor do not pass through `EmitBody`, so
+            // this is their fault boundary (`RecordMemberFault`).
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            inlineResult = RecordMemberFault(ex, initCtor.Body)
         } finally {
             ColumnarDeclineTrace.ClearSourceFileId()
         }
@@ -7538,19 +7619,28 @@ sealed class ColumnarIlEmitter {
                 )
                 asyncBodyFacts.ModifiedMemberReferences = modifiedMemberReferences
                 asyncBodyFacts.SemanticModel = program.SemanticModelForFileId(fn.SourceFileId)
-                if !TryEmitAsyncTaskStateMachine(
-                    module,
-                    fn,
-                    f,
-                    functionSource,
-                    typeResolution,
-                    methods[f],
-                    displayClasses,
-                    asyncBodyFacts,
-                    asyncInnerByFunc[f],
-                    AsyncFunctionUsesTaskBuilder(fn, program),
-                    program.AsyncDefaultFamily == AsyncTaskFamily.Task
-                ) {
+                // The function's member scope, as every other body has, so a decline or an internal
+                // compiler error inside its state machine names the function and its file.
+                asyncRealized := false
+                ColumnarDeclineTrace.SetSourceFileId(fn.SourceFileId, fn.Name)
+                try {
+                    asyncRealized = TryEmitAsyncTaskStateMachine(
+                        module,
+                        fn,
+                        f,
+                        functionSource,
+                        typeResolution,
+                        methods[f],
+                        displayClasses,
+                        asyncBodyFacts,
+                        asyncInnerByFunc[f],
+                        AsyncFunctionUsesTaskBuilder(fn, program),
+                        program.AsyncDefaultFamily == AsyncTaskFamily.Task
+                    )
+                } finally {
+                    ColumnarDeclineTrace.ClearSourceFileId()
+                }
+                if !asyncRealized {
                     return false
                 }
                 if localFunctionLowering != null {
@@ -9045,33 +9135,52 @@ sealed class ColumnarIlEmitter {
                     }
                     ordinal := counter[0]
                     counter[0] = ordinal + 1
-                    result := ColumnarIteratorRealization.EmitTask(
-                        module,
-                        asyncLocalFunction,
-                        ordinal,
-                        localFunctionSource,
-                        typeResolution,
-                        localMethodBuilder,
-                        synthesizedTypes,
-                        bodyFacts,
-                        localAsyncInner,
-                        localIsInstance,
-                        localReceiverCanonical,
-                        localSynthesizedMethodOwner,
-                        localEnclosingFieldNames.ToArray(),
-                        localEnclosingFieldHandles.ToArray(),
-                        localEnclosingFieldCanonicals.ToArray(),
-                        localOwnerDefinition != null && !localOwnerDefinition.IsReference,
-                        AsyncWrapperUsesTaskBuilder(localAsyncWrapped),
-                        program.AsyncDefaultFamily == AsyncTaskFamily.Task,
-                        localIsInstance ? localSynthesizedMethodOwner : null,
-                        localAsyncClosureBoxNames,
-                        localAsyncClosureBoxFields,
-                        null,
-                        false
-                    )
-                    if !result.Succeeded {
-                        return DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
+                    // The local function's member scope and the state-machine fault boundary, as a
+                    // synchronous local function's body has through `EmitBody`.
+                    localAsyncRealized := false
+                    ColumnarDeclineTrace.SetSourceFileId(localFn.SourceFileId, fn.Name + "." + localFn.Name)
+                    try {
+                        ThrowInjectedStateMachineFault()
+                        result := ColumnarIteratorRealization.EmitTask(
+                            module,
+                            asyncLocalFunction,
+                            ordinal,
+                            localFunctionSource,
+                            typeResolution,
+                            localMethodBuilder,
+                            synthesizedTypes,
+                            bodyFacts,
+                            localAsyncInner,
+                            localIsInstance,
+                            localReceiverCanonical,
+                            localSynthesizedMethodOwner,
+                            localEnclosingFieldNames.ToArray(),
+                            localEnclosingFieldHandles.ToArray(),
+                            localEnclosingFieldCanonicals.ToArray(),
+                            localOwnerDefinition != null && !localOwnerDefinition.IsReference,
+                            AsyncWrapperUsesTaskBuilder(localAsyncWrapped),
+                            program.AsyncDefaultFamily == AsyncTaskFamily.Task,
+                            localIsInstance ? localSynthesizedMethodOwner : null,
+                            localAsyncClosureBoxNames,
+                            localAsyncClosureBoxFields,
+                            null,
+                            false
+                        )
+                        if result.Succeeded {
+                            localAsyncRealized = true
+                        } else {
+                            localAsyncRealized = DeclineStatic(result.DeclineSite, result.DeclineMessage, result.DeclineMember, -1, 0)
+                        }
+                    } catch ex: Exception {
+                        if CompilerFault.IsNotConverted(ex) {
+                            throw
+                        }
+                        localAsyncRealized = RecordMemberFault(ex, asyncLocalFunction)
+                    } finally {
+                        ColumnarDeclineTrace.ClearSourceFileId()
+                    }
+                    if !localAsyncRealized {
+                        return false
                     }
                     continue
                 }
@@ -9335,7 +9444,7 @@ sealed class ColumnarIlEmitter {
             }
             return EmitBodyCore(bodyRoot, isVoid)
         } catch ex: Exception {
-            if CompilerFault.IsFatal(ex) {
+            if CompilerFault.IsNotConverted(ex) {
                 throw
             }
             spanStart := -1

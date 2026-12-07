@@ -1077,7 +1077,7 @@ class MultiFileCompiler {
             // A parse that threw makes the reuse path give up and the full compilation parse again,
             // which reports the fault; a fatal or cancellation exception is not given up on.
             workerFailure := outcome.Failure
-            if workerFailure != null && CompilerFault.IsFatal(workerFailure) {
+            if workerFailure != null && CompilerFault.IsNotConverted(workerFailure) {
                 ExceptionDispatchInfo.Capture(workerFailure).Throw()
             }
             if outcome.Failure != null || outcome.Result == null || outcome.Result.Errors.Count > 0 || outcome.PreprocessorErrors.Count > 0 {
@@ -2873,7 +2873,7 @@ class MultiFileCompiler {
             // A fatal or cancellation exception is not a diagnostic: it is carried to the calling
             // thread and rethrown there with its stack intact, because an exception escaping a
             // background thread would end the process instead of reaching the caller.
-            if CompilerFault.IsFatal(ex) {
+            if CompilerFault.IsNotConverted(ex) {
                 state.Fatal = ExceptionDispatchInfo.Capture(ex)
                 state.Emitted = false
                 return

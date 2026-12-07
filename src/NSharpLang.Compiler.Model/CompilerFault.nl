@@ -54,11 +54,29 @@ class CompilerFault {
         return new CompilerFault(stage, memberName, typeName, error.Message, error.ToString())
     }
 
-    // NOT CONVERTED: cancellation is a request, not a fault, and a process that is out of memory, out
-    // of stack, aborting a thread or reading freed memory cannot trust a diagnostic it would build.
-    // A boundary that sees one of these rethrows it unchanged (bare `throw`, so the stack survives).
+    // NOT CONVERTED AT A STAGE BOUNDARY: a stage fault boundary turns every other exception into an
+    // NL924, and rethrows these unchanged (bare `throw`, so the stack survives). Cancellation is a
+    // request, not a fault, so it leaves the compilation the way it came in; a fatal exception means
+    // the process cannot trust a diagnostic it would build.
+    static func IsNotConverted(error: Exception): bool {
+        return CompilerFault.IsCancellation(error) || CompilerFault.IsFatal(error)
+    }
+
+    // CANCELLATION (`OperationCanceledException`, and `TaskCanceledException`, which derives from it):
+    // a caller asked the work to stop, or a timeout did (an HTTP request to a package index). It is
+    // never an internal compiler error. A command's catch-all reports it as that command's ordinary
+    // failure ("Build failed: The operation was canceled."), and the process boundary reports one that
+    // reaches it as a cancellation, not as NL924.
+    static func IsCancellation(error: Exception): bool {
+        return error is OperationCanceledException
+    }
+
+    // FATAL: a process that is out of memory, out of stack, aborting or interrupting a thread or
+    // reading freed memory cannot trust a diagnostic it would build. Every catch-all rethrows these:
+    // the stage boundaries, and the command catch-alls (`CommandFailureText`), so they reach the process
+    // boundary, which reports them as NL924. Cancellation is not fatal (`IsCancellation`).
     static func IsFatal(error: Exception): bool {
-        if error is OperationCanceledException || error is OutOfMemoryException || error is StackOverflowException {
+        if error is OutOfMemoryException || error is StackOverflowException {
             return true
         }
         return error is ThreadAbortException || error is ThreadInterruptedException || error is AccessViolationException
@@ -103,7 +121,8 @@ class CompilerFault {
     // because a malformed project file or an unreadable path arrives as an exception too and is not a
     // compiler bug. The message stays the documented one; with `NSHARP_STACK_TRACE=1` it is followed
     // by the exception's whole text (type, message, inner exceptions, stack), so a failure that IS a
-    // compiler bug can still be reported with a stack. Callers rethrow `IsFatal` exceptions first.
+    // compiler bug can still be reported with a stack. Callers rethrow `IsFatal` exceptions first; a
+    // cancellation stays here and is reported as the command's ordinary failure.
     static func CommandFailureText(error: Exception): string {
         if !CompilerFault.StackTraceRequested() {
             return error.Message

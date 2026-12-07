@@ -189,14 +189,28 @@ test "the decline log line of an internal compiler error carries its stage, type
 }
 
 test "fatal and cancellation exceptions are the ones a fault boundary does not convert" {
-    assert CompilerFault.IsFatal(new OperationCanceledException())
-    assert CompilerFault.IsFatal(new System.Threading.Tasks.TaskCanceledException())
+    assert CompilerFault.IsNotConverted(new OperationCanceledException())
+    assert CompilerFault.IsNotConverted(new System.Threading.Tasks.TaskCanceledException())
+    assert CompilerFault.IsNotConverted(new OutOfMemoryException())
+    assert CompilerFault.IsNotConverted(new System.Threading.ThreadInterruptedException())
+    assert CompilerFault.IsNotConverted(new AccessViolationException())
+    assert !CompilerFault.IsNotConverted(new IndexOutOfRangeException())
+    assert !CompilerFault.IsNotConverted(new InvalidOperationException())
+    assert !CompilerFault.IsNotConverted(new NullReferenceException())
+}
+
+// A COMMAND'S CATCH-ALL RETHROWS ONLY THE FATAL ONES. A cancellation (a package-index request that
+// timed out, say) is that command's ordinary failure, never a compiler bug, so it is not fatal.
+test "cancellation is not fatal: a command reports it as its own failure, not as an internal compiler error" {
+    assert CompilerFault.IsCancellation(new OperationCanceledException())
+    assert CompilerFault.IsCancellation(new System.Threading.Tasks.TaskCanceledException())
+    assert !CompilerFault.IsCancellation(new InvalidOperationException())
+    assert !CompilerFault.IsFatal(new OperationCanceledException())
+    assert !CompilerFault.IsFatal(new System.Threading.Tasks.TaskCanceledException())
     assert CompilerFault.IsFatal(new OutOfMemoryException())
     assert CompilerFault.IsFatal(new System.Threading.ThreadInterruptedException())
     assert CompilerFault.IsFatal(new AccessViolationException())
     assert !CompilerFault.IsFatal(new IndexOutOfRangeException())
-    assert !CompilerFault.IsFatal(new InvalidOperationException())
-    assert !CompilerFault.IsFatal(new NullReferenceException())
 }
 
 test "the stage of a fault is the planner's or the code generator's by the assembly that threw" {
@@ -262,4 +276,131 @@ test "a command's catch-all keeps its one-line message unless NSHARP_STACK_TRACE
     } finally {
         Environment.SetEnvironmentVariable(CompilerFault.StackTraceVariable, previous)
     }
+}
+
+// ── Bodies that never pass through `EmitBody` ──────────────────────────────────────────────────
+//
+// A generator (`func*`) and an async function or method are planned and emitted whole by
+// `ColumnarIteratorRealization`, and inlined instance initializers by their own walk. Each of those
+// entries is a fault boundary of its own, so a fault there names the member and the body's position
+// exactly as `EmitBody`'s does, instead of reaching the emission thread after the member scope has
+// been cleared and naming nothing.
+
+// The 1-based line and column of the first `{` after `marker` in `source`: where the body starts.
+func FaultBoundaryBodyPosition(source: string, marker: string): string {
+    declaration := source.IndexOf(marker, StringComparison.Ordinal)
+    assert declaration >= 0, marker
+    brace := source.IndexOf('{', declaration)
+    line := 1
+    column := 1
+    index := 0
+    while index < brace {
+        if source[index] == '\n' {
+            line = line + 1
+            column = 1
+        } else {
+            column = column + 1
+        }
+        index = index + 1
+    }
+    return line.ToString() + ":" + column.ToString()
+}
+
+func FaultBoundaryRunSource(tag: string, source: string, member: string, validateWithLegacyAnalysis: bool): CompilerError {
+    root := FaultBoundaryProject(tag, source)
+    CompilerFaultInjection.Arm(CompilerFault.EmitStage, member, false)
+    try {
+        return FaultBoundaryOnlyError(FaultBoundaryCompile(root, validateWithLegacyAnalysis))
+    } finally {
+        CompilerFaultInjection.Disarm(member)
+        Directory.Delete(root, true)
+    }
+}
+
+func AssertStateMachineFault(error: CompilerError, member: string, position: string) {
+    assert error.DiagnosticId == "NL924", error.DiagnosticId + " " + error.Message
+    assert error.Message == "Internal compiler error in the emit stage while compiling '" + member + "' (Probe.nl:" + position + "): System.InvalidOperationException: injected fault at the emit fault boundary", error.Message
+    assert Path.GetFileName(error.FileName ?? "") == "Probe.nl", error.FileName ?? ""
+    assert error.Line.ToString() + ":" + error.Column.ToString() == position, error.Line.ToString() + ":" + error.Column.ToString()
+    fault := error.InternalFault
+    assert fault != null
+    if fault != null {
+        assert fault.Stage == CompilerFault.EmitStage, fault.Stage
+        assert fault.MemberName == member, fault.MemberName
+        assert fault.Trace.Contains("ColumnarIlEmitter.ThrowInjectedStateMachineFault", StringComparison.Ordinal), fault.Trace
+    }
+}
+
+test "an exception while realizing a generator is NL924 naming the generator and its body" {
+    member := "FaultGenerator" + Guid.NewGuid().ToString("N")
+    source := "namespace FaultProbe\n\nimport System.Collections.Generic\n\nfunc Unrelated(): int => 7\n\nfunc* " + member + "(): IEnumerable<int> {\n    for i := 0; i < 3; i++ {\n        yield i\n    }\n}\n\nclass Holder {\n    Count: int\n}\n"
+    AssertStateMachineFault(FaultBoundaryRunSource("generator", source, member, true), member, FaultBoundaryBodyPosition(source, "func* " + member))
+}
+
+test "an exception while realizing a type's generator method is NL924 naming the method and its body" {
+    member := "FaultMemberGenerator" + Guid.NewGuid().ToString("N")
+    source := "namespace FaultProbe\n\nimport System.Collections.Generic\n\nfunc Unrelated(): int => 7\n\nclass Holder {\n    Count: int\n\n    func* " + member + "(): IEnumerable<int> {\n        yield Count\n        yield Count + 1\n    }\n}\n"
+    AssertStateMachineFault(FaultBoundaryRunSource("member-generator", source, member, true), member, FaultBoundaryBodyPosition(source, "func* " + member))
+}
+
+test "an exception while realizing a top-level async function is NL924 naming the function and its body" {
+    member := "FaultAsync" + Guid.NewGuid().ToString("N")
+    source := "namespace FaultProbe\n\nimport System.Threading.Tasks\n\nfunc Unrelated(): int => 7\n\nasync func " + member + "(value: int): Task<int> {\n    await Task.Delay(1)\n    return value + 1\n}\n\nclass Holder {\n    Count: int\n}\n"
+    AssertStateMachineFault(FaultBoundaryRunSource("async", source, member, true), member, FaultBoundaryBodyPosition(source, "async func " + member))
+}
+
+test "an exception while realizing an async method is NL924 naming the method and its body" {
+    member := "FaultAsyncMember" + Guid.NewGuid().ToString("N")
+    source := "namespace FaultProbe\n\nimport System.Threading.Tasks\n\nfunc Unrelated(): int => 7\n\nclass Holder {\n    Count: int\n\n    async func " + member + "(): Task<int> {\n        await Task.Delay(1)\n        return Count + 1\n    }\n}\n"
+    AssertStateMachineFault(FaultBoundaryRunSource("async-member", source, member, true), member, FaultBoundaryBodyPosition(source, "async func " + member))
+}
+
+test "a cancellation while realizing a generator is not converted into a diagnostic" {
+    member := "FaultGeneratorCancel" + Guid.NewGuid().ToString("N")
+    source := "namespace FaultProbe\n\nimport System.Collections.Generic\n\nfunc Unrelated(): int => 7\n\nfunc* " + member + "(): IEnumerable<int> {\n    yield 1\n    yield 2\n}\n"
+    root := FaultBoundaryProject("generator-cancel", source)
+    CompilerFaultInjection.Arm(CompilerFault.EmitStage, member, true)
+    canceled := false
+    try {
+        FaultBoundaryCompile(root, true)
+    } catch cancellation: OperationCanceledException {
+        canceled = cancellation.Message == "injected cancellation at the emit fault boundary"
+    } finally {
+        CompilerFaultInjection.Disarm(member)
+        Directory.Delete(root, true)
+    }
+    assert canceled
+}
+
+func FaultBoundaryParseRun(tag: string, fileName: string, source: string, key: string, includeTests: bool): CompilerError {
+    root := FaultBoundaryProject(tag, "namespace FaultProbe\n\nfunc Unrelated(): int => 7\n")
+    File.WriteAllText(Path.Combine(root, fileName), source)
+    CompilerFaultInjection.Arm(CompilerFault.ParseStage, key, false)
+    try {
+        config := ProjectFileParser.Parse(Path.Combine(root, "project.yml"))
+        compiler := new MultiFileCompiler(root, config, null, includeTests)
+        compiler.AotMode = false
+        return FaultBoundaryOnlyError(compiler.CompileToIlAssembly("FaultProbe", Path.Combine(root, "out", "FaultProbe.dll"), false, false))
+    } finally {
+        CompilerFaultInjection.Disarm(key)
+        Directory.Delete(root, true)
+    }
+}
+
+// The parse stage names a member the way the emission stage's member scope does: a constructor by
+// its type, a test block by `test <description>`, rather than by the keyword the declaration opens with.
+test "a constructor's parse fault names its type" {
+    owner := "FaultCtorOwner" + Guid.NewGuid().ToString("N")
+    source := "namespace FaultProbe\n\nclass " + owner + " {\n    Count: int\n\n    constructor(count: int) {\n        Count = count\n    }\n}\n"
+    error := FaultBoundaryParseRun("ctor-parse", "Owner.nl", source, owner, false)
+    assert error.DiagnosticId == "NL924", error.DiagnosticId + " " + error.Message
+    assert error.Message == "Internal compiler error in the parse stage while compiling '" + owner + "' (Owner.nl:6:5): System.InvalidOperationException: injected fault at the parse fault boundary", error.Message
+}
+
+test "a test block's parse fault names its description" {
+    description := "fault description " + Guid.NewGuid().ToString("N")
+    source := "namespace FaultProbe\n\ntest \"" + description + "\" {\n    total := 1 + 1\n    assert total == 2\n}\n"
+    error := FaultBoundaryParseRun("test-parse", "Probe.tests.nl", source, description, true)
+    assert error.DiagnosticId == "NL924", error.DiagnosticId + " " + error.Message
+    assert error.Message == "Internal compiler error in the parse stage while compiling 'test " + description + "' (Probe.tests.nl:3:1): System.InvalidOperationException: injected fault at the parse fault boundary", error.Message
 }

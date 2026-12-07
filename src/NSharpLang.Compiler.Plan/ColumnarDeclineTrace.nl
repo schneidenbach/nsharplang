@@ -128,7 +128,7 @@ class ColumnarDeclineTrace {
     // AN INTERNAL COMPILER ERROR, recorded by a stage fault boundary in place of a decline. The record
     // keeps the whole exception (`CompilerFault`), and the driver reports it as NL924 ahead of every
     // ordinary decline in the trace. The caller has already rethrown fatal and cancellation
-    // exceptions (`CompilerFault.IsFatal`); nothing else reaches here.
+    // exceptions (`CompilerFault.IsNotConverted`); nothing else reaches here.
     static func RecordFault(fault: CompilerFault, spanStart: int, spanLength: int) {
         records := ColumnarDeclineTrace.Records
         if records == null {

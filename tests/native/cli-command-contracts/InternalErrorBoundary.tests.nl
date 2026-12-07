@@ -8,6 +8,16 @@ import System.IO
 // are observed. The fixture references the built product assemblies; no fault-injection switch
 // or synthetic exception lives in production code.
 func InternalBoundaryProbe(source: string): CliRun {
+    return InternalBoundaryProbeWith(source, new string[](0))
+}
+
+// A probe that also compiles a project in-process needs the compiler's third-party dependencies
+// (`project.yml` parsing, the MSBuild reference resolver) beside it.
+func InternalCompilingBoundaryProbe(source: string): CliRun {
+    return InternalBoundaryProbeWith(source, ["YamlDotNet.dll", "Microsoft.Build.Framework.dll", "Microsoft.Build.Utilities.Core.dll", "Microsoft.NET.StringTools.dll", "System.Reflection.MetadataLoadContext.dll"])
+}
+
+func InternalBoundaryProbeWith(source: string, extraDependencies: string[]): CliRun {
     directory := NewTempDirectory("nlc-internal-boundary")
     result := new CliRun(99, "", "")
     try {
@@ -18,6 +28,9 @@ func InternalBoundaryProbe(source: string): CliRun {
         // the dispatch pipeline. The compiler is several assemblies now: Driver on top, Tooling
         // beneath it, then CodeIntel, then Emit, then Plan, then Core, then Syntax, then Model.
         project := "name: InternalBoundaryProbe\nbackend: il\noutputType: exe\ntargetFramework: net10.0\ndependencies:\n  - dll: " + CliDll() + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.Compiler.Model.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.Compiler.Syntax.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.Compiler.Core.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.Compiler.Plan.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.Compiler.Emit.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.Compiler.CodeIntel.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.Compiler.Tooling.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.Compiler.Driver.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "Compiler.dll") + "\n  - dll: " + Path.Combine(cliDirectory, "NSharpLang.TestHost.dll") + "\n"
+        for extra in extraDependencies {
+            project = project + "  - dll: " + Path.Combine(cliDirectory, extra) + "\n"
+        }
         File.WriteAllText(Path.Combine(directory, "project.yml"), project)
         File.WriteAllText(Path.Combine(directory, "Program.nl"), source)
         build := Nlc("build --project \"" + directory + "\"")
@@ -103,4 +116,39 @@ test "NSHARP_STACK_TRACE=1 adds the exception's full text after the NL924 bounda
     assert run.Stdout == "", run.Stdout
     assert run.Stderr.StartsWith(report + "System.InvalidOperationException: AnalyzerScopeStack requires a non-empty scope stack before Peek.", StringComparison.Ordinal), run.Stderr
     assert run.Stderr.Contains("at Program.FailInvariant()", StringComparison.Ordinal), run.Stderr
+}
+
+// A CANCELLATION INSIDE `nlc build` OR `nlc check` IS THE COMMAND'S ORDINARY FAILURE. The stage
+// boundaries do not convert it, so it leaves the compiler; the command's catch-all reports it as
+// "Build failed: ..." / "Check failed: ..." with status 1, as it reports any other non-compiler
+// failure, and it never reaches the process boundary as an NL924. The probe arms the cancellation
+// through the in-process test seam and runs the real pipeline inside the real process boundary.
+func CancellationProbeSource(command: string): string {
+    return "import System\nimport System.IO\nimport NSharpLang.Cli\nimport NSharpLang.Compiler.Columnar\nfunc main(): int {\n    Environment.SetEnvironmentVariable(\"NLC_NO_DAEMON\", \"1\")\n    root := Path.Combine(Path.GetTempPath(), \"nlc-cancel-target-\" + Guid.NewGuid().ToString(\"N\"))\n    Directory.CreateDirectory(root)\n    File.WriteAllText(Path.Combine(root, \"project.yml\"), \"name: CancelTarget\\nversion: 1.0.0\\nbackend: il\\noutputType: library\\ntargetFramework: net10.0\\n\")\n    File.WriteAllText(Path.Combine(root, \"Lib.nl\"), \"namespace CancelTarget\\n\\nfunc Unrelated(): int => 7\\n\\nfunc CancelSeamTarget(v: int): int {\\n    d := v * 2\\n    return d + 1\\n}\\n\")\n    CompilerFaultInjection.Arm(\"emit\", \"CancelSeamTarget\", true)\n    try {\n        action: Func<int> = () => CliPipeline.Execute([" + command + ", \"--project\", root], \"probe\")\n        return InternalErrorBoundary.Execute(action)\n    } finally {\n        CompilerFaultInjection.Disarm(\"CancelSeamTarget\")\n        Directory.Delete(root, true)\n    }\n}\n"
+}
+
+test "a cancellation inside nlc build is the build's ordinary failure, not NL924" {
+    run := InternalCompilingBoundaryProbe(CancellationProbeSource("\"build\""))
+    output := run.Stdout + run.Stderr
+    assert run.ExitCode == 1, output
+    assert output.Contains("Build failed: injected cancellation at the emit fault boundary", StringComparison.Ordinal), output
+    assert !output.Contains("NL924", StringComparison.Ordinal), output
+    assert !output.Contains("Internal compiler error", StringComparison.Ordinal), output
+}
+
+test "a cancellation inside nlc check is the check's ordinary failure, not NL924" {
+    run := InternalCompilingBoundaryProbe(CancellationProbeSource("\"check\", \"--json\""))
+    output := run.Stdout + run.Stderr
+    assert run.ExitCode == 1, output
+    assert output.Contains("injected cancellation at the emit fault boundary", StringComparison.Ordinal), output
+    assert !output.Contains("NL924", StringComparison.Ordinal), output
+    assert !output.Contains("Internal compiler error", StringComparison.Ordinal), output
+}
+
+test "a cancellation that reaches the process boundary is reported as a cancellation with status 1" {
+    source := "import System\nimport NSharpLang.Cli\nfunc main(): int {\n    action: Func<int> = () => Cancel()\n    return InternalErrorBoundary.Execute(action)\n}\nfunc Cancel(): int {\n    throw new OperationCanceledException(\"The package index request timed out.\")\n}\n"
+    run := InternalBoundaryProbe(source)
+    assert run.ExitCode == 1
+    assert run.Stdout == "", run.Stdout
+    assert run.Stderr == "error: The operation was canceled: The package index request timed out." + Environment.NewLine, run.Stderr
 }

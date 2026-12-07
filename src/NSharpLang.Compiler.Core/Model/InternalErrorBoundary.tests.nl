@@ -26,3 +26,26 @@ test "NL924 is a non-configurable build-blocking compiler diagnostic" {
     assert !descriptor.IsConfigurable
     assert DiagnosticCatalog.DocsUrlFor("NL924") == "https://schneidenbach.github.io/nsharplang/docs/errors/NL924"
 }
+
+// A CANCELLATION THAT REACHES THE PROCESS BOUNDARY IS NOT A COMPILER BUG: it is reported as a
+// cancellation, with the ordinary failure status, and never as NL924.
+test "the process boundary reports a cancellation as a cancellation with status 1, not as NL924" {
+    canceled := new OperationCanceledException("The operation was canceled.")
+    assert InternalErrorBoundary.RenderCancellation(canceled) == "error: The operation was canceled: The operation was canceled."
+    assert InternalErrorBoundary.CancellationExitCode() == 1
+    originalError := Console.Error
+    captured := new System.IO.StringWriter()
+    try {
+        Console.SetError(captured)
+        assert InternalErrorBoundary.Execute(() => ThrowCancellation()) == 1
+    } finally {
+        Console.SetError(originalError)
+    }
+    text := captured.ToString()
+    assert text.StartsWith("error: The operation was canceled: The request timed out.", StringComparison.Ordinal), text
+    assert !text.Contains("NL924", StringComparison.Ordinal), text
+}
+
+func ThrowCancellation(): int {
+    throw new System.Threading.Tasks.TaskCanceledException("The request timed out.")
+}
