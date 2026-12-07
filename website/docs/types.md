@@ -2629,13 +2629,14 @@ Two rules the compiler enforces about the type-argument list itself:
   Arrays of your own types, of reference types, of the primitive types and of **tuples**
   (`(Item: string, Count: int)[]`) are unaffected. The same limit applies to an array of an external
   generic closed over your own type parameter (`List<T>[]`); `T[]` itself is unaffected.
-- **Implementing `IEnumerable<T>` on your own class** compiles, but the emitted type cannot be
-  loaded: `IEnumerable<T>` inherits the non-generic `IEnumerable.GetEnumerator()`, which differs from
-  the generic one only by return type, and N# has no explicit interface implementation to spell it.
-  This is not specific to your own type argument — `class Bag: IEnumerable<int>` has the same
-  problem. You do not need the interface to be iterable: a `for x in bag` loop binds an accessible
-  parameterless `GetEnumerator()` directly, so declaring one is enough. Return `IEnumerable<T>` from
-  a method when a caller needs the interface itself.
+- **Implementing `IEnumerable<T>` on a GENERIC class of your own** (`class Bag<T>: IEnumerable<T>`)
+  is not compiled yet. A non-generic class closed over a concrete element — the `Bag:
+  IEnumerable<string>` under [Explicit Interface Implementation](#explicit-interface-implementation)
+  — is unaffected: `for x in bag`, a conversion to `IEnumerable<string>`, and LINQ called directly
+  on it (`bag.Count()`, `bag.Where(...)`, `bag.First()`) all work, and so does a class deriving from
+  it. LINQ on a class that reaches `IEnumerable<T>` only through an interface of your own
+  (`interface INamed: IEnumerable<string>`) does not bind yet; convert to `IEnumerable<string>`
+  first.
 - A **generic method an `interface` declares** — `interface IHas { func Get<T>(): T }` — is not
   compiled yet. A generic method on a `class`, `struct` or `record` is unaffected.
 - A **generic method declared on your own type** and called with a lambda — `holder.Match(v => ...)`

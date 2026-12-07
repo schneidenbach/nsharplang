@@ -623,13 +623,11 @@ class ColumnarContextualExtensionInference {
             return candidate
         }
 
+        // A builder's interface list is the one its declaration pass recorded: `GetInterfaces()`
+        // throws on a type that is not baked yet, which made every source receiver look as if it
+        // implemented nothing.
         implementation: Type? = null
-        interfaces := new Type[](0)
-        try {
-            interfaces = candidate.GetInterfaces()
-        } catch {
-            interfaces = new Type[](0)
-        }
+        interfaces := ColumnarSourceBuilderInterfaces.InterfacesOf(candidate)
 
         if interfaces != null {
             for implemented in interfaces {
@@ -850,12 +848,7 @@ class ColumnarContextualExtensionInference {
             return null
         }
 
-        definitionInterfaces := new Type[](0)
-        try {
-            definitionInterfaces = definition.GetInterfaces()
-        } catch {
-            definitionInterfaces = new Type[](0)
-        }
+        definitionInterfaces := ColumnarSourceBuilderInterfaces.InterfacesOf(definition)
 
         if definitionInterfaces != null {
             for implemented in definitionInterfaces {

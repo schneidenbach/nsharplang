@@ -562,11 +562,11 @@ class ColumnarIteratorRealization {
 
         enumerableOfT := ColumnarIteratorBodyPlanner.EnumerableInterfaceTypeOf(elementType)
         enumeratorOfT := ColumnarIteratorBodyPlanner.EnumeratorInterfaceTypeOf(elementType)
-        sm.AddInterfaceImplementation(enumerableOfT)
-        sm.AddInterfaceImplementation(enumeratorOfT)
-        sm.AddInterfaceImplementation(typeof(System.Collections.IEnumerable))
-        sm.AddInterfaceImplementation(typeof(System.Collections.IEnumerator))
-        sm.AddInterfaceImplementation(typeof(IDisposable))
+        ColumnarSourceBuilderInterfaces.Add(sm, enumerableOfT)
+        ColumnarSourceBuilderInterfaces.Add(sm, enumeratorOfT)
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(System.Collections.IEnumerable))
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(System.Collections.IEnumerator))
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(IDisposable))
 
         fields := new FieldInfo[](shape.FieldCount)
         fieldBuilders := new FieldBuilder[](shape.FieldCount)
@@ -1366,7 +1366,7 @@ class ColumnarIteratorRealization {
             builderType = builderDefinition.MakeGenericType([machineResultType])
             kickoffBuilderType = builderDefinition.MakeGenericType([resultType])
         }
-        sm.AddInterfaceImplementation(typeof(System.Runtime.CompilerServices.IAsyncStateMachine))
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(System.Runtime.CompilerServices.IAsyncStateMachine))
         compilerGeneratedCtor := typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute).GetConstructor(System.Type.EmptyTypes)
         if compilerGeneratedCtor == null {
             throw new InvalidOperationException("CompilerGeneratedAttribute's parameterless constructor was not found.")
@@ -2117,9 +2117,9 @@ class ColumnarIteratorRealization {
         }
         asyncEnumerable := ColumnarIteratorBodyPlanner.AsyncEnumerableInterfaceTypeOf(elementType)
         asyncEnumerator := ColumnarIteratorBodyPlanner.AsyncEnumeratorInterfaceTypeOf(elementType)
-        sm.AddInterfaceImplementation(asyncEnumerable)
-        sm.AddInterfaceImplementation(asyncEnumerator)
-        sm.AddInterfaceImplementation(typeof(IAsyncDisposable))
+        ColumnarSourceBuilderInterfaces.Add(sm, asyncEnumerable)
+        ColumnarSourceBuilderInterfaces.Add(sm, asyncEnumerator)
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(IAsyncDisposable))
 
         fields := new FieldInfo[](shape.FieldCount)
         continuationField: FieldInfo = null

@@ -5565,7 +5565,7 @@ sealed class ColumnarIlEmitter {
                         return DeclineStatic("emit.declaration.base-type", "base/interface type '" + baseInterfaceName + "' could not be resolved for '" + iface.Name + "'", iface.Name, -1, 0)
                     }
                     interfaceDef.InterfaceBases.Add(baseInterface)
-                    interfaceDef.Builder.AddInterfaceImplementation(baseInterface.Builder)
+                    ColumnarSourceBuilderInterfaces.Add(interfaceDef.Builder, baseInterface.Builder)
                     continue
                 }
                 selectedBaseInterface := ColumnarSelectedTypeReference.Missing(typeResolution.StructuralTypeReferences)
@@ -5573,7 +5573,7 @@ sealed class ColumnarIlEmitter {
                     return DeclineStatic("emit.declaration.base-type", "base/interface type '" + baseInterfaceName + "' could not be resolved for '" + iface.Name + "'", iface.Name, -1, 0)
                 }
                 interfaceDef.ExternalInterfaces.Add(selectedBaseInterface.RuntimeType)
-                interfaceDef.Builder.AddInterfaceImplementation(selectedBaseInterface.RuntimeType)
+                ColumnarSourceBuilderInterfaces.Add(interfaceDef.Builder, selectedBaseInterface.RuntimeType)
             }
             for m := 0; m < iface.MethodNames.Length; m++ {
                 let memberReturn: System.Type = null
