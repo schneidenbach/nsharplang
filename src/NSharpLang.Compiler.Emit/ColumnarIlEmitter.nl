@@ -30927,64 +30927,72 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Call, decimalConversion)
                 return true
             }
+            // A uint/ulong source is read as unsigned before it becomes a float or double.
+            if (ColumnarNumericFacts.NeedsUnsignedToFloating(sourceType, targetType)) {
+                _il.Emit(OpCodes.Conv_R_Un)
+            }
+            // Inside `checked(...)` a conversion that can lose the value throws instead.
+            if (_overflowCheckingEnabled && ColumnarNumericFacts.CheckedConversionCanOverflow(sourceType, targetType)) {
+                _il.Emit(CheckedIntegralConversionOpcode(targetType, ColumnarNumericFacts.IsUnsignedIntegral(sourceType)))
+                return true
+            }
             if (targetType == typeof(double)) {
                 _il.Emit(OpCodes.Conv_R8)
-            } else {
-                // any numeric -> double (widen)
-                if (targetType == typeof(float)) {
-                    _il.Emit(OpCodes.Conv_R4)
-                } else {
-                    // any numeric -> float
-                    if (targetType == typeof(long)) {
-                        _il.Emit(OpCodes.Conv_I8)
-                    } else {
-                        // i4-slot/double/float -> long (sign-extend)
-                        if (targetType == typeof(ulong)) {
-                            uncheckedUInt64Emitter := _il
-                            uncheckedUInt64Opcode := sourceType == typeof(uint) ? OpCodes.Conv_U8 : OpCodes.Conv_I8
-                            uncheckedUInt64Emitter.Emit(uncheckedUInt64Opcode)
-                        } else {
-                            // N# unchecked: int sign-extends, uint zero-extends
-                            if (targetType == typeof(char)) {
-                                _il.Emit(OpCodes.Conv_U2)
-                            } else {
-                                // -> char (truncate)
-                                if (targetType == typeof(byte)) {
-                                    _il.Emit(OpCodes.Conv_U1)
-                                } else {
-                                    // -> byte (truncate)
-                                    if (targetType == typeof(sbyte)) {
-                                        _il.Emit(OpCodes.Conv_I1)
-                                    } else {
-                                        // -> sbyte (truncate)
-                                        if (targetType == typeof(short)) {
-                                            _il.Emit(OpCodes.Conv_I2)
-                                        } else {
-                                            // -> short (truncate)
-                                            if (targetType == typeof(ushort)) {
-                                                _il.Emit(OpCodes.Conv_U2)
-                                            } else {
-                                                // -> ushort (truncate)
-                                                if (targetType == typeof(uint) || targetType == typeof(int)) {
-                                                    // -> int/uint: i8/r8/r4 sources truncate to the i4 slot; i4-slot sources are identity
-                                                    // (N# unchecked emits nothing for int<->uint<->small-int slot-mates).
-                                                    if (sourceType == typeof(long) || sourceType == typeof(ulong) || sourceType == typeof(double) || sourceType == typeof(float)) {
-                                                        uncheckedInt32Emitter := _il
-                                                        uncheckedInt32Opcode := targetType == typeof(uint) ? OpCodes.Conv_U4 : OpCodes.Conv_I4
-                                                        uncheckedInt32Emitter.Emit(uncheckedInt32Opcode)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            } else if (targetType == typeof(float)) {
+                _il.Emit(OpCodes.Conv_R4)
+            } else if (targetType == typeof(long) || targetType == typeof(ulong)) {
+                // N# unchecked: a signed source sign-extends, a uint zero-extends, and a floating
+                // source converts to ulong as an unsigned magnitude.
+                uncheckedInt64Emitter := _il
+                uncheckedInt64Opcode := ColumnarNumericFacts.ConvertsToInt64Unsigned(sourceType, targetType) ? OpCodes.Conv_U8 : OpCodes.Conv_I8
+                uncheckedInt64Emitter.Emit(uncheckedInt64Opcode)
+            } else if (targetType == typeof(char) || targetType == typeof(ushort)) {
+                _il.Emit(OpCodes.Conv_U2)
+            } else if (targetType == typeof(byte)) {
+                _il.Emit(OpCodes.Conv_U1)
+            } else if (targetType == typeof(sbyte)) {
+                _il.Emit(OpCodes.Conv_I1)
+            } else if (targetType == typeof(short)) {
+                _il.Emit(OpCodes.Conv_I2)
+            } else if (targetType == typeof(uint) || targetType == typeof(int)) {
+                // -> int/uint: i8/r8/r4 sources truncate to the i4 slot; i4-slot sources are identity
+                // (N# unchecked emits nothing for int<->uint<->small-int slot-mates).
+                if (sourceType == typeof(long) || sourceType == typeof(ulong) || sourceType == typeof(double) || sourceType == typeof(float)) {
+                    uncheckedInt32Emitter := _il
+                    uncheckedInt32Opcode := targetType == typeof(uint) ? OpCodes.Conv_U4 : OpCodes.Conv_I4
+                    uncheckedInt32Emitter.Emit(uncheckedInt32Opcode)
                 }
             }
         }
         return true
+    }
+
+    // The `conv.ovf.*` an integral target selects in a checked conversion: the `.un` form reads an
+    // unsigned source's slot as unsigned, so `checked((int)4000000000u)` throws rather than passing
+    // the bit pattern through as -294967296.
+    private static func CheckedIntegralConversionOpcode(targetType: Type, unsignedSource: bool): OpCode {
+        if (targetType == typeof(sbyte)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_I1_Un : OpCodes.Conv_Ovf_I1
+        }
+        if (targetType == typeof(byte)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_U1_Un : OpCodes.Conv_Ovf_U1
+        }
+        if (targetType == typeof(short)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_I2_Un : OpCodes.Conv_Ovf_I2
+        }
+        if (targetType == typeof(ushort) || targetType == typeof(char)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_U2_Un : OpCodes.Conv_Ovf_U2
+        }
+        if (targetType == typeof(int)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_I4_Un : OpCodes.Conv_Ovf_I4
+        }
+        if (targetType == typeof(uint)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_U4_Un : OpCodes.Conv_Ovf_U4
+        }
+        if (targetType == typeof(long)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_I8_Un : OpCodes.Conv_Ovf_I8
+        }
+        return unsignedSource ? OpCodes.Conv_Ovf_U8_Un : OpCodes.Conv_Ovf_U8
     }
 
     // ---- the `foreach` lowerings -----------------------------------------------------------------

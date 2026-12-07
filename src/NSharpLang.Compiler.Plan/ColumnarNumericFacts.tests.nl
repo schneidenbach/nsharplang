@@ -156,3 +156,41 @@ test "the bitwise enum gate refuses every type that is not a clr enum" {
     assert !ColumnarNumericFacts.IsBitwiseEnum(typeof(string))
     assert !ColumnarNumericFacts.IsBitwiseEnum(typeof(object))
 }
+
+// THE SOURCE'S SIGNEDNESS SELECTS THE CONVERSION (#303). The stack has no unsigned slots, so the
+// owners ask these before choosing `conv.r.un`, `conv.u8` or a `conv.ovf.*.un`.
+test "an unsigned or floating source selects the unsigned conversion" {
+    assert ColumnarNumericFacts.NeedsUnsignedToFloating(typeof(uint), typeof(double))
+    assert ColumnarNumericFacts.NeedsUnsignedToFloating(typeof(ulong), typeof(float))
+    assert !ColumnarNumericFacts.NeedsUnsignedToFloating(typeof(ushort), typeof(double))
+    assert !ColumnarNumericFacts.NeedsUnsignedToFloating(typeof(long), typeof(double))
+    assert !ColumnarNumericFacts.NeedsUnsignedToFloating(typeof(uint), typeof(long))
+
+    assert ColumnarNumericFacts.ConvertsToInt64Unsigned(typeof(uint), typeof(long))
+    assert ColumnarNumericFacts.ConvertsToInt64Unsigned(typeof(uint), typeof(ulong))
+    assert ColumnarNumericFacts.ConvertsToInt64Unsigned(typeof(double), typeof(ulong))
+    assert !ColumnarNumericFacts.ConvertsToInt64Unsigned(typeof(double), typeof(long))
+    assert !ColumnarNumericFacts.ConvertsToInt64Unsigned(typeof(int), typeof(ulong))
+    assert !ColumnarNumericFacts.ConvertsToInt64Unsigned(typeof(uint), typeof(int))
+}
+
+test "a checked conversion overflows exactly when the target cannot hold the whole source range" {
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(uint), typeof(int))
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(int), typeof(uint))
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(int), typeof(ulong))
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(ulong), typeof(long))
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(long), typeof(int))
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(double), typeof(int))
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(float), typeof(ulong))
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(char), typeof(short))
+    assert ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(sbyte), typeof(char))
+
+    assert !ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(int), typeof(long))
+    assert !ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(uint), typeof(long))
+    assert !ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(uint), typeof(ulong))
+    assert !ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(byte), typeof(short))
+    assert !ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(char), typeof(ushort))
+    assert !ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(int), typeof(double))
+    assert !ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(ulong), typeof(float))
+    assert !ColumnarNumericFacts.CheckedConversionCanOverflow(typeof(int), typeof(int))
+}

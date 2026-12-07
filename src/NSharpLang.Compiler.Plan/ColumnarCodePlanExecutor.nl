@@ -577,6 +577,8 @@ class ColumnarCodePlanExecutor {
             il.Emit(OpCodes.Conv_U4)
         } else if opCodeValue == ColumnarCodePlanContract.ConvU8() {
             il.Emit(OpCodes.Conv_U8)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            il.Emit(OpCodes.Conv_R_Un)
         } else if opCodeValue == ColumnarCodePlanContract.Ldlen() {
             il.Emit(OpCodes.Ldlen)
         } else if opCodeValue == ColumnarCodePlanContract.LdelemU1() {
@@ -2188,6 +2190,14 @@ class ColumnarCodePlanExecutor {
                 throw new InvalidOperationException(schemaName + " conv.r4 requires an exact int-promotable or Int64 scalar.")
             }
             state.Push(typeof(float), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            // conv.r.un reads only an integer slot, and only the unsigned ones mean anything else
+            // under it: a signed source would change value, so the schema admits uint and ulong.
+            value := state.Pop()
+            if value.IsAddress || value.ValueKind != ColumnarCodePlanStackValueKind.Exact() || (value.ValueType != typeof(uint) && value.ValueType != typeof(ulong)) {
+                throw new InvalidOperationException(schemaName + " conv.r.un requires an exact UInt32 or UInt64 scalar.")
+            }
+            state.Push(typeof(double), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.ConvR8() {
             value := state.Pop()
             if value.IsAddress || !CanWidenToR8(value.ValueType, value.ValueKind) {

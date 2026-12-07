@@ -158,6 +158,27 @@ NEITHER operand takes the surrounding target, so a suffixless literal on the lef
 reports a type mismatch rather than silently truncating. Write the suffix — `1UL << 40` — when the
 shift is meant to run in 64 bits.
 
+### Numeric casts
+
+A written cast `(T)value` between numeric types converts exactly as the same C# cast does. The
+source's own signedness counts, not only the target's: a `uint` widens to `long` by zero extension,
+a `uint` or `ulong` becomes a `float` or `double` as an unsigned value, and a `double` converts to
+`ulong` as an unsigned magnitude.
+
+```n#
+u: uint = 4294967295
+print (long)u                 // 4294967295
+print (double)u               // 4294967295
+big: ulong = 18446744073709551615
+print (double)big             // 1.8446744073709552E+19
+print (ulong)9.3e18           // 9300000000000000000
+```
+
+Outside `checked`, a narrowing cast keeps the low bits (`(int)4000000000u` is `-294967296`), as in
+C#. Inside `checked(...)`, a cast whose target cannot hold the value throws `OverflowException`
+instead — `checked((int)4000000000u)`, `checked((uint)-1)` and `checked((int)1e10)` all throw —
+while a cast that always fits (`checked((long)u)`) never does.
+
 ## Arrays
 
 An array is written `T[]`, indexed from zero, and sized by `.Length`. A literal `[a, b, c]` builds
