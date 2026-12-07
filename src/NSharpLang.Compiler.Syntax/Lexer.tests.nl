@@ -932,6 +932,22 @@ test "lexer reads the four compound assignments" {
     assert tokens[4].Type == TokenType.Eof
 }
 
+test "lexer reads the remaining compound assignments as single tokens" {
+    tokens := LexerContractTokens("%= &= |= ^= <<= >>= ??=")
+
+    assert tokens.Count == 8
+    assert tokens[0].Type == TokenType.PercentAssign
+    assert tokens[1].Type == TokenType.BitwiseAndAssign
+    assert tokens[2].Type == TokenType.BitwiseOrAssign
+    assert tokens[3].Type == TokenType.BitwiseXorAssign
+    assert tokens[4].Type == TokenType.LeftShiftAssign
+    assert tokens[5].Type == TokenType.RightShiftAssign
+    assert tokens[6].Type == TokenType.QuestionQuestionAssign
+    assert tokens[4].Value == "<<="
+    assert tokens[5].Value == ">>="
+    assert tokens[7].Type == TokenType.Eof
+}
+
 // Successor to TestIncrementDecrement.
 test "lexer reads increment and decrement" {
     tokens := LexerContractTokens("++ --")

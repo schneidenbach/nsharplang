@@ -270,7 +270,7 @@ class ParserTokenFacts {
         if tokenType == TokenType.QuestionQuestionAssign {
             return true
         }
-        return false
+        return tokenType == TokenType.PercentAssign || tokenType == TokenType.BitwiseAndAssign || tokenType == TokenType.BitwiseOrAssign || tokenType == TokenType.BitwiseXorAssign || tokenType == TokenType.LeftShiftAssign || tokenType == TokenType.RightShiftAssign
     }
 
     // A physical line break after one of these tokens is still inside the expression. The

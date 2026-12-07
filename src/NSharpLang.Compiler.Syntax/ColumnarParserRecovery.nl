@@ -6977,6 +6977,24 @@ class ColumnarParserRecovery {
         if tokenType == TokenType.QuestionQuestionAssign {
             return AssignmentOperator.NullCoalesceAssign
         }
+        if tokenType == TokenType.PercentAssign {
+            return AssignmentOperator.ModuloAssign
+        }
+        if tokenType == TokenType.BitwiseAndAssign {
+            return AssignmentOperator.BitwiseAndAssign
+        }
+        if tokenType == TokenType.BitwiseOrAssign {
+            return AssignmentOperator.BitwiseOrAssign
+        }
+        if tokenType == TokenType.BitwiseXorAssign {
+            return AssignmentOperator.BitwiseXorAssign
+        }
+        if tokenType == TokenType.LeftShiftAssign {
+            return AssignmentOperator.LeftShiftAssign
+        }
+        if tokenType == TokenType.RightShiftAssign {
+            return AssignmentOperator.RightShiftAssign
+        }
         return AssignmentOperator.Assign
     }
 

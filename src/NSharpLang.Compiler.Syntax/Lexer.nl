@@ -240,6 +240,10 @@ class Lexer {
 
             if Peek() == '<' {
                 Advance()
+                if Peek() == '=' {
+                    Advance()
+                    return new Token(TokenType.LeftShiftAssign, "<<=", startLine, startColumn, fileNameValue)
+                }
                 return new Token(TokenType.LeftShift, "<<", startLine, startColumn, fileNameValue)
             }
 
@@ -255,6 +259,10 @@ class Lexer {
 
             if Peek() == '>' {
                 Advance()
+                if Peek() == '=' {
+                    Advance()
+                    return new Token(TokenType.RightShiftAssign, ">>=", startLine, startColumn, fileNameValue)
+                }
                 return new Token(TokenType.RightShift, ">>", startLine, startColumn, fileNameValue)
             }
 
@@ -268,6 +276,11 @@ class Lexer {
                 return new Token(TokenType.And, "&&", startLine, startColumn, fileNameValue)
             }
 
+            if Peek() == '=' {
+                Advance()
+                return new Token(TokenType.BitwiseAndAssign, "&=", startLine, startColumn, fileNameValue)
+            }
+
             return new Token(TokenType.BitwiseAnd, "&", startLine, startColumn, fileNameValue)
         }
 
@@ -276,6 +289,11 @@ class Lexer {
             if Peek() == '|' {
                 Advance()
                 return new Token(TokenType.Or, "||", startLine, startColumn, fileNameValue)
+            }
+
+            if Peek() == '=' {
+                Advance()
+                return new Token(TokenType.BitwiseOrAssign, "|=", startLine, startColumn, fileNameValue)
             }
 
             return new Token(TokenType.BitwiseOr, "|", startLine, startColumn, fileNameValue)
@@ -407,10 +425,18 @@ class Lexer {
         }
 
         if singleChar == '%' {
+            if Peek() == '=' {
+                Advance()
+                return new Token(TokenType.PercentAssign, "%=", startLine, startColumn, fileNameValue)
+            }
             return new Token(TokenType.Percent, "%", startLine, startColumn, fileNameValue)
         }
 
         if singleChar == '^' {
+            if Peek() == '=' {
+                Advance()
+                return new Token(TokenType.BitwiseXorAssign, "^=", startLine, startColumn, fileNameValue)
+            }
             return new Token(TokenType.BitwiseXor, "^", startLine, startColumn, fileNameValue)
         }
 

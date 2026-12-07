@@ -163,6 +163,16 @@ class DiagnosticSpanResolver {
             return length
         }
 
+        length = MatchOperator(sourceLine, zeroBasedStart, "<<=")
+        if length > 0 {
+            return length
+        }
+
+        length = MatchOperator(sourceLine, zeroBasedStart, ">>=")
+        if length > 0 {
+            return length
+        }
+
         length = MatchOperator(sourceLine, zeroBasedStart, "...")
         if length > 0 {
             return length
@@ -249,6 +259,26 @@ class DiagnosticSpanResolver {
         }
 
         length = MatchOperator(sourceLine, zeroBasedStart, "/=")
+        if length > 0 {
+            return length
+        }
+
+        length = MatchOperator(sourceLine, zeroBasedStart, "%=")
+        if length > 0 {
+            return length
+        }
+
+        length = MatchOperator(sourceLine, zeroBasedStart, "&=")
+        if length > 0 {
+            return length
+        }
+
+        length = MatchOperator(sourceLine, zeroBasedStart, "|=")
+        if length > 0 {
+            return length
+        }
+
+        length = MatchOperator(sourceLine, zeroBasedStart, "^=")
         if length > 0 {
             return length
         }
