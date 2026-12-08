@@ -660,6 +660,22 @@ class ColumnarConstructionPlanner {
         if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.ArrayLiteralExpression && ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(targetType) {
             return TryAppendTargetTypedArray(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType)
         }
+        if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.ArrayLiteralExpression && IsCollectionLiteralTarget(targetType) {
+            return TryAppendTargetTypedCollection(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType)
+        }
+        // THE FORMS WITH NO TYPE OF THEIR OWN take the position's: a bare `null` is the target's null
+        // (a `Nullable<T>` default for a nullable value type), a bare `default` is the target's zero,
+        // and a tuple literal builds the target tuple element by element. Every position that hands a
+        // type down — an argument, a stored local, a `yield`, an array or tuple element — asks here.
+        if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.NullLiteralExpression && nodes.ChildCount(candidate) == 0 {
+            return ColumnarNullableArgumentLowering.TryAppendNullArgument(plan, fragment, nodes.Kind(candidate), candidate, targetType)
+        }
+        if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.DefaultExpression && nodes.ChildCount(candidate) == 0 {
+            return TryAppendTargetTypedDefault(plan, targetType)
+        }
+        if candidate >= 0 && ColumnarTupleLiteralPlanner.IsTupleLiteral(nodes, candidate) && ColumnarTypeOfPlanner.IsSupportedValueTuple(targetType) {
+            return ColumnarTupleLiteralPlanner.TryAppendTargetTyped(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType)
+        }
         unionBase: Type? = null
         if TryGetContextualGenericUnionCaseBase(nodes, source, node, bindings, out unionBase) && unionBase != null {
             return TryAppendTargetTypedGenericUnionCase(nodes, source, node, bindings, handles, plan, fragment, depth, targetType, unionBase)
@@ -683,6 +699,90 @@ class ColumnarConstructionPlanner {
             return true
         }
         return ColumnarDirectCallPlanner.AppendArgumentConversion(plan, valueType, targetType, bindings.SourceTypeDefinitions)
+    }
+
+    // A COLLECTION LITERAL AT A `List<T>` OR `HashSet<T>` POSITION, as plan rows: the plan-side twin of
+    // `ColumnarIlEmitter.TryEmitCollectionLiteralAsType` (`newobj` the empty collection, then `dup`,
+    // the element AS the element type through this same door, `Add`). A state-machine body plans every
+    // value through here, so `xs: List<int> = [1, 2]` means inside a `func*` what it means outside.
+    static func IsCollectionLiteralTarget(targetType: Type): bool {
+        if targetType == null || !targetType.IsGenericType || targetType.IsGenericTypeDefinition || !ColumnarTypeOfPlanner.IsSupportedCollectionType(targetType) {
+            return false
+        }
+        definition := targetType.GetGenericTypeDefinition()
+        if definition != typeof(List<int>).GetGenericTypeDefinition() && definition != typeof(HashSet<int>).GetGenericTypeDefinition() {
+            return false
+        }
+        elementType := targetType.GetGenericArguments()[0]
+        if definition == typeof(HashSet<int>).GetGenericTypeDefinition() {
+            return ColumnarTypeOfPlanner.IsSupportedElementType(elementType) || ColumnarTypeOfPlanner.IsAdmissibleHashSetElement(elementType)
+        }
+        return ColumnarTypeOfPlanner.IsSupportedElementType(elementType) || ColumnarTypeOfPlanner.IsAdmissibleCollectionElement(elementType)
+    }
+
+    static func TryAppendTargetTypedCollection(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, targetType: Type): bool {
+        definition := targetType.GetGenericTypeDefinition()
+        elementType := targetType.GetGenericArguments()[0]
+        openConstructor := definition.GetConstructor(Type.EmptyTypes)
+        openAdd := definition.GetMethod("Add")
+        if openConstructor == null || openAdd == null {
+            return false
+        }
+        builderBound := RuntimeTypeShapeFacts.ContainsBuilderBoundType(targetType)
+        addParameters := new Type[](1)
+        addParameters[0] = elementType
+        addReturnType := openAdd.ReturnType
+        constructorIndex := 0
+        addIndex := 0
+        if builderBound {
+            constructorIndex = plan.AddConstructorWithSignature(TypeBuilder.GetConstructor(targetType, openConstructor), targetType, Type.EmptyTypes)
+            closedAdd := TypeBuilder.GetMethod(targetType, openAdd)
+            addOwner := closedAdd.DeclaringType
+            if addOwner == null {
+                return false
+            }
+            addIndex = plan.AddMethodWithSignature(closedAdd, must addOwner, addParameters, addReturnType, false, false)
+        } else {
+            closedConstructor := targetType.GetConstructor(Type.EmptyTypes)
+            closedAdd := targetType.GetMethod("Add", addParameters)
+            if closedConstructor == null || closedAdd == null {
+                return false
+            }
+            constructorIndex = plan.AddConstructor(closedConstructor)
+            addIndex = plan.AddMethod(closedAdd)
+        }
+        plan.AppendConstructorInstruction(ColumnarCodePlanContract.Newobj(), constructorIndex)
+        index := 0
+        while index < nodes.ChildCount(node) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
+            if !TryAppendTargetTypedValue(nodes, source, nodes.Child(node, index), bindings, handles, plan, fragment, depth + 1, elementType) {
+                return false
+            }
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), addIndex)
+            if !ColumnarCodePlanExecutor.IsVoidType(addReturnType) {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Pop())
+            }
+            index += 1
+        }
+        return true
+    }
+
+    // `default` at a position of `targetType`: `null` for a reference, the zeroed value for anything
+    // that may be a value type (`initobj` on a temporary, which is also right for a type parameter).
+    static func TryAppendTargetTypedDefault(plan: ColumnarCodePlan, targetType: Type): bool {
+        if targetType == null || targetType.IsByRef || targetType.IsPointer || ColumnarCodePlanExecutor.IsVoidType(targetType) {
+            return false
+        }
+        if !targetType.IsValueType && !targetType.IsGenericParameter {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ldnull())
+            return true
+        }
+        typeIndex := plan.AddType(targetType)
+        zeroLocal := plan.DeclarePlanLocal(typeIndex)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), zeroLocal)
+        plan.AppendTypeInstruction(ColumnarCodePlanContract.Initobj(), typeIndex)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), zeroLocal)
+        return true
     }
 
     static func TryAppendObjectInitializer(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {

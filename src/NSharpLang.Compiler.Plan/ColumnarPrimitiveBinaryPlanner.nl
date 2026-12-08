@@ -475,7 +475,13 @@ class ColumnarPrimitiveBinaryPlanner {
 
         valueType := typeof(int)
         nestedOwnership := ColumnarDirectCallOwnership.NotOwned
-        if !ColumnarDirectCallPlanner.TryGetPlannableValueType(nodes, source, valueNode, bindings, handles, depth + 1, true, plan.IsMethodBodySchema(), out valueType, out nestedOwnership) || valueType.IsValueType {
+        if !ColumnarDirectCallPlanner.TryGetPlannableValueType(nodes, source, valueNode, bindings, handles, depth + 1, true, plan.IsMethodBodySchema(), out valueType, out nestedOwnership) {
+            return false
+        }
+        if IsNullableValueType(valueType) {
+            return TryAppendNullableHasValueTest(nodes, source, candidate, valueNode, bindings, handles, plan, parentFragment, depth, out resultType)
+        }
+        if valueType.IsValueType {
             return false
         }
 
@@ -528,6 +534,42 @@ class ColumnarPrimitiveBinaryPlanner {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ceq())
         }
         resultType = typeof(bool)
+        return true
+    }
+
+    static func IsNullableValueType(valueType: Type): bool {
+        return valueType != null && valueType.IsGenericType && !valueType.IsGenericTypeDefinition && valueType.GetGenericTypeDefinition() == ColumnarTypeOfPlanner.RequiredNullableDefinition()
+    }
+
+    // `x == null` / `x != null` ON A `Nullable<T>` IS `HasValue`, as C# lowers it: the value is parked in
+    // a plan local so its address can be the receiver, `HasValue` answers `!=`, and `==` negates it.
+    // Nothing is boxed and no operator is selected, because a lifted equality against the null literal
+    // never compares the underlying values.
+    static func TryAppendNullableHasValueTest(nodes: ColumnarNodeTable, source: string, candidate: int, valueNode: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, out resultType: Type): bool {
+        resultType = typeof(bool)
+        checkpoint := plan.CreateCheckpoint()
+        valueType := typeof(int)
+        valueOwnership := ColumnarDirectCallOwnership.NotOwned
+        if !ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, valueNode, bindings, handles, plan, parentFragment, depth + 1, out valueType, out valueOwnership) || !IsNullableValueType(valueType) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        let hasValueGetter: System.Reflection.MethodInfo? = null
+        let getValueOrDefault: System.Reflection.MethodInfo? = null
+        if !ColumnarConditionalPlanner.TryResolveNullableMembers(valueType, out hasValueGetter, out getValueOrDefault) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        parked := plan.DeclarePlanLocal(plan.AddType(valueType))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), parked)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), parked)
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(must hasValueGetter))
+        if HasExactOperatorText(nodes, source, candidate, "==") {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.LdcI4_0())
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ceq())
+        }
         return true
     }
 
@@ -666,6 +708,18 @@ class ColumnarPrimitiveBinaryPlanner {
     // without this seam that caller would have to restate the opcode choice, which is exactly the
     // second owner this file exists to prevent. The body below is unchanged; only where the five
     // operator questions get their text moved.
+    // THE OPERATOR OF A COMPOUND ASSIGNMENT (`x op= v`), with both operands already on the stack at
+    // `opType`: the arithmetic opcode selection above, or `String.Concat` for `string +=`, which is the
+    // same call the binary `+` makes for two strings.
+    static func TryAppendCompoundOperator(operatorText: string, opType: Type, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
+        if opType == typeof(string) && operatorText == "+" {
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(RequiredStringConcat()))
+            resultType = typeof(string)
+            return true
+        }
+        return TryAppendArithmeticOperator(operatorText, opType, bindings, plan, out resultType)
+    }
+
     static func TryAppendArithmeticOperator(operatorText: string, opType: Type, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
         resultType = typeof(int)
         if opType == null || (!ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(double) && opType != typeof(float)) {
@@ -1010,6 +1064,12 @@ class ColumnarPrimitiveBinaryPlanner {
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
         if candidate < 0 {
             return false
+        }
+        // A BRANCH-MERGE OPERAND (`(s ?? "b") + "a"`, `1 + (ok ? 1 : 0)`) is a value the conditional
+        // owner plans in every position; the call owner's preflight already admits it, and this one
+        // must too, or a `func*` (which has no legacy arm to fall back to) declines the whole body.
+        if ColumnarConditionalPlanner.IsBranchMergeValue(nodes, source, candidate) {
+            return ColumnarDirectCallPlanner.IsAdmittedValueSyntax(nodes, source, candidate, depth)
         }
         if nodes.Kind(candidate) == ColumnarExpressionNodeKind.BinaryExpression {
             return IsAdmittedSyntax(nodes, source, candidate, depth, bindings)

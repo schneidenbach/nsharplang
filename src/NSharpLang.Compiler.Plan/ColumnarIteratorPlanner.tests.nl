@@ -1101,7 +1101,7 @@ test "iterator planner hoists an inferred local with an unresolved canonical" {
 }
 
 // THE NEGATIVE RULES THE STATE MACHINE ITSELF OWNS.
-test "iterator planner declines a return statement in an iterator body" {
+test "iterator planner declines returning a value from an iterator body" {
     probe := new ColumnarIteratorShapeProbe(
         "func* Returning(): IEnumerable<int> { return 1 }",
         "IEnumerable<int>",
@@ -1113,7 +1113,7 @@ test "iterator planner declines a return statement in an iterator body" {
 
     assert !probe.Shape.Supported
     assert probe.Shape.DeclineSite == "emit.iterator.unsupported-shape"
-    assert probe.Shape.DeclineMessage == "a `return` statement cannot appear in an iterator body; use `yield` to produce a value and `yield break` to stop"
+    assert probe.Shape.DeclineMessage == "an iterator cannot return a value; use `yield` to produce an element"
 }
 
 // A LAMBDA IS A METHOD ON THE MACHINE, and the machine is already the closure's display. What that
@@ -1132,7 +1132,7 @@ test "iterator planner plans a lambda over the machine's own bindings" {
     assert probe.Shape.Supported
     assert probe.Shape.YieldReturnCount == 1
     assert probe.Shape.FieldNames[3] == "pick"
-    assert probe.Shape.FieldCanonicals[3] == "Func<int, int>"
+    assert probe.Shape.FieldCanonicals[3] == "Func<int,int>"
 }
 
 test "iterator planner records a lambda capture that needs per-iteration storage" {

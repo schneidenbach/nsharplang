@@ -41,6 +41,44 @@ class ForeachEnumeratorPattern {
     }
 }
 
+// THE HANDLES ONE `await foreach` LOWERING NEEDS, bound by pattern as C# binds them (Roslyn's
+// `ForEachLoopBinder` with `isAsync`): an accessible `GetAsyncEnumerator(...)` whose every parameter is
+// optional, returning an enumerator with a readable `Current` and a parameterless `MoveNextAsync()`
+// whose AWAITED result is `bool`. `DisposeAsync()` is optional: an enumerator without one is simply not
+// released. `IAsyncEnumerable<T>` answers through this same pattern (its `GetAsyncEnumerator` takes an
+// optional `CancellationToken`), and so do `ConfigureAwait(false)` and `WithCancellation(token)`, whose
+// `ConfiguredCancelableAsyncEnumerable<T>` implements no interface at all.
+class ForeachAsyncEnumeratorPattern {
+    GetAsyncEnumeratorMethod: MethodInfo
+    EnumeratorType: Type
+    MoveNextAsyncMethod: MethodInfo
+    CurrentGetter: MethodInfo
+    DisposeAsyncMethod: MethodInfo?
+
+    constructor(getAsyncEnumeratorMethod: MethodInfo, enumeratorType: Type, moveNextAsyncMethod: MethodInfo, currentGetter: MethodInfo, disposeAsyncMethod: MethodInfo?) {
+        if getAsyncEnumeratorMethod == null || enumeratorType == null || moveNextAsyncMethod == null || currentGetter == null {
+            throw new InvalidOperationException("An await foreach enumerator pattern cannot be built from missing members.")
+        }
+
+        GetAsyncEnumeratorMethod = getAsyncEnumeratorMethod
+        EnumeratorType = enumeratorType
+        MoveNextAsyncMethod = moveNextAsyncMethod
+        CurrentGetter = currentGetter
+        DisposeAsyncMethod = disposeAsyncMethod
+    }
+
+    ElementType: Type => CurrentGetter.ReturnType.IsByRef ? RequiredElementType() : CurrentGetter.ReturnType
+
+    func RequiredElementType(): Type {
+        element := CurrentGetter.ReturnType.GetElementType()
+        if element == null {
+            throw new InvalidOperationException("A by-ref 'Current' must name the element type it refers to.")
+        }
+
+        return element
+    }
+}
+
 // WHAT `for x in e` LOOKS FOR ON A CLR TYPE, AND NOTHING ELSE.
 //
 // This is the C# `foreach` pattern (Roslyn's `ForEachLoopBinder`) written once, over `System.Type`,
@@ -123,6 +161,134 @@ class ForeachPatternFacts {
         }
 
         return new ForeachEnumeratorPattern(getEnumerator, enumeratorType, moveNext, currentGetter)
+    }
+
+    // THE ASYNC ENUMERATOR THE PATTERN FINDS, or null. The same order of questions as `FindPattern`,
+    // asked of the async member names; the awaited results are read through the reflected awaitable
+    // pattern (`AwaitedResultType`), so a `ValueTask<bool>` and a `ConfiguredValueTaskAwaitable<bool>`
+    // are equally a `MoveNextAsync`.
+    static func FindAsyncPattern(clrType: Type): ForeachAsyncEnumeratorPattern? {
+        getAsyncEnumerator := FindAllOptionalInstanceMethod(clrType, "GetAsyncEnumerator")
+        if getAsyncEnumerator == null {
+            return null
+        }
+
+        enumeratorType := getAsyncEnumerator.ReturnType
+        if enumeratorType == null || IsVoid(enumeratorType) || enumeratorType.IsByRef {
+            return null
+        }
+
+        moveNextAsync := FindParameterlessInstanceMethod(enumeratorType, "MoveNextAsync")
+        if moveNextAsync == null || !IsBoolean(AwaitedResultType(moveNextAsync.ReturnType)) {
+            return null
+        }
+
+        currentGetter := FindCurrentGetter(enumeratorType)
+        if currentGetter == null {
+            return null
+        }
+
+        disposeAsync := FindParameterlessInstanceMethod(enumeratorType, "DisposeAsync")
+        if disposeAsync != null && AwaitedResultType(disposeAsync.ReturnType) == null {
+            disposeAsync = null
+        }
+
+        return new ForeachAsyncEnumeratorPattern(getAsyncEnumerator, enumeratorType, moveNextAsync, currentGetter, disposeAsync)
+    }
+
+    // THE TYPE AN `await` OF A VALUE OF THIS TYPE PRODUCES, by the instance awaitable pattern: a
+    // parameterless `GetAwaiter()` whose result has a `bool IsCompleted` and a parameterless
+    // `GetResult()`. `System.Void` for an awaitable with no result, null for a type that is not one.
+    static func AwaitedResultType(awaitableType: Type): Type? {
+        if awaitableType == null || IsVoid(awaitableType) {
+            return null
+        }
+
+        getAwaiter := FindParameterlessInstanceMethod(awaitableType, "GetAwaiter")
+        if getAwaiter == null {
+            return null
+        }
+
+        awaiterType := getAwaiter.ReturnType
+        isCompleted := FindReadableProperty(awaiterType, "IsCompleted")
+        if isCompleted == null || !IsBoolean(isCompleted.ReturnType) {
+            return null
+        }
+
+        getResult := FindParameterlessInstanceMethod(awaiterType, "GetResult")
+        if getResult == null {
+            return null
+        }
+
+        return getResult.ReturnType
+    }
+
+    // THE MOST DERIVED PUBLIC INSTANCE METHOD OF THIS NAME CALLABLE WITH NO ARGUMENTS: parameterless,
+    // or with every parameter optional (`GetAsyncEnumerator(CancellationToken = default)`). A
+    // parameterless overload wins over an all-optional one declared beside it.
+    static func FindAllOptionalInstanceMethod(owner: Type, name: string): MethodInfo? {
+        parameterless := FindParameterlessInstanceMethod(owner, name)
+        if parameterless != null {
+            return parameterless
+        }
+        if owner == null {
+            return null
+        }
+
+        current: Type? = owner
+        while current != null {
+            declared := DeclaredAllOptionalInstanceMethod(current, name)
+            if declared != null {
+                return declared
+            }
+
+            current = SafeBaseType(current)
+        }
+
+        if !owner.IsInterface {
+            return null
+        }
+
+        interfaces := SafeGetInterfaces(owner)
+        for interfaceItem in interfaces {
+            declared := DeclaredAllOptionalInstanceMethod(interfaceItem, name)
+            if declared != null {
+                return declared
+            }
+        }
+
+        return null
+    }
+
+    static func DeclaredAllOptionalInstanceMethod(owner: Type, name: string): MethodInfo? {
+        flags := BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
+        methods := SafeGetMethods(owner, flags)
+        for candidate in methods {
+            if candidate.Name != name || candidate.IsGenericMethodDefinition {
+                continue
+            }
+
+            allOptional := true
+            for parameter in candidate.GetParameters() {
+                if !parameter.IsOptional || parameter.ParameterType.IsByRef {
+                    allOptional = false
+                }
+            }
+            if allOptional {
+                return candidate
+            }
+        }
+
+        return null
+    }
+
+    static func FindReadableProperty(owner: Type, name: string): MethodInfo? {
+        getter := FindParameterlessInstanceMethod(owner, "get_" + name)
+        if getter == null || !getter.IsSpecialName {
+            return null
+        }
+
+        return getter
     }
 
     // The CLOSED `IEnumerable<T>` this type iterates as, or null. A type that names SEVERAL

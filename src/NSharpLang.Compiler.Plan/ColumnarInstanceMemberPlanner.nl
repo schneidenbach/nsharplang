@@ -581,8 +581,10 @@ class ColumnarInstanceMemberPlanner {
             return false
         }
 
+        // A BRANCH-MERGE RECEIVER (`(name ?? "").Length`, `(ok ? a : b).Count`) is one value the
+        // conditional owner plans in every position, so it chains exactly like a call result does.
         kind := nodes.Kind(receiverNode)
-        if kind != ColumnarExpressionNodeKind.MemberAccessExpression && kind != ColumnarExpressionNodeKind.CallExpression && kind != ColumnarExpressionNodeKind.AwaitExpression {
+        if kind != ColumnarExpressionNodeKind.MemberAccessExpression && kind != ColumnarExpressionNodeKind.CallExpression && kind != ColumnarExpressionNodeKind.AwaitExpression && !ColumnarConditionalPlanner.IsBranchMergeValue(nodes, source, receiverNode) {
             return false
         }
 

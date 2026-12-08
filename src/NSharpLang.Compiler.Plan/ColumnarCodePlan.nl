@@ -417,6 +417,11 @@ class ColumnarCodePlanContract {
     static func Stelem(): short {
         return 164
     }
+    // `ldelema T` (CIL 0x8F): the ADDRESS of an SZ-array element, the receiver a struct element's
+    // field store or call writes through.
+    static func Ldelema(): short {
+        return 143
+    }
     static func Ldtoken(): short {
         return 208
     }
@@ -527,12 +532,6 @@ class ColumnarCodePlanContract {
     // Span<T>.this[int].
     static func Stobj(): short {
         return 129
-    }
-    // ldelema (0x8F) pops an index and an array and pushes the managed ADDRESS of that element. A
-    // struct method called on an array element takes `this` as that address, so the call mutates the
-    // array's own slot rather than a copy loaded out of it.
-    static func Ldelema(): short {
-        return 143
     }
     // constrained. (0xFE 0x16) is a PREFIX, not an instruction of its own: it modifies the `callvirt`
     // that follows it so the call runs on the value a managed pointer addresses rather than on a box

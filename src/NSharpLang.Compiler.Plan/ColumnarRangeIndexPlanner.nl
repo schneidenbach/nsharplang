@@ -465,6 +465,28 @@ class ColumnarRangeIndexPlanner {
             return false
         }
 
+        // `checked(expr)` / `unchecked(expr)` in a VALUE position: the method-body door's
+        // `TryAppendCheckedContext`, for every nested position — flip the one overflow flag the
+        // arithmetic owner reads, plan the child through this same dispatcher, put the flag back. Like
+        // parentheses it adds no rows of its own, so it opens no fragment: a fragment spanning exactly
+        // its one child's rows is an invalid payload.
+        if nodes.Kind(node) == ColumnarExpressionNodeKind.CheckedContextExpression {
+            if nodes.ChildCount(node) != 1 || nodes.ValueStart(node) < 0 || nodes.ValueLengths[node] <= 0 || nodes.ValueStart(node) + nodes.ValueLengths[node] > source.Length {
+                return false
+            }
+            keyword := nodes.Text(source, node)
+            if keyword != "checked" && keyword != "unchecked" {
+                return false
+            }
+            previousChecking := bindings.OverflowCheckingEnabled
+            bindings.OverflowCheckingEnabled = keyword == "checked"
+            try {
+                return TryAppendPlannableValueCore(nodes, source, nodes.Child(node, 0), bindings, handles, plan, parentFragment, depth + 1, allowPrimitiveBinary, out resultType, out nestedOwnership)
+            } finally {
+                bindings.OverflowCheckingEnabled = previousChecking
+            }
+        }
+
         checkpoint := plan.CreateCheckpoint()
         kind := nodes.Kind(node)
         fragment := plan.BeginFragment(parentFragment, kind, node)
@@ -586,6 +608,8 @@ class ColumnarRangeIndexPlanner {
             planned = ColumnarMustExpressionPlanner.TryAppend(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
         } else if kind == ColumnarExpressionNodeKind.RangeExpression {
             planned = TryPlanRange(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
+        } else if kind == ColumnarExpressionNodeKind.TupleExpression {
+            planned = ColumnarTupleLiteralPlanner.TryAppend(nodes, source, node, bindings, handles, plan, fragment, depth, out resultType)
         } else if kind == ColumnarExpressionNodeKind.TernaryExpression {
             planned = ColumnarConditionalPlanner.TryPlanTernary(nodes, source, node, bindings, handles, plan, fragment, depth, out resultType, out nestedOwnership)
         } else if kind == ColumnarExpressionNodeKind.IndexAccessExpression {
@@ -623,7 +647,20 @@ class ColumnarRangeIndexPlanner {
             return false
         }
         selected := ColumnarIteratorBodyPlanner.SelectedAwaitablePatternForNode(emitter, awaitNode)
-        if selected == null || !ColumnarIteratorBodyPlanner.TryResolveAwaitPatternType(emitter, selected.ResultType, out resultType) || resultType == null || resultType.IsByRef || resultType.IsPointer {
+        if selected == null {
+            return false
+        }
+        if !ColumnarIteratorBodyPlanner.TryResolveAwaitPatternType(emitter, selected.ResultType, out resultType) {
+            // A source result's short name may not identify its emitted type. The selected
+            // GetResult handle carries that identity without looking up the short name again.
+            found := false
+            binding: AwaitablePatternBinding? = null
+            if !ColumnarIteratorBodyPlanner.TryBindSharedAwaitablePatternForEmit(emitter, awaitNode, awaitableType, out found, out binding) || binding == null {
+                return false
+            }
+            resultType = ColumnarIteratorBodyPlanner.AwaitPatternReturnType(binding.AwaiterType, binding.GetResult)
+        }
+        if resultType == null || resultType.IsByRef || resultType.IsPointer {
             return false
         }
         awaitableLocal := plan.DeclarePlanLocal(plan.AddType(awaitableType))

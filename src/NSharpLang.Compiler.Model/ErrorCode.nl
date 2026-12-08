@@ -72,6 +72,7 @@ enum ErrorCode {
     AwaitInCatchFilter = 352,
     AwaitOutsideAsync = 353,
     HidesInheritedMember = 354,
+    ByRefParameterOnStateMachine = 355,
     WrongArgumentCount = 401,
     NoMatchingOverload = 402,
     InvalidParameter = 405,

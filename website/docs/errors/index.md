@@ -141,6 +141,7 @@ These are not style rules; style is `nlc format`'s job and produces no diagnosti
 | [`NL352`](./NL352.md) | An `await` inside a catch filter. |
 | [`NL353`](./NL353.md) | An `await` outside an async function or lambda. |
 | [`NL354`](./NL354.md) | A member that hides an inherited virtual member instead of overriding it (warning). |
+| [`NL355`](./NL355.md) | A `ref`, `out`, `in` or `&T` parameter, or a `Span<T>`/`ref struct` parameter, on a `func*`, `async func*` or `async func`. |
 
 ## Calls — `NL4xx`
 

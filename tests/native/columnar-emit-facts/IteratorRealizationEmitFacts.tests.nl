@@ -4,7 +4,8 @@ import System
 import System.Collections.Generic
 import System.Threading.Tasks
 
-// Exercise both bare and array-wrapped type parameters in state-machine fields.
+// The binding controls inspect the VAR/MVAR map. These runtime controls also read both scalar
+// and array captures from closed iterator machines after suspension.
 func* IteratorRealizationGenericValue<T>(value: T): IEnumerable<T> {
     yield value
 }
@@ -57,7 +58,7 @@ async func IteratorRealizationConsumeFault(progress: IteratorRealizationProgress
     return progress.Value
 }
 
-test "a generic iterator realizes T and captures T arrays on the state machine" {
+test "a generic iterator realizes scalar and array captures over the machine's type parameter" {
     intSequence := IteratorRealizationGenericValue(1)
     intPattern := 0
     for value in intSequence {
@@ -82,6 +83,18 @@ test "a generic iterator realizes T and captures T arrays on the state machine" 
     assert words.Count == 2
     assert words[0] == "alpha"
     assert words[1] == "beta"
+
+    arrayPattern := 0
+    for number in IteratorRealizationGenericArray(1, [2, 3]) {
+        arrayPattern = arrayPattern * 10 + number
+    }
+    assert arrayPattern == 123
+
+    joinedArray := ""
+    for word in IteratorRealizationGenericArray("one", ["two", "three"]) {
+        joinedArray = joinedArray + "|" + word
+    }
+    assert joinedArray == "|one|two|three"
 }
 
 test "an async iterator preserves earlier yielded progress before a post-await fault" {

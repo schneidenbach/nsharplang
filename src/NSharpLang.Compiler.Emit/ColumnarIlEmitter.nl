@@ -10954,13 +10954,13 @@ sealed class ColumnarIlEmitter {
             if (!EmitExpression(Child(idx, 0), out printedType)) {
                 return Decline("emit.print.expression", "print expression could not be emitted", Child(idx, 0))
             }
-            if (printedType == ColumnarTypeOfPlanner.RequiredVoidType() || printedType.IsByRef || printedType.IsPointer) {
+            if (!ColumnarMethodBodyPlanner.IsPrintable(printedType)) {
                 return Decline("emit.print.type", "print expression type is not printable", Child(idx, 0))
             }
-            if (printedType.IsValueType) {
+            if (ColumnarMethodBodyPlanner.PrintRequiresBox(printedType)) {
                 _il.Emit(OpCodes.Box, printedType)
             }
-            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(object)]), "CLR method WriteLine")
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, ColumnarMethodBodyPlanner.PrintMethod(), "CLR method WriteLine")
             return true
         } else if columnarSwitchValue0 == ColumnarStatementNodeKind.ReturnStatement {
             // Return [value?] — in a VOID function a value-less `return` emits a bare `ret`; in a VALUE
@@ -27698,25 +27698,7 @@ sealed class ColumnarIlEmitter {
     // tuple's FIELD read already walks around the same wall by rebinding the OPEN field with
     // `TypeBuilder.GetField`; this is the construction half of that one answer.
     private static func TryResolveValueTupleConstructor(tupleType: Type, elementTypes: Type[], out tupleConstructor: ConstructorInfo): bool {
-        tupleConstructor = null
-        if (!ColumnarTypeOfPlanner.IsSupportedValueTuple(tupleType)) {
-            return false
-        }
-        if (!RuntimeTypeShapeFacts.ContainsBuilderBoundType(tupleType)) {
-            let runtimeConstructor: System.Reflection.ConstructorInfo? = tupleType.GetConstructor(elementTypes)
-            if (runtimeConstructor == null) {
-                return false
-            }
-            tupleConstructor = runtimeConstructor
-            return true
-        }
-        openDefinition := tupleType.GetGenericTypeDefinition()
-        openConstructor := openDefinition.GetConstructor(openDefinition.GetGenericArguments())
-        if (openConstructor == null) {
-            return false
-        }
-        tupleConstructor = TypeBuilder.GetConstructor(tupleType, openConstructor)
-        return tupleConstructor != null
+        return ColumnarTupleLiteralPlanner.TryResolveConstructor(tupleType, elementTypes, out tupleConstructor)
     }
 
     private func TryGetPreflightBinaryExpressionType(node: int, out columnarResolvedType: Type): bool {

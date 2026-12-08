@@ -37,6 +37,31 @@ import NSharpLang.Compiler
 //      nothing.
 class ColumnarMethodBodyPlanner {
 
+    static func PrintMethod(): MethodInfo? {
+        return typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(object)])
+    }
+
+    static func IsPrintable(valueType: Type): bool {
+        return !ColumnarCodePlanExecutor.IsVoidType(valueType) && !valueType.IsByRef && !valueType.IsPointer && !RuntimeTypeShapeFacts.IsByRefLike(valueType)
+    }
+
+    static func PrintRequiresBox(valueType: Type): bool {
+        return valueType.IsValueType || valueType.IsGenericParameter
+    }
+
+    // The value has already been evaluated in its caller's binding and suspension context.
+    static func TryAppendPrintCall(valueType: Type, plan: ColumnarCodePlan, typeReferences: ColumnarStructuralTypeReferenceTable): bool {
+        writeLine := PrintMethod()
+        if !IsPrintable(valueType) || writeLine == null {
+            return false
+        }
+        if PrintRequiresBox(valueType) {
+            plan.AppendTypeInstruction(ColumnarCodePlanContract.Box(), plan.AddType(typeReferences.SelectRuntimeType(valueType), typeReferences))
+        }
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(writeLine))
+        return true
+    }
+
     // Whether this statement always exits via a return — the same columnar subset as the diagnostics
     // pass (Return; a Block ANY of whose statements returns; an If with an else where both branches
     // return; a Lock whose body returns; a Try under the analyzer's exact rule; an ENDLESS loop whose

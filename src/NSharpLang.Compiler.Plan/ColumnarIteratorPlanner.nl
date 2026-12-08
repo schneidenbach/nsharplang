@@ -537,6 +537,9 @@ class ColumnarIteratorPlanner {
         // IAsyncEnumerable<X>. The element may be one of the function's own type parameters — the state
         // machine then becomes generic with the parameter flowing into the current/value fields (the host
         // mirrors the type-parameter list onto the SM).
+        // `IEnumerable<int>?` is the same CLR return as `IEnumerable<int>`: a nullable annotation on a
+        // reference type is analysis-only, and the analyzer already accepted the declaration.
+        returnCanonical = WithoutReferenceNullableAnnotation(returnCanonical)
         sequenceName := SequenceNameOf(returnCanonical)
         element := SequenceElementOf(returnCanonical)
         if isAsync {
@@ -1088,7 +1091,7 @@ class ColumnarIteratorPlanner {
         }
         if kind == ColumnarStatementNodeKind.TypedLocalDeclaration {
             // TypedLocalDeclaration: value span = declared type canonical, child 0 = name, child 1 = init.
-            declaredType := nodes.Text(source, node)
+            declaredType := DeclaredTypeCanonical(nodes.Text(source, node))
             nameNode := nodes.Child(node, 0)
             name := nodes.Text(source, nameNode)
             if nodes.ChildCount(node) >= 2 {
@@ -1096,6 +1099,43 @@ class ColumnarIteratorPlanner {
             }
             state.AddLocal(name, declaredType)
             return true
+        }
+        if kind == ColumnarStatementNodeKind.TupleDeconstructionStatement {
+            // `a, b := <tuple>` / `(a, b) := <tuple>`: children = [name0 .. nameN-1, value]. Each
+            // non-discard name is a fresh local exactly like a `:=` declaration, typed at emission from
+            // the tuple element the planned value carries. Writing EXISTING bindings (`=`) and the
+            // Go-style `v, err := call()` capture (a protected region around the value) are not
+            // lowered here yet; both decline with their own reason.
+            childCount := nodes.ChildCount(node)
+            nameCount := childCount - 1
+            if childCount < 3 {
+                state.Decline("emit.iterator.unsupported-shape", "a malformed deconstruction in an iterator body")
+                return false
+            }
+            if nodes.Text(source, node) == "=" {
+                state.Decline("emit.iterator.unsupported-shape", "a deconstruction that assigns existing bindings (`a, b = ...`) is not yet lowered in an iterator body")
+                return false
+            }
+            if AnalyzerVariableDeclaration.IsErrorCaptureForm(nameCount, nodes.Text(source, nodes.Child(node, nameCount - 1))) {
+                state.Decline("emit.iterator.unsupported-shape", "the error capture `v, err := call()` is not yet lowered in an iterator body")
+                return false
+            }
+            WalkBoundValue(nodes, source, nodes.Child(node, nameCount), state)
+            if state.Declined {
+                return false
+            }
+            deconstructionStart := nodes.SpanStart(node)
+            deconstructionLength := nodes.SpanLength(node)
+            deconstructionEnd := deconstructionStart >= 0 && deconstructionLength >= 0 ? deconstructionStart + deconstructionLength : nodes.SpanStart(nodes.Child(node, nameCount))
+            nameIndex := 0
+            while nameIndex < nameCount {
+                targetName := nodes.Text(source, nodes.Child(node, nameIndex))
+                if targetName != "_" {
+                    state.AddSourceLocal(targetName, UnresolvedCanonical(), deconstructionEnd)
+                }
+                nameIndex += 1
+            }
+            return !state.Declined
         }
         if kind == ColumnarStatementNodeKind.VariableDeclarationStatement {
             // VariableDeclaration (`:=`): value span = name, child 0 = initializer. The local's TYPE is
@@ -1137,6 +1177,12 @@ class ColumnarIteratorPlanner {
             // A bare `<ident>++` / `<ident>--` statement (the classic-for increment clause parses to
             // exactly this shape) — the stepped value is discarded.
             if nodes.Kind(inner) == ColumnarExpressionNodeKind.PostfixUnary {
+                // `b.V++` / `xs[i]--` as a statement: a compound store of one, owned by the store
+                // planner at emission; only the target's own subexpressions need classifying here.
+                if nodes.ChildCount(inner) == 1 && ColumnarStoreTargetPlanner.ClaimsTarget(nodes, nodes.Child(inner, 0)) {
+                    WalkExpression(nodes, source, nodes.Child(inner, 0), state)
+                    return !state.Declined
+                }
                 WalkPostfixStep(nodes, source, inner, state)
                 return !state.Declined
             }
@@ -1158,6 +1204,15 @@ class ColumnarIteratorPlanner {
                     WalkExpression(nodes, source, target, state)
                     if state.Declined {
                         return false
+                    }
+                    if nodes.Kind(target) == ColumnarExpressionNodeKind.MemberAccessExpression && ContainsAwait(nodes, nodes.Child(inner, 1)) {
+                        // What C# keeps on the stack across the value's suspension — a reference
+                        // receiver, and for `op=` the member's current value — the store owner spills
+                        // into fields of the machine. Reserve both; an unused spill slot costs nothing.
+                        state.AddLocal(SpillFieldName(state.SpillCount), UnresolvedCanonical())
+                        state.SpillCount += 1
+                        state.AddLocal(SpillFieldName(state.SpillCount), UnresolvedCanonical())
+                        state.SpillCount += 1
                     }
                     WalkExpression(nodes, source, nodes.Child(inner, 1), state)
                     return !state.Declined
@@ -1360,7 +1415,9 @@ class ColumnarIteratorPlanner {
                 }
                 return false
             }
-            state.Decline("emit.iterator.unsupported-shape", "a `return` statement cannot appear in an iterator body; use `yield` to produce a value and `yield break` to stop")
+            if nodes.ChildCount(node) != 0 {
+                state.Decline("emit.iterator.unsupported-shape", "an iterator cannot return a value; use `yield` to produce an element")
+            }
             return false
         }
         if kind == ColumnarStatementNodeKind.BreakStatement || kind == ColumnarStatementNodeKind.ContinueStatement {
@@ -1383,7 +1440,7 @@ class ColumnarIteratorPlanner {
                 state.Decline("emit.iterator.for-in-unsupported", "unsupported for..in statement in an iterator body")
                 return false
             }
-            return WalkForIn(nodes, source, nodes.Child(node, 1), nodes.Child(node, 2), nodes.Text(source, nodes.Child(node, 0)), nodes.Text(source, node), state)
+            return WalkForIn(nodes, source, nodes.Child(node, 1), nodes.Child(node, 2), nodes.Text(source, nodes.Child(node, 0)), DeclaredTypeCanonical(nodes.Text(source, node)), state)
         }
         state.Decline("emit.iterator.unsupported-shape", "an iterator body statement (node kind " + kind.ToString() + ") is not yet lowered")
         return false
@@ -1457,6 +1514,7 @@ class ColumnarIteratorPlanner {
         }
 
         state.AddLocal(AsyncEnumeratorFieldName(state.AsyncEnumeratorCount), UnresolvedCanonical())
+        state.AddLocal(AsyncEnumeratorLiveFieldName(state.AsyncEnumeratorCount), UnresolvedCanonical())
         state.AsyncEnumeratorCount = state.AsyncEnumeratorCount + 1
         if state.Declined {
             return false
@@ -1495,6 +1553,13 @@ class ColumnarIteratorPlanner {
     // between the two passes every other synthesized slot has.
     static func AsyncEnumeratorFieldName(ordinal: int): string {
         return "<>__aenum" + ordinal.ToString()
+    }
+
+    // A VALUE-TYPE enumerator (the struct `ConfiguredCancelableAsyncEnumerable<T>.Enumerator`) cannot
+    // be nulled out after release, so whether it still needs releasing is this flag; the field is
+    // defined only for such an enumerator, and a reference enumerator keeps the null test.
+    static func AsyncEnumeratorLiveFieldName(ordinal: int): string {
+        return "<>__aenumLive" + ordinal.ToString()
     }
 
     // A `try` STATEMENT INSIDE A GENERATOR BODY — the shape C# admits, classified.
@@ -1879,9 +1944,16 @@ class ColumnarIteratorPlanner {
     // as it does in an ordinary body.
     static func CatchTypeCanonical(nodes: ColumnarNodeTable, source: string, clause: int): string {
         if nodes.ValueStart(clause) >= 0 {
-            return nodes.Text(source, clause)
+            return DeclaredTypeCanonical(nodes.Text(source, clause))
         }
         return "System.Exception"
+    }
+
+    // A TYPE THE AUTHOR WROTE, as the canonical every resolver reads: whitespace removed (canonicals
+    // never contain spaces, so `(int, string)` would otherwise split into an element ` string`) and
+    // tuple element names dropped, exactly as `ColumnarIlEmitter` canonicalizes a typed local.
+    static func DeclaredTypeCanonical(written: string): string {
+        return ColumnarTypeCanonicalizer.StripTupleElementNames(ColumnarTypeCanonicalizer.RemoveWhitespace(written)).Canonical
     }
 
     static func YieldInTryWithCatchMessage(): string {
@@ -2179,7 +2251,17 @@ class ColumnarIteratorPlanner {
 
     // ---- return-canonical parsing ----
 
-    static func SequenceNameOf(returnCanonical: string): string {
+    // A sequence return canonical with its trailing `?` removed. Every sequence a state machine can
+    // return is an interface, so the annotation never changes the CLR type.
+    static func WithoutReferenceNullableAnnotation(canonical: string): string {
+        if canonical.Length > 1 && canonical[canonical.Length - 1] == '?' {
+            return canonical.Substring(0, canonical.Length - 1)
+        }
+        return canonical
+    }
+
+    static func SequenceNameOf(sourceCanonical: string): string {
+        returnCanonical := WithoutReferenceNullableAnnotation(sourceCanonical)
         openIndex := IndexOfChar(returnCanonical, '<')
         if openIndex <= 0 {
             return returnCanonical
@@ -2187,7 +2269,8 @@ class ColumnarIteratorPlanner {
         return returnCanonical.Substring(0, openIndex)
     }
 
-    static func SequenceElementOf(returnCanonical: string): string {
+    static func SequenceElementOf(sourceCanonical: string): string {
+        returnCanonical := WithoutReferenceNullableAnnotation(sourceCanonical)
         openIndex := IndexOfChar(returnCanonical, '<')
         if openIndex < 0 || returnCanonical.Length == 0 || returnCanonical[returnCanonical.Length - 1] != '>' {
             return ""
@@ -2225,7 +2308,8 @@ class ColumnarIteratorPlanner {
 
     // The element canonical of an enumerator-lowered sequence source: "IEnumerable<X>" or "List<X>"
     // (List<T> implements IEnumerable<T>, so both route through the same interface calls); "" otherwise.
-    static func EnumerableElementCanonicalOf(canonical: string): string {
+    static func EnumerableElementCanonicalOf(sourceCanonical: string): string {
+        canonical := WithoutReferenceNullableAnnotation(sourceCanonical)
         element := GenericArgumentCanonicalOf(canonical, "IEnumerable<")
         if element != "" {
             return element
@@ -2320,14 +2404,16 @@ class ColumnarIteratorPlanner {
         return -1
     }
 
+    // A comma nested in a generic argument list, a tuple `(int, string)` or an array rank `[,]` is
+    // part of one type, not a separator between two.
     static func IndexOfTopLevelComma(value: string): int {
         depth := 0
         i := 0
         while i < value.Length {
             ch := value[i]
-            if ch == '<' {
+            if ch == '<' || ch == '(' || ch == '[' {
                 depth = depth + 1
-            } else if ch == '>' {
+            } else if ch == '>' || ch == ')' || ch == ']' {
                 depth = depth - 1
             } else if ch == ',' && depth == 0 {
                 return i
@@ -3036,6 +3122,227 @@ class ColumnarMoveNextEmit {
         LoopLowerable.RemoveAt(last)
         LoopContinueUsed.RemoveAt(last)
         return used
+    }
+}
+
+// THE MEMBERS ONE `await foreach` CALLS, with the element type and the signature each call is
+// recorded at. A source sequence whose element is a type this compilation is still building is a
+// `TypeBuilderInstantiation`, whose reflection queries throw: `ForeachPatternFacts.FindAsyncPattern`
+// cannot read it, so its `IAsyncEnumerable<T>` members are rebound from the open definition with
+// `TypeBuilder.GetMethod` and carry their signatures explicitly, as the synchronous loop's do.
+class ColumnarAsyncForeachBinding {
+    GetAsyncEnumerator: MethodInfo
+    GetAsyncEnumeratorParameters: Type[]
+    EnumeratorType: Type
+    MoveNextAsync: MethodInfo
+    MoveNextAsyncReturnType: Type
+    CurrentGetter: MethodInfo
+    CurrentReturnType: Type
+    DisposeAsync: MethodInfo?
+    DisposeAsyncReturnType: Type
+    ElementType: Type
+    BuilderBound: bool
+
+    constructor(getAsyncEnumerator: MethodInfo, getAsyncEnumeratorParameters: Type[], enumeratorType: Type, moveNextAsync: MethodInfo, moveNextAsyncReturnType: Type, currentGetter: MethodInfo, currentReturnType: Type, disposeAsync: MethodInfo?, disposeAsyncReturnType: Type, elementType: Type, builderBound: bool) {
+        GetAsyncEnumerator = getAsyncEnumerator
+        GetAsyncEnumeratorParameters = getAsyncEnumeratorParameters
+        EnumeratorType = enumeratorType
+        MoveNextAsync = moveNextAsync
+        MoveNextAsyncReturnType = moveNextAsyncReturnType
+        CurrentGetter = currentGetter
+        CurrentReturnType = currentReturnType
+        DisposeAsync = disposeAsync
+        DisposeAsyncReturnType = disposeAsyncReturnType
+        ElementType = elementType
+        BuilderBound = builderBound
+    }
+
+    static func TryBind(sourceType: Type, definitions: IEnumerable<ColumnarStructDef>?, out binding: ColumnarAsyncForeachBinding?): bool {
+        binding = null
+        if sourceType == null || sourceType.IsByRef || sourceType.IsPointer {
+            return false
+        }
+        sourceDefinition: ColumnarStructDef? = null
+        if definitions != null && ColumnarSourceDefinitionResolver.TryResolveStruct(sourceType, definitions, out sourceDefinition) && sourceDefinition != null {
+            return TryBindSource(sourceType, sourceDefinition, definitions, out binding)
+        }
+        if !RuntimeTypeShapeFacts.ContainsBuilderBoundType(sourceType) {
+            pattern := ForeachPatternFacts.FindAsyncPattern(sourceType)
+            if pattern == null {
+                return false
+            }
+            parameters := new List<Type>()
+            for parameter in pattern.GetAsyncEnumeratorMethod.GetParameters() {
+                parameters.Add(parameter.ParameterType)
+            }
+            disposeReturn := typeof(void)
+            disposeMethod := pattern.DisposeAsyncMethod
+            if disposeMethod != null {
+                disposeReturn = disposeMethod.ReturnType
+            }
+            binding = new ColumnarAsyncForeachBinding(pattern.GetAsyncEnumeratorMethod, parameters.ToArray(), pattern.EnumeratorType, pattern.MoveNextAsyncMethod, pattern.MoveNextAsyncMethod.ReturnType, pattern.CurrentGetter, pattern.CurrentGetter.ReturnType, pattern.DisposeAsyncMethod, disposeReturn, pattern.ElementType, false)
+            return true
+        }
+
+        // Builder-bound: the pattern is found on the OPEN definition (which reflection can read) and
+        // each member is rebound onto the closed construction, exactly as the synchronous loop's
+        // `ColumnarForeachLoopPlanner.PlanExternalCollection` does for `IEnumerable<T>`.
+        definition := ColumnarForeachLoopPlanner.OpenDefinitionOf(sourceType)
+        if definition == sourceType {
+            return false
+        }
+        openPattern := ForeachPatternFacts.FindAsyncPattern(definition)
+        if openPattern == null {
+            return false
+        }
+        enumeratorType := ColumnarForeachLoopPlanner.Substitute(openPattern.EnumeratorType, sourceType)
+        if enumeratorType.ContainsGenericParameters {
+            return false
+        }
+        getAsyncEnumerator := ColumnarForeachLoopPlanner.RebindMember(openPattern.GetAsyncEnumeratorMethod, sourceType)
+        openParameters := openPattern.GetAsyncEnumeratorMethod.GetParameters()
+        boundParameters := new Type[](openParameters.Length)
+        parameterIndex := 0
+        while parameterIndex < openParameters.Length {
+            boundParameters[parameterIndex] = ColumnarForeachLoopPlanner.Substitute(openParameters[parameterIndex].ParameterType, sourceType)
+            parameterIndex += 1
+        }
+        moveNextAsync := ColumnarForeachLoopPlanner.RebindMember(openPattern.MoveNextAsyncMethod, enumeratorType)
+        moveNextReturn := ColumnarForeachLoopPlanner.Substitute(openPattern.MoveNextAsyncMethod.ReturnType, enumeratorType)
+        currentGetter := ColumnarForeachLoopPlanner.RebindMember(openPattern.CurrentGetter, enumeratorType)
+        currentReturn := ColumnarForeachLoopPlanner.Substitute(openPattern.CurrentGetter.ReturnType, enumeratorType)
+        elementType := ColumnarForeachLoopPlanner.Substitute(openPattern.ElementType, enumeratorType)
+        disposeAsync: MethodInfo? = null
+        disposeReturn := typeof(void)
+        openDispose := openPattern.DisposeAsyncMethod
+        if openDispose != null {
+            disposeAsync = ColumnarForeachLoopPlanner.RebindMember(openDispose, enumeratorType)
+            disposeReturn = ColumnarForeachLoopPlanner.Substitute(openDispose.ReturnType, enumeratorType)
+        }
+        binding = new ColumnarAsyncForeachBinding(getAsyncEnumerator, boundParameters, enumeratorType, moveNextAsync, moveNextReturn, currentGetter, currentReturn, disposeAsync, disposeReturn, elementType, true)
+        return true
+    }
+
+    // A SOURCE-DECLARED COLLECTION, in C#'s order: its own parameterless `GetAsyncEnumerator()` first,
+    // then the `IAsyncEnumerable<T>` it implements (whose `GetAsyncEnumerator(CancellationToken)` is
+    // called with the default token, as the pattern's optional parameter is). A `TypeBuilder` cannot
+    // be reflected on before it is baked, so its members are read from the declaration, the same way
+    // the synchronous loop's `ColumnarForeachLoopPlanner.PlanSourceCollection` reads `GetEnumerator`.
+    static func TryBindSource(sourceType: Type, definition: ColumnarStructDef, definitions: IEnumerable<ColumnarStructDef>, out binding: ColumnarAsyncForeachBinding?): bool {
+        binding = null
+        getAsyncEnumerator := ColumnarForeachLoopPlanner.FindSourceParameterlessMethod(definition, "GetAsyncEnumerator")
+        if getAsyncEnumerator != null {
+            enumeratorType := typeof(object)
+            if TryBindSourceMemberType(sourceType, definition, getAsyncEnumerator.ReturnType, out enumeratorType) {
+                getEnumerator := BindSourceMember(sourceType, definition, getAsyncEnumerator.Builder)
+                if TryBindEnumerator(getEnumerator, new Type[](0), enumeratorType, definitions, out binding) {
+                    return true
+                }
+            }
+        }
+        if sourceType.IsValueType {
+            return false
+        }
+        for candidate in definition.ExternalInterfaces {
+            closedInterface := typeof(object)
+            if ForeachPatternFacts.MatchesConstructedDefinition(candidate, ForeachPatternFacts.AsyncSequenceInterfaceName()) && TryBindSourceMemberType(sourceType, definition, candidate, out closedInterface) && TryBind(closedInterface, definitions, out binding) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // THE ENUMERATOR HALF FOR A SOURCE-RETURNED ENUMERATOR: a declared one answers from its own
+    // members (`MoveNextAsync()` awaiting to `bool`, a readable `Current`, an optional awaitable
+    // `DisposeAsync()`), and a runtime one (`IAsyncEnumerator<T>`) from reflection.
+    static func TryBindEnumerator(getAsyncEnumerator: MethodInfo, getAsyncEnumeratorParameters: Type[], enumeratorType: Type, definitions: IEnumerable<ColumnarStructDef>, out binding: ColumnarAsyncForeachBinding?): bool {
+        binding = null
+        if enumeratorType == null || enumeratorType.IsByRef || ColumnarCodePlanExecutor.IsVoidType(enumeratorType) {
+            return false
+        }
+        enumeratorDefinition: ColumnarStructDef? = null
+        if ColumnarSourceDefinitionResolver.TryResolveStruct(enumeratorType, definitions, out enumeratorDefinition) && enumeratorDefinition != null {
+            declared := enumeratorDefinition
+            moveNextAsync := ColumnarForeachLoopPlanner.FindSourceParameterlessMethod(declared, "MoveNextAsync")
+            if moveNextAsync == null {
+                return false
+            }
+            moveNextReturn := typeof(object)
+            if !TryBindSourceMemberType(enumeratorType, declared, moveNextAsync.ReturnType, out moveNextReturn) {
+                return false
+            }
+            declaredAwaited := ForeachPatternFacts.AwaitedResultType(moveNextReturn)
+            if declaredAwaited == null || !ForeachPatternFacts.IsBoolean(must declaredAwaited) {
+                return false
+            }
+            currentProperty: ColumnarPropertyDef? = null
+            if !declared.Properties.TryGetValue("Current", out currentProperty) || currentProperty == null || currentProperty.GetterParameterCount != 0 {
+                return false
+            }
+            disposeMethod: MethodInfo? = null
+            disposeReturn := typeof(void)
+            disposeAsync := ColumnarForeachLoopPlanner.FindSourceParameterlessMethod(declared, "DisposeAsync")
+            if disposeAsync != null {
+                candidateReturn := typeof(object)
+                if TryBindSourceMemberType(enumeratorType, declared, disposeAsync.ReturnType, out candidateReturn) && ForeachPatternFacts.AwaitedResultType(candidateReturn) != null {
+                    disposeMethod = BindSourceMember(enumeratorType, declared, disposeAsync.Builder)
+                    disposeReturn = candidateReturn
+                }
+            }
+            currentType := typeof(object)
+            if !TryBindSourceMemberType(enumeratorType, declared, currentProperty.PropertyType, out currentType) {
+                return false
+            }
+            elementType := currentType.IsByRef ? ColumnarRuntimeTypeFacts.RequiredElementType(currentType) : currentType
+            binding = new ColumnarAsyncForeachBinding(getAsyncEnumerator, getAsyncEnumeratorParameters, enumeratorType, BindSourceMember(enumeratorType, declared, moveNextAsync.Builder), moveNextReturn, BindSourceMember(enumeratorType, declared, currentProperty.Getter), currentType, disposeMethod, disposeReturn, elementType, true)
+            return true
+        }
+        if RuntimeTypeShapeFacts.ContainsBuilderBoundType(enumeratorType) {
+            return false
+        }
+        moveNext := ForeachPatternFacts.FindParameterlessInstanceMethod(enumeratorType, "MoveNextAsync")
+        if moveNext == null {
+            return false
+        }
+        runtimeAwaited := ForeachPatternFacts.AwaitedResultType(moveNext.ReturnType)
+        if runtimeAwaited == null || !ForeachPatternFacts.IsBoolean(must runtimeAwaited) {
+            return false
+        }
+        currentGetter := ForeachPatternFacts.FindCurrentGetter(enumeratorType)
+        if currentGetter == null {
+            return false
+        }
+        runtimeDispose: MethodInfo? = null
+        runtimeDisposeReturn := typeof(void)
+        foundDispose := ForeachPatternFacts.FindParameterlessInstanceMethod(enumeratorType, "DisposeAsync")
+        if foundDispose != null {
+            disposeCandidate := must foundDispose
+            if ForeachPatternFacts.AwaitedResultType(disposeCandidate.ReturnType) != null {
+                runtimeDispose = disposeCandidate
+                runtimeDisposeReturn = disposeCandidate.ReturnType
+            }
+        }
+        elementType := currentGetter.ReturnType
+        if elementType.IsByRef {
+            elementType = ColumnarRuntimeTypeFacts.RequiredElementType(elementType)
+        }
+        binding = new ColumnarAsyncForeachBinding(getAsyncEnumerator, getAsyncEnumeratorParameters, enumeratorType, moveNext, moveNext.ReturnType, currentGetter, currentGetter.ReturnType, runtimeDispose, runtimeDisposeReturn, elementType, true)
+        return true
+    }
+
+    static func BindSourceMember(owner: Type, definition: ColumnarStructDef, method: MethodInfo): MethodInfo {
+        if Object.ReferenceEquals(owner, definition.Builder) {
+            return method
+        }
+        return TypeBuilder.GetMethod(owner, method)
+    }
+
+    static func TryBindSourceMemberType(owner: Type, definition: ColumnarStructDef, memberType: Type, out closedType: Type): bool {
+        if Object.ReferenceEquals(owner, definition.Builder) {
+            closedType = memberType
+            return true
+        }
+        return ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(definition.Builder.GetGenericArguments(), owner.GetGenericArguments(), memberType, out closedType)
     }
 }
 
@@ -4248,14 +4555,6 @@ class ColumnarIteratorBodyPlanner {
         if emit.Context.Declined {
             return false
         }
-        nullNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
-        if nullNode >= 0 && nodes.Kind(nullNode) == ColumnarExpressionNodeKind.NullLiteralExpression {
-            parentFragment := -1
-            if emit.Plan.OpenFragmentCount > 0 {
-                parentFragment = emit.Plan.OpenFragmentIndices[emit.Plan.OpenFragmentCount - 1]
-            }
-            return ColumnarNullableArgumentLowering.TryAppendNullArgument(emit.Plan, parentFragment, nodes.Kind(nullNode), nullNode, storageType)
-        }
         if ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(node)) {
             if !AppendLambda(emit, node, storageType, emit.Context.RequiredScope().Bindings, emit.Plan) {
                 if !emit.Context.Declined {
@@ -4263,21 +4562,6 @@ class ColumnarIteratorBodyPlanner {
                 }
                 return false
             }
-            return true
-        }
-        if nodes.Kind(node) == ColumnarExpressionNodeKind.DefaultExpression {
-            if storageType == null || storageType.IsByRef || ColumnarCodePlanExecutor.IsVoidType(storageType) {
-                return false
-            }
-            if !storageType.IsValueType && !storageType.IsGenericParameter {
-                emit.Plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ldnull())
-                return true
-            }
-            typeIndex := emit.Plan.AddType(emit.Context.StructuralTypeReferences.SelectRuntimeType(storageType), emit.Context.StructuralTypeReferences)
-            zeroLocal := emit.Plan.DeclarePlanLocal(typeIndex)
-            emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), zeroLocal)
-            emit.Plan.AppendTypeInstruction(ColumnarCodePlanContract.Initobj(), typeIndex)
-            emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), zeroLocal)
             return true
         }
         // The iterator-owned value forms take the ordinary value path plus the storage conversion; only
@@ -4515,6 +4799,22 @@ class ColumnarIteratorBodyPlanner {
         if nodes.Kind(node) == ColumnarExpressionNodeKind.PostfixUnary {
             target := nodes.Child(node, 0)
             return TryDiscoverScopedValueType(emit, nodes, emit.Context.Source, target, out resultType) && resultType == typeof(int)
+        }
+        // AN INTERPOLATED STRING IS A `string` without planning it, in both machines. The live append
+        // (`AppendIteratorInterpolatedString`) needs the machine's emitter for its holes, and a
+        // synchronous machine's discovery pass runs without one, so asking the value owner here
+        // would refuse `s := $"v{a}"` in a `func*` while the same line works in an `async func*`.
+        if nodes.Kind(node) == ColumnarExpressionNodeKind.StringLiteralExpression {
+            literal := ""
+            parts := new List<ColumnarInterpolationPart>()
+            holeNodes := new ColumnarNodeTable[](0)
+            holeSources := new string[](0)
+            holeRoots := new int[](0)
+            holeSourceOffsets := new int[](0)
+            if ColumnarIteratorPlanner.TryParseInterpolatedExpression(nodes, emit.Context.Source, node, out literal, out parts, out holeNodes, out holeSources, out holeRoots, out holeSourceOffsets) {
+                resultType = typeof(string)
+                return true
+            }
         }
         if nodes.Kind(node) != ColumnarExpressionNodeKind.AwaitExpression {
             return TryDiscoverScopedValueType(emit, nodes, emit.Context.Source, node, out resultType)
@@ -5558,8 +5858,13 @@ class ColumnarIteratorBodyPlanner {
             emit.ThisArg = plan.AddArgument(0, lambdaThisType, scope.StateMachineType.IsValueType)
         }
         try {
+            fallsThrough := true
             if context.Nodes.Kind(bodyNode) == ColumnarStatementNodeKind.BlockStatement {
-                if !AppendLambdaBlockBody(emit, scope, bodyNode, plan, bodyReturnType) {
+                if !AppendLambdaBlockStatement(emit, scope, bodyNode, plan, bodyReturnType, out fallsThrough) {
+                    return false
+                }
+                if fallsThrough && !ColumnarCodePlanExecutor.IsVoidType(bodyReturnType) {
+                    context.Decline("emit.iterator.lambda-unsupported", "every path through this lambda must return a value")
                     return false
                 }
             } else if ColumnarCodePlanExecutor.IsVoidType(bodyReturnType) && ColumnarExpressionSyntaxFacts.IsStatementExpression(context.Nodes, context.Source, bodyNode) {
@@ -5575,7 +5880,9 @@ class ColumnarIteratorBodyPlanner {
                 context.Decline("emit.iterator.lambda-unsupported", "the body of a lambda in an iterator body could not be lowered as '" + bodyReturnType.Name + "'")
                 return false
             }
-            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ret())
+            if fallsThrough {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ret())
+            }
             plan.CompleteMethodBody(methodReturnType)
             ColumnarCodePlanExecutor.Execute(plan, lambdaMethod.GetILGenerator(), context.RequiredScope().Facts.ModifiedMemberReferences)
             return true
@@ -5601,56 +5908,10 @@ class ColumnarIteratorBodyPlanner {
         return true
     }
 
-    // A BLOCK-BODIED LAMBDA'S STATEMENTS, PLANNED INTO ITS OWN METHOD.
-    //
-    // `on list.CollectionChanged (sender, args) => { seen = seen + 1 }` is the shape every event
-    // handler is written in, and a generator that could not lower it could not subscribe to anything
-    // with more than one expression in the handler.
-    //
-    // THE THREE STATEMENT FORMS A HANDLER IS MADE OF, and nothing else is guessed at:
-    //
-    //   * an EXPRESSION statement — a call, almost always — whose value is discarded when it has one;
-    //   * an ASSIGNMENT, which writes through the selected machine field, captured machine reference,
-    //     or per-iteration StrongBox. A member or indexer target goes to the ordinary store owner, and
-    //     a name that is neither is declined rather than silently written somewhere else;
-    //   * a LOCAL DECLARATION, which lands in the plan's own local pool — a lambda's local is the
-    //     lambda's, not the machine's, so it must not be hoisted.
-    //
-    // A `return` is admitted only as the LAST statement, because anything earlier needs a branch to a
-    // shared exit this straight-line plan does not build; a handler returning `void` needs none at all.
-    static func AppendLambdaBlockBody(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, blockNode: int, plan: ColumnarCodePlan, returnType: Type): bool {
-        context := emit.Context
-        nodes := context.Nodes
-        source := context.Source
-        statementCount := nodes.ChildCount(blockNode)
-        index := 0
-        while index < statementCount {
-            statement := nodes.Child(blockNode, index)
-            isLast := index == statementCount - 1
-            if !AppendLambdaBlockStatement(emit, scope, statement, plan, returnType, isLast) {
-                return false
-            }
-            index = index + 1
-        }
-
-        // A body that produced no value for a value-returning delegate cannot be completed here: the
-        // `ret` the caller appends would run on an empty stack.
-        if !ColumnarCodePlanExecutor.IsVoidType(returnType) && !LambdaBlockEndsWithReturn(nodes, blockNode) {
-            context.Decline("emit.iterator.lambda-unsupported", "a block-bodied lambda in an iterator body must end with `return` when its delegate returns '" + returnType.Name + "'")
-            return false
-        }
-        return true
-    }
-
-    static func LambdaBlockEndsWithReturn(nodes: ColumnarNodeTable, blockNode: int): bool {
-        statementCount := nodes.ChildCount(blockNode)
-        if statementCount == 0 {
-            return false
-        }
-        return nodes.Kind(nodes.Child(blockNode, statementCount - 1)) == 20
-    }
-
-    static func AppendLambdaBlockStatement(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, statement: int, plan: ColumnarCodePlan, returnType: Type, isLast: bool): bool {
+    // Lambda locals use the method's local pool. Return terminates the delegate method, even when
+    // that method reads its captures from the iterator.
+    static func AppendLambdaBlockStatement(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, statement: int, plan: ColumnarCodePlan, returnType: Type, out fallsThrough: bool): bool {
+        fallsThrough = true
         context := emit.Context
         nodes := context.Nodes
         source := context.Source
@@ -5658,8 +5919,9 @@ class ColumnarIteratorBodyPlanner {
         if kind == ColumnarStatementNodeKind.BlockStatement {
             blockMark := scope.EnterBindingScope()
             inner := 0
-            while inner < nodes.ChildCount(statement) {
-                if !AppendLambdaBlockStatement(emit, scope, nodes.Child(statement, inner), plan, returnType, isLast && inner == nodes.ChildCount(statement) - 1) {
+            while fallsThrough && inner < nodes.ChildCount(statement) {
+                if !AppendLambdaBlockStatement(emit, scope, nodes.Child(statement, inner), plan, returnType, out fallsThrough) {
+                    scope.ExitBindingScope(blockMark)
                     return false
                 }
                 inner = inner + 1
@@ -5668,16 +5930,26 @@ class ColumnarIteratorBodyPlanner {
             return true
         }
         if kind == ColumnarStatementNodeKind.ReturnStatement {
-            if !isLast {
-                context.Decline("emit.iterator.lambda-unsupported", "a `return` before the end of a block-bodied lambda in an iterator body is not yet lowered")
+            returnsValue := !ColumnarCodePlanExecutor.IsVoidType(returnType)
+            if returnsValue && (nodes.ChildCount(statement) != 1 || !scope.TryAppendTargetTypedValue(nodes, source, nodes.Child(statement, 0), plan, returnType)) {
+                context.Decline("emit.iterator.lambda-unsupported", "the returned value of a lambda in an iterator body could not be lowered as '" + returnType.Name + "'")
                 return false
             }
-            if nodes.ChildCount(statement) == 0 {
-                return true
+            if !returnsValue && nodes.ChildCount(statement) != 0 {
+                context.Decline("emit.iterator.lambda-unsupported", "a void-returning lambda cannot return a value")
+                return false
             }
-            appendedReturn := scope.TryAppendTargetTypedValue(nodes, source, nodes.Child(statement, 0), plan, returnType)
-            if !appendedReturn {
-                context.Decline("emit.iterator.lambda-unsupported", "the returned value of a lambda in an iterator body could not be lowered as '" + returnType.Name + "'")
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ret())
+            fallsThrough = false
+            return true
+        }
+        if kind == ColumnarStatementNodeKind.IfStatement {
+            return AppendLambdaIf(emit, scope, statement, plan, returnType, out fallsThrough)
+        }
+        if kind == ColumnarStatementNodeKind.PrintStatement {
+            printedType := typeof(int)
+            if nodes.ChildCount(statement) != 1 || !scope.TryAppendValue(nodes, source, nodes.Child(statement, 0), plan, out printedType) || !ColumnarMethodBodyPlanner.TryAppendPrintCall(printedType, plan, context.StructuralTypeReferences) {
+                context.Decline("emit.print.type", "print expression could not be lowered to a printable value")
                 return false
             }
             return true
@@ -5716,6 +5988,41 @@ class ColumnarIteratorBodyPlanner {
         if !ColumnarCodePlanExecutor.IsVoidType(discardedType) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Pop())
         }
+        return true
+    }
+
+    static func AppendLambdaIf(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, statement: int, plan: ColumnarCodePlan, returnType: Type, out fallsThrough: bool): bool {
+        fallsThrough = true
+        context := emit.Context
+        nodes := context.Nodes
+        if !scope.TryAppendTargetTypedValue(nodes, context.Source, nodes.Child(statement, 0), plan, typeof(bool)) {
+            context.Decline("emit.iterator.lambda-unsupported", "an if condition in a lambda could not be lowered")
+            return false
+        }
+        elseLabel := plan.DefineLabel()
+        plan.AppendLabelInstruction(ColumnarCodePlanContract.Brfalse(), elseLabel)
+        thenFalls := true
+        if !AppendLambdaBlockStatement(emit, scope, nodes.Child(statement, 1), plan, returnType, out thenFalls) {
+            return false
+        }
+        if nodes.ChildCount(statement) == 2 {
+            plan.AppendMarkLabel(elseLabel)
+            return true
+        }
+        joinLabel := -1
+        if thenFalls {
+            joinLabel = plan.DefineLabel()
+            plan.AppendLabelInstruction(ColumnarCodePlanContract.Br(), joinLabel)
+        }
+        plan.AppendMarkLabel(elseLabel)
+        elseFalls := true
+        if !AppendLambdaBlockStatement(emit, scope, nodes.Child(statement, 2), plan, returnType, out elseFalls) {
+            return false
+        }
+        if thenFalls {
+            plan.AppendMarkLabel(joinLabel)
+        }
+        fallsThrough = thenFalls || elseFalls
         return true
     }
 
@@ -5990,6 +6297,9 @@ class ColumnarIteratorBodyPlanner {
             scope.HideEnclosingMember(typedName)
             return true
         }
+        if kind == ColumnarStatementNodeKind.TupleDeconstructionStatement {
+            return EmitTupleDeconstruction(emit, scope, node)
+        }
         if kind == ColumnarStatementNodeKind.VariableDeclarationStatement {
             // `:=` local declaration: value span = name, child 0 = init. The initializer's type IS the
             // local's type, so it is discovered first (by planning the value into a plan nobody runs),
@@ -6048,6 +6358,15 @@ class ColumnarIteratorBodyPlanner {
                 return !emit.Context.Declined
             }
             if nodes.Kind(inner) == ColumnarExpressionNodeKind.PostfixUnary {
+                if nodes.ChildCount(inner) == 1 && ColumnarStoreTargetPlanner.ClaimsTarget(nodes, nodes.Child(inner, 0)) {
+                    stepOperator := nodes.Text(emit.Context.Source, inner) == "--" ? "-" : "+"
+                    stepDecline := ""
+                    if !ColumnarStoreTargetPlanner.TryAppendCompoundStore(nodes, emit.Context.Source, nodes.Child(inner, 0), stepOperator, 0 - 1, emit.Context.RequiredScope().Bindings, emit.Plan, out stepDecline) {
+                        emit.Context.Decline("emit.iterator.unsupported-shape", stepDecline)
+                        return false
+                    }
+                    return true
+                }
                 EmitPostfixStep(emit, inner, false)
                 return !emit.Context.Declined
             }
@@ -6222,24 +6541,19 @@ class ColumnarIteratorBodyPlanner {
             if !AppendValue(emit, nodes.Child(node, 0), out valueType) {
                 return false
             }
-            if ColumnarCodePlanExecutor.IsVoidType(valueType) || valueType.IsByRef || valueType.IsPointer {
+            if !ColumnarMethodBodyPlanner.TryAppendPrintCall(valueType, emit.Plan, emit.Context.StructuralTypeReferences) {
                 emit.Context.Decline("emit.print.type", "print expression type is not printable")
                 return false
             }
-            if valueType.IsValueType {
-                emit.Plan.AppendTypeInstruction(ColumnarCodePlanContract.Box(), emit.Plan.AddType(emit.Context.StructuralTypeReferences.SelectRuntimeType(valueType), emit.Context.StructuralTypeReferences))
-            }
-            writeLine := typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(object)])
-            if writeLine == null {
-                emit.Context.Decline("emit.print.method", "the CLR Console.WriteLine(object) method could not be resolved")
-                return false
-            }
-            emit.Plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), emit.Plan.AddMethod(writeLine))
             return true
         }
         if kind == ColumnarStatementNodeKind.ReturnStatement {
             if !emit.Context.Shape.IsAsyncTaskMethod {
-                emit.Context.Decline("emit.iterator.unsupported-shape", "a `return` statement cannot appear in an iterator body; use `yield` to produce a value and `yield break` to stop")
+                if nodes.ChildCount(node) == 0 {
+                    AppendBodyExit(emit, emit.EndLabel)
+                } else {
+                    emit.Context.Decline("emit.iterator.unsupported-shape", "an iterator cannot return a value; use `yield` to produce an element")
+                }
                 return false
             }
             resultType := emit.Context.AsyncResultType
@@ -7260,7 +7574,7 @@ class ColumnarIteratorBodyPlanner {
                 return false
             }
             resultType := typeof(int)
-            if !ColumnarPrimitiveBinaryPlanner.TryAppendArithmeticOperator(assignOperator.Substring(0, 1), localType, scopeBindings, emit.Plan, out resultType) || resultType != localType {
+            if !ColumnarPrimitiveBinaryPlanner.TryAppendCompoundOperator(assignOperator.Substring(0, 1), localType, scopeBindings, emit.Plan, out resultType) || resultType != localType {
                 emit.Context.Decline("emit.iterator.unsupported-shape", "a compound assignment of '" + localType.Name + "' with '" + assignOperator + "' is not yet lowered for stack local '" + name + "'")
                 return false
             }
@@ -7304,7 +7618,7 @@ class ColumnarIteratorBodyPlanner {
                 return false
             }
             resultType := typeof(int)
-            if !ColumnarPrimitiveBinaryPlanner.TryAppendArithmeticOperator(assignOperator.Substring(0, 1), fieldType, emit.Context.RequiredScope().Bindings, emit.Plan, out resultType) || resultType != fieldType {
+            if !ColumnarPrimitiveBinaryPlanner.TryAppendCompoundOperator(assignOperator.Substring(0, 1), fieldType, emit.Context.RequiredScope().Bindings, emit.Plan, out resultType) || resultType != fieldType {
                 emit.Context.Decline("emit.iterator.unsupported-shape", "a compound assignment of '" + fieldType.Name + "' with '" + assignOperator + "' is not yet lowered in an iterator body")
                 return false
             }
@@ -7327,7 +7641,7 @@ class ColumnarIteratorBodyPlanner {
             return false
         }
         resultType := typeof(int)
-        if !ColumnarPrimitiveBinaryPlanner.TryAppendArithmeticOperator(binaryOperator, fieldType, emit.Context.RequiredScope().Bindings, emit.Plan, out resultType) || resultType != fieldType {
+        if !ColumnarPrimitiveBinaryPlanner.TryAppendCompoundOperator(binaryOperator, fieldType, emit.Context.RequiredScope().Bindings, emit.Plan, out resultType) || resultType != fieldType {
             emit.Context.Decline("emit.iterator.unsupported-shape", "a compound assignment of '" + fieldType.Name + "' with '" + assignOperator + "' is not yet lowered in an iterator body")
             return false
         }
@@ -7369,7 +7683,7 @@ class ColumnarIteratorBodyPlanner {
             return false
         }
         resultType := typeof(int)
-        if !ColumnarPrimitiveBinaryPlanner.TryAppendArithmeticOperator(assignOperator.Substring(0, 1), valueType, emit.Context.RequiredScope().Bindings, emit.Plan, out resultType) || resultType != valueType {
+        if !ColumnarPrimitiveBinaryPlanner.TryAppendCompoundOperator(assignOperator.Substring(0, 1), valueType, emit.Context.RequiredScope().Bindings, emit.Plan, out resultType) || resultType != valueType {
             emit.Context.Decline("emit.iterator.unsupported-shape", "a compound assignment of '" + valueType.Name + "' with '" + assignOperator + "' is not yet lowered for captured local '" + name + "'")
             return false
         }
@@ -7414,7 +7728,7 @@ class ColumnarIteratorBodyPlanner {
                 return false
             }
             resultType := typeof(int)
-            if !ColumnarPrimitiveBinaryPlanner.TryAppendArithmeticOperator(assignOperator.Substring(0, 1), fieldType, emit.Context.RequiredScope().Bindings, emit.Plan, out resultType) || resultType != fieldType {
+            if !ColumnarPrimitiveBinaryPlanner.TryAppendCompoundOperator(assignOperator.Substring(0, 1), fieldType, emit.Context.RequiredScope().Bindings, emit.Plan, out resultType) || resultType != fieldType {
                 emit.Context.Decline("emit.iterator.unsupported-shape", "a compound assignment of '" + fieldType.Name + "' with '" + assignOperator + "' is not yet lowered in an iterator body")
                 return false
             }
@@ -7443,27 +7757,123 @@ class ColumnarIteratorBodyPlanner {
         return true
     }
 
+    // `a, b := <tuple>` INSIDE A STATE MACHINE: the tuple is planned once into a plan local and each
+    // named element is stored into its binding — a stack local when the walk proved it never lives
+    // across a suspension, the machine's hoisted field otherwise — exactly as a `:=` declaration of
+    // that element would be. The element field is read off the tuple's own construction, rebound
+    // through `TypeBuilder.GetField` when an element is a type this compilation is still building.
+    static func EmitTupleDeconstruction(emit: ColumnarMoveNextEmit, scope: ColumnarIteratorBodyScope, node: int): bool {
+        nodes := emit.Context.Nodes
+        source := emit.Context.Source
+        nameCount := nodes.ChildCount(node) - 1
+        valueNode := nodes.Child(node, nameCount)
+        discovered := typeof(int)
+        if !TryDiscoverBoundValueType(emit, valueNode, out discovered) || !ColumnarTypeOfPlanner.IsSupportedValueTuple(discovered) || discovered.GetGenericArguments().Length != nameCount {
+            emit.Context.Decline("emit.iterator.unsupported-shape", "the source of a deconstruction in an iterator body must be a tuple with one element per name")
+            return false
+        }
+        tupleType := typeof(int)
+        if !AppendValue(emit, valueNode, out tupleType) {
+            if !emit.Context.Declined {
+                emit.Context.Decline("emit.iterator.unsupported-shape", "the source of a deconstruction could not be lowered in an iterator body")
+            }
+            return false
+        }
+        if !ColumnarTypeOfPlanner.IsSupportedValueTuple(tupleType) || tupleType.GetGenericArguments().Length != nameCount {
+            emit.Context.Decline("emit.iterator.unsupported-shape", "the source of a deconstruction changed shape while it was being lowered")
+            return false
+        }
+        refs := emit.Context.StructuralTypeReferences
+        tupleLocal := emit.Plan.DeclarePlanLocal(emit.Plan.AddType(refs.SelectRuntimeType(tupleType), refs))
+        emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), tupleLocal)
+        elementTypes := tupleType.GetGenericArguments()
+        builderBound := RuntimeTypeShapeFacts.ContainsBuilderBoundType(tupleType)
+        index := 0
+        while index < nameCount {
+            name := nodes.Text(source, nodes.Child(node, index))
+            if name == "_" {
+                index += 1
+                continue
+            }
+            elementType := elementTypes[index]
+            itemName := "Item" + (index + 1).ToString()
+            itemPool := 0
+            if builderBound {
+                openField := tupleType.GetGenericTypeDefinition().GetField(itemName)
+                if openField == null {
+                    emit.Context.Decline("emit.iterator.unsupported-shape", "the tuple element '" + itemName + "' could not be read in an iterator body")
+                    return false
+                }
+                itemPool = emit.Plan.AddFieldWithSignature(TypeBuilder.GetField(tupleType, openField), tupleType, elementType, false)
+            } else {
+                itemField := tupleType.GetField(itemName)
+                if itemField == null {
+                    emit.Context.Decline("emit.iterator.unsupported-shape", "the tuple element '" + itemName + "' could not be read in an iterator body")
+                    return false
+                }
+                itemPool = emit.Plan.AddField(itemField)
+            }
+            if emit.Context.IsStackLocal(name) {
+                emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), tupleLocal)
+                emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), itemPool)
+                elementLocal := emit.Plan.DeclarePlanLocal(emit.Plan.AddType(refs.SelectRuntimeType(elementType), refs))
+                emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), elementLocal)
+                scope.PublishPlanLocal(name, elementLocal, elementType)
+            } else {
+                hoisted: FieldInfo? = null
+                if !emit.Context.TryEnsureHoistedField(name, elementType, out hoisted) {
+                    emit.Context.Decline("emit.iterator.unsupported-shape", "local '" + name + "' cannot be hoisted as '" + elementType.Name + "' in an iterator body")
+                    return false
+                }
+                if emit.Context.IsLoopCaptured(name) {
+                    emit.Context.Decline("emit.iterator.unsupported-shape", "a deconstructed local captured by a lambda inside a loop ('" + name + "') is not yet lowered in an iterator body")
+                    return false
+                }
+                LoadThis(emit)
+                emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), tupleLocal)
+                emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), itemPool)
+                emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), FieldPool(emit, name))
+                scope.HideEnclosingMember(name)
+            }
+            index += 1
+        }
+        return true
+    }
+
     // `receiver.Member = value` / `receiver[index] = value` INSIDE A GENERATOR. The store is planned by
     // the one store owner against the machine's own bindings, so the member a name selects, the
     // `set_Item` an index list selects and the conversion the stored value takes are all the same
-    // answers the identical statement gets in a plain function body. Only `=` reaches here: a compound
-    // form would evaluate the receiver twice, and this owner does not yet hold the single-evaluation
-    // temporaries that requires.
+    // answers the identical statement gets in a plain function body. A compound form (`b.V += 1`,
+    // `xs[i] *= 2`) goes to the same owner's single-evaluation read-modify-write.
     static func EmitStoreTargetAssignment(emit: ColumnarMoveNextEmit, node: int, target: int): bool {
+        // The store owner plans the written value through the shared door, and an `await` in that
+        // value suspends THIS machine, so the owner sees it for the duration of the store.
+        bindings := emit.Context.RequiredScope().Bindings
+        previousEmitter := bindings.IteratorMoveNextEmitter
+        bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
+        try {
+            return EmitStoreTargetAssignmentCore(emit, node, target)
+        } finally {
+            bindings.IteratorMoveNextEmitter = previousEmitter
+        }
+    }
+
+    static func EmitStoreTargetAssignmentCore(emit: ColumnarMoveNextEmit, node: int, target: int): bool {
         nodes := emit.Context.Nodes
         assignOperator := nodes.Text(emit.Context.Source, node)
+        declineReason := ""
         if assignOperator.Length != 0 && assignOperator != "=" {
-            valueNode := nodes.Child(node, 1)
-            if nodes.Kind(target) == ColumnarExpressionNodeKind.IndexAccessExpression && assignOperator.Length == 2
-                && !ColumnarIteratorPlanner.ContainsAwait(nodes, target) && !ColumnarIteratorPlanner.ContainsAwait(nodes, valueNode)
-                && ColumnarStoreTargetPlanner.TryAppendIndexedMutation(nodes, emit.Context.Source, target, valueNode, assignOperator.Substring(0, 1), false, emit.Context.RequiredScope().Bindings, emit.Plan) {
-                return true
+            if assignOperator.Length < 2 || assignOperator[assignOperator.Length - 1] != '=' {
+                emit.Context.Decline("emit.iterator.unsupported-shape", "the assignment operator '" + assignOperator + "' is not yet lowered in an iterator body")
+                return false
             }
-            emit.Context.Decline("emit.iterator.unsupported-shape", "a compound assignment to a member or an indexer is not yet lowered in an iterator body")
-            return false
+            if !ColumnarStoreTargetPlanner.TryAppendCompoundStore(nodes, emit.Context.Source, target, assignOperator.Substring(0, assignOperator.Length - 1), nodes.Child(node, 1), emit.Context.RequiredScope().Bindings, emit.Plan, out declineReason) {
+                emit.Context.Decline("emit.iterator.unsupported-shape", declineReason)
+                return false
+            }
+            return true
         }
 
-        declineReason := ""
         if !ColumnarStoreTargetPlanner.TryAppendStore(nodes, emit.Context.Source, target, nodes.Child(node, 1), emit.Context.RequiredScope().Bindings, emit.Plan, out declineReason) {
             emit.Context.Decline("emit.iterator.unsupported-shape", declineReason)
             return false
@@ -7644,7 +8054,9 @@ class ColumnarIteratorBodyPlanner {
     static func EmitAwaitForIn(emit: ColumnarMoveNextEmit, sourceNode: int, bodyNode: int, varName: string): bool {
         nodes := emit.Context.Nodes
         source := emit.Context.Source
-        enumName := ColumnarIteratorPlanner.AsyncEnumeratorFieldName(emit.NextAsyncEnumerator)
+        ordinal := emit.NextAsyncEnumerator
+        enumName := ColumnarIteratorPlanner.AsyncEnumeratorFieldName(ordinal)
+        liveName := ColumnarIteratorPlanner.AsyncEnumeratorLiveFieldName(ordinal)
         emit.NextAsyncEnumerator = emit.NextAsyncEnumerator + 1
 
         sourceType := typeof(int)
@@ -7652,16 +8064,30 @@ class ColumnarIteratorBodyPlanner {
             emit.Context.Decline("emit.iterator.for-in-unsupported", "the `await foreach` source could not be lowered in an iterator body")
             return false
         }
-        elementType: Type? = null
-        if !TryGetAsyncSequenceElementType(sourceType, out elementType) {
-            emit.Context.Decline("emit.iterator.for-in-unsupported", "`await foreach` over '" + sourceType.Name + "' is not an async sequence an iterator body can enumerate")
+        // The enumerator is bound BY PATTERN, by the same fact the analyzer asked
+        // (`ForeachPatternFacts.FindAsyncPattern`), so what check accepted is what is lowered here.
+        bound: ColumnarAsyncForeachBinding? = null
+        if !ColumnarAsyncForeachBinding.TryBind(sourceType, emit.Context.RequiredScope().Bindings.SourceTypeDefinitions, out bound) || bound == null {
+            emit.Context.Decline("emit.iterator.for-in-unsupported", "`await foreach` over '" + sourceType.Name + "' has no GetAsyncEnumerator()/MoveNextAsync()/Current pattern")
             return false
         }
-        enumeratorType := AsyncEnumeratorInterfaceTypeOf(elementType)
+        pattern := must bound
+        elementType := pattern.ElementType
+        enumeratorType := pattern.EnumeratorType
+        enumeratorIsValue := enumeratorType.IsValueType
         enumeratorField: FieldInfo? = null
         if !emit.Context.TryEnsureHoistedField(enumName, enumeratorType, out enumeratorField) {
-            emit.Context.Decline("emit.iterator.for-in-unsupported", "the `await foreach` enumerator over '" + elementType.Name + "' could not be hoisted")
+            emit.Context.Decline("emit.iterator.for-in-unsupported", "the `await foreach` enumerator '" + enumeratorType.Name + "' could not be hoisted")
             return false
+        }
+        livePool := -1
+        if enumeratorIsValue && pattern.DisposeAsync != null {
+            liveField: FieldInfo? = null
+            if !emit.Context.TryEnsureHoistedField(liveName, typeof(bool), out liveField) {
+                emit.Context.Decline("emit.iterator.for-in-unsupported", "the `await foreach` enumerator's release flag could not be hoisted")
+                return false
+            }
+            livePool = FieldPool(emit, liveName)
         }
         storageType := elementType
         if !TryResolveLoopVariableStorage(emit, varName, elementType, out storageType) {
@@ -7669,24 +8095,29 @@ class ColumnarIteratorBodyPlanner {
         }
 
         enumPool := FieldPool(emit, enumName)
-        getAsyncEnumeratorPool := emit.Plan.AddMethod(AsyncSequenceGetAsyncEnumerator(elementType))
-        moveNextAsyncPool := emit.Plan.AddMethod(AsyncEnumeratorMoveNextAsyncMethod(elementType))
-        currentPool := emit.Plan.AddMethod(AsyncEnumeratorCurrentGetter(elementType))
 
-        // this.aenum = <source>.GetAsyncEnumerator(default)
+        // this.aenum = <source>.GetAsyncEnumerator(<defaults>)
         LoadThis(emit)
         sequenceType := typeof(int)
         if !AppendValue(emit, sourceNode, out sequenceType) {
             return false
         }
-        tokenType := CancellationTokenRuntimeType()
-        tokenTypeIdx := emit.Plan.AddType(emit.Context.StructuralTypeReferences.SelectRuntimeType(tokenType), emit.Context.StructuralTypeReferences)
-        tokenLocal := emit.Plan.DeclarePlanLocal(tokenTypeIdx)
-        emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), tokenLocal)
-        emit.Plan.AppendTypeInstruction(ColumnarCodePlanContract.Initobj(), tokenTypeIdx)
-        emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), tokenLocal)
-        emit.Plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), getAsyncEnumeratorPool)
+        if sequenceType.IsValueType {
+            // An instance call on a struct needs its address: park the value and call through it.
+            sequenceLocal := emit.Plan.DeclarePlanLocal(emit.Plan.AddType(emit.Context.StructuralTypeReferences.SelectRuntimeType(sequenceType), emit.Context.StructuralTypeReferences))
+            emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), sequenceLocal)
+            emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), sequenceLocal)
+        }
+        if !AppendOmittedOptionalArguments(emit, pattern) {
+            return false
+        }
+        emit.Plan.AppendMethodInstruction(InstanceCallOpcode(emit, sequenceType), AddAsyncForeachMethod(emit, pattern, pattern.GetAsyncEnumerator, pattern.GetAsyncEnumeratorParameters, enumeratorType))
         emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), enumPool)
+        if livePool >= 0 {
+            LoadThis(emit)
+            EmitInt(emit, 1)
+            emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), livePool)
+        }
 
         region := emit.NextTryRegion
         emit.NextTryRegion = emit.NextTryRegion + 1
@@ -7700,18 +8131,19 @@ class ColumnarIteratorBodyPlanner {
         afterLabel := emit.Plan.DefineLabel()
         emit.Plan.AppendMarkLabel(condLabel)
         LoadThis(emit)
-        LoadThis(emit)
-        emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), enumPool)
-        emit.Plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), moveNextAsyncPool)
+        AppendAsyncEnumeratorReceiver(emit, enumPool, enumeratorIsValue)
+        emit.Plan.AppendMethodInstruction(InstanceCallOpcode(emit, enumeratorType), AddAsyncForeachMethod(emit, pattern, pattern.MoveNextAsync, new Type[](0), pattern.MoveNextAsyncReturnType))
         movedType := VoidReturnType()
-        if !AppendAwaitOfStackValue(emit, ValueTaskOfBoolRuntimeType(), -1, out movedType) {
+        if !AppendAwaitOfStackValue(emit, pattern.MoveNextAsyncReturnType, -1, out movedType) {
             return false
         }
         emit.Plan.AppendLabelInstruction(ColumnarCodePlanContract.Brfalse(), afterLabel)
         LoadThis(emit)
-        LoadThis(emit)
-        emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), enumPool)
-        emit.Plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), currentPool)
+        AppendAsyncEnumeratorReceiver(emit, enumPool, enumeratorIsValue)
+        emit.Plan.AppendMethodInstruction(InstanceCallOpcode(emit, enumeratorType), AddAsyncForeachMethod(emit, pattern, pattern.CurrentGetter, new Type[](0), pattern.CurrentReturnType))
+        if pattern.CurrentReturnType.IsByRef {
+            emit.Plan.AppendTypeInstruction(ColumnarCodePlanContract.Ldobj(), emit.Plan.AddType(emit.Context.StructuralTypeReferences.SelectRuntimeType(elementType), emit.Context.StructuralTypeReferences))
+        }
         if !AppendLoopVariableConversion(emit, elementType, storageType) {
             return false
         }
@@ -7738,7 +8170,7 @@ class ColumnarIteratorBodyPlanner {
 
         EndHoistedHandlerRegion(emit, true, pendingName)
         emit.HoistedHandlerDepth = emit.HoistedHandlerDepth + 1
-        AppendAsyncEnumeratorRelease(emit, enumPool)
+        AppendAsyncEnumeratorRelease(emit, pattern, enumPool, livePool)
         emit.HoistedHandlerDepth = emit.HoistedHandlerDepth - 1
         if emit.Context.Declined {
             return false
@@ -7748,24 +8180,89 @@ class ColumnarIteratorBodyPlanner {
         return !emit.Context.Declined
     }
 
-    // The hoisted handler's body: release the enumerator and clear the slot, so a second pass through
-    // the handler (an abandoned machine unwinding a loop that already exited) releases nothing twice.
-    static func AppendAsyncEnumeratorRelease(emit: ColumnarMoveNextEmit, enumPool: int) {
+    // The enumerator as an instance-call receiver: the field's ADDRESS for a struct enumerator (a
+    // copy would advance a temporary and lose its position), its value otherwise.
+    static func AppendAsyncEnumeratorReceiver(emit: ColumnarMoveNextEmit, enumPool: int, enumeratorIsValue: bool) {
+        LoadThis(emit)
+        emit.Plan.AppendFieldInstruction((short)(enumeratorIsValue ? ColumnarCodePlanContract.Ldflda() : ColumnarCodePlanContract.Ldfld()), enumPool)
+    }
+
+    // `GetAsyncEnumerator(CancellationToken = default)` called with no written arguments takes each
+    // parameter's default, which for the pattern's optional parameters is `default(T)`: `initobj` on a
+    // temporary for a value type, `null` for a reference. A non-default constant default is declined
+    // rather than guessed.
+    static func AppendOmittedOptionalArguments(emit: ColumnarMoveNextEmit, pattern: ColumnarAsyncForeachBinding): bool {
+        if !pattern.BuilderBound {
+            for parameter in pattern.GetAsyncEnumerator.GetParameters() {
+                if parameter.HasDefaultValue && parameter.DefaultValue != null {
+                    emit.Context.Decline("emit.iterator.for-in-unsupported", "`GetAsyncEnumerator` has an optional parameter '" + (parameter.Name ?? "") + "' with a non-default value")
+                    return false
+                }
+            }
+        }
+        for parameterType in pattern.GetAsyncEnumeratorParameters {
+            if parameterType.IsValueType {
+                typeIndex := emit.Plan.AddType(emit.Context.StructuralTypeReferences.SelectRuntimeType(parameterType), emit.Context.StructuralTypeReferences)
+                defaultLocal := emit.Plan.DeclarePlanLocal(typeIndex)
+                emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), defaultLocal)
+                emit.Plan.AppendTypeInstruction(ColumnarCodePlanContract.Initobj(), typeIndex)
+                emit.Plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), defaultLocal)
+            } else {
+                emit.Plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ldnull())
+            }
+        }
+        return true
+    }
+
+    // A pattern member as a method-pool entry: the reflected handle as it is, or a rebound one with the
+    // signature it was selected at (a builder-bound sequence's members cannot report their own).
+    static func AddAsyncForeachMethod(emit: ColumnarMoveNextEmit, pattern: ColumnarAsyncForeachBinding, method: MethodInfo, parameterTypes: Type[], returnType: Type): int {
+        methodOwner := method.DeclaringType
+        if !pattern.BuilderBound || methodOwner == null || methodOwner is TypeBuilder || !RuntimeTypeShapeFacts.ContainsBuilderBoundType(must methodOwner) {
+            return emit.Plan.AddMethod(method)
+        }
+        // The rebound handle names its own instantiation object; a substituted twin of it is equal in
+        // metadata but not by reference, and the plan checks the declared owner by reference.
+        return emit.Plan.AddMethodWithSignature(method, must methodOwner, parameterTypes, returnType, false, method.IsAbstract)
+    }
+
+    // The hoisted handler's body: release the enumerator through its pattern `DisposeAsync()` and mark
+    // it released, so a second pass through the handler (an abandoned machine unwinding a loop that
+    // already exited) releases nothing twice. A reference enumerator is marked by nulling its field; a
+    // struct one by its live flag. An enumerator with no `DisposeAsync` has nothing to release.
+    static func AppendAsyncEnumeratorRelease(emit: ColumnarMoveNextEmit, pattern: ColumnarAsyncForeachBinding, enumPool: int, livePool: int) {
+        disposeAsync := pattern.DisposeAsync
+        if disposeAsync == null {
+            // The walk reserved the release's suspension point before the pattern was bound (it reads
+            // syntax only). An enumerator with nothing to release never suspends there, so the
+            // reserved resume state is consumed and its label marked where the release would have
+            // resumed; no path ever stores that state.
+            emit.NextResume = emit.NextResume + 1
+            emit.Plan.AppendMarkLabel(emit.ResumeLabels[emit.NextResume])
+            return
+        }
+        enumeratorIsValue := pattern.EnumeratorType.IsValueType
         skipLabel := emit.Plan.DefineLabel()
         LoadThis(emit)
-        emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), enumPool)
+        emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), enumeratorIsValue ? livePool : enumPool)
         emit.Plan.AppendLabelInstruction(ColumnarCodePlanContract.Brfalse(), skipLabel)
+        if enumeratorIsValue {
+            LoadThis(emit)
+            EmitInt(emit, 0)
+            emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), livePool)
+        }
         LoadThis(emit)
-        LoadThis(emit)
-        emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), enumPool)
-        emit.Plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), emit.Plan.AddMethod(AsyncDisposableDisposeAsyncMethod()))
-        AppendDiscardedAwait(emit, ValueTaskRuntimeType())
+        AppendAsyncEnumeratorReceiver(emit, enumPool, enumeratorIsValue)
+        emit.Plan.AppendMethodInstruction(InstanceCallOpcode(emit, pattern.EnumeratorType), AddAsyncForeachMethod(emit, pattern, must disposeAsync, new Type[](0), pattern.DisposeAsyncReturnType))
+        AppendDiscardedAwait(emit, pattern.DisposeAsyncReturnType)
         if emit.Context.Declined {
             return
         }
-        LoadThis(emit)
-        emit.Plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ldnull())
-        emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), enumPool)
+        if !enumeratorIsValue {
+            LoadThis(emit)
+            emit.Plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ldnull())
+            emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), enumPool)
+        }
         emit.Plan.AppendMarkLabel(skipLabel)
     }
 
@@ -7951,75 +8448,6 @@ class ColumnarIteratorBodyPlanner {
             throw new InvalidOperationException("IEnumerator<" + elementType.Name + ">.get_Current was not found.")
         }
         return emit.Plan.AddMethod(getter)
-    }
-
-    // THE ELEMENT OF AN ASYNC SEQUENCE. `await foreach` has no pattern arm and no array arm: N#
-    // resolves an async sequence through `IAsyncEnumerable<T>` and nothing else, which is the rule
-    // the analyzer states at the front door and this only follows.
-    static func TryGetAsyncSequenceElementType(sourceType: Type, out elementType: Type): bool {
-        elementType = typeof(object)
-        if sourceType == null {
-            return false
-        }
-        if IsConstructedAsyncEnumerable(sourceType) {
-            elementType = sourceType.GetGenericArguments()[0]
-            return true
-        }
-        interfaces := sourceType.GetInterfaces()
-        found: Type? = null
-        for candidate in interfaces {
-            if IsConstructedAsyncEnumerable(candidate) {
-                argument := candidate.GetGenericArguments()[0]
-                if found != null && found != argument {
-                    return false
-                }
-                found = argument
-            }
-        }
-        if found == null {
-            return false
-        }
-        elementType = found
-        return true
-    }
-
-    static func IsConstructedAsyncEnumerable(candidate: Type): bool {
-        return candidate != null && candidate.IsGenericType && !candidate.IsGenericTypeDefinition && candidate.GetGenericTypeDefinition().FullName == "System.Collections.Generic.IAsyncEnumerable`1"
-    }
-
-    static func AsyncSequenceGetAsyncEnumerator(elementType: Type): MethodInfo {
-        enumerableType := AsyncEnumerableInterfaceTypeOf(elementType)
-        method := enumerableType.GetMethod("GetAsyncEnumerator")
-        if method == null {
-            throw new InvalidOperationException("IAsyncEnumerable<" + elementType.Name + ">.GetAsyncEnumerator was not found.")
-        }
-        return method
-    }
-
-    static func AsyncEnumeratorMoveNextAsyncMethod(elementType: Type): MethodInfo {
-        enumeratorType := AsyncEnumeratorInterfaceTypeOf(elementType)
-        method := enumeratorType.GetMethod("MoveNextAsync")
-        if method == null {
-            throw new InvalidOperationException("IAsyncEnumerator<" + elementType.Name + ">.MoveNextAsync was not found.")
-        }
-        return method
-    }
-
-    static func AsyncEnumeratorCurrentGetter(elementType: Type): MethodInfo {
-        enumeratorType := AsyncEnumeratorInterfaceTypeOf(elementType)
-        getter := enumeratorType.GetMethod("get_Current")
-        if getter == null {
-            throw new InvalidOperationException("IAsyncEnumerator<" + elementType.Name + ">.get_Current was not found.")
-        }
-        return getter
-    }
-
-    static func AsyncDisposableDisposeAsyncMethod(): MethodInfo {
-        return RequiredMethodOf(RequiredRuntimeType("System.IAsyncDisposable"), "DisposeAsync")
-    }
-
-    static func CancellationTokenRuntimeType(): Type {
-        return RequiredRuntimeType("System.Threading.CancellationToken")
     }
 
     static func OpenSequenceMethod(definitionName: string, methodName: string): MethodInfo {

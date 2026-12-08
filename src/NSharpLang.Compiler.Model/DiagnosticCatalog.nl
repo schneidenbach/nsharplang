@@ -162,6 +162,7 @@ class DiagnosticCatalog {
         AddCompiler(descriptors, ErrorCode.AwaitInCatchFilter)
         AddCompiler(descriptors, ErrorCode.AwaitOutsideAsync)
         AddCompiler(descriptors, ErrorCode.HidesInheritedMember)
+        AddCompiler(descriptors, ErrorCode.ByRefParameterOnStateMachine)
 
         AddCompiler(descriptors, ErrorCode.WrongArgumentCount)
         AddCompiler(descriptors, ErrorCode.NoMatchingOverload)
@@ -240,7 +241,7 @@ class DiagnosticCatalog {
             return DiagnosticCategory.Semantic
         }
 
-        if code == ErrorCode.AwaitOutsideAsync || code == ErrorCode.HidesInheritedMember {
+        if code == ErrorCode.AwaitOutsideAsync || code == ErrorCode.HidesInheritedMember || code == ErrorCode.ByRefParameterOnStateMachine {
             return DiagnosticCategory.Semantic
         }
 

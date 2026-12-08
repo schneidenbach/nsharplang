@@ -5464,6 +5464,69 @@ The former nested-await declining sentinel is obsolete: nested call arguments, b
 indexed receivers and async-iterator expressions now have runtime coverage in `async-task-like` and
 `census-iterators`.
 
+### State-machine bodies share the ordinary value doors (#353, #405, #406, #409)
+
+- **`await foreach` binds BY PATTERN.** `ForeachPatternFacts.FindAsyncPattern` (an accessible
+  all-optional `GetAsyncEnumerator`, a `MoveNextAsync()` that awaits to `bool`, a readable `Current`,
+  an optional awaitable `DisposeAsync`) is asked by the analyzer (`LoopSequenceTypeFacts`, pattern
+  first when `requireAsync`) and by the lowering (`ColumnarAsyncForeachBinding.TryBind` in
+  `ColumnarIteratorPlanner.nl`), so `.ConfigureAwait(false)`, `.WithCancellation(ct)` and both chained
+  lower like C#. A builder-bound source (`IAsyncEnumerable<Row>` or
+  `ConfiguredCancelableAsyncEnumerable<Row>` over a source class) is read on its OPEN definition and
+  every member rebound with `ColumnarForeachLoopPlanner.RebindMember`/`Substitute`, the synchronous
+  loop's mechanics; those handles are pooled `WithSignature` against the HANDLE'S OWN `DeclaringType`
+  (the plan validates the declared owner by reference, and a substituted twin is a different
+  `TypeBuilderInstantiation` object). A value-type enumerator lives in a field called through
+  `ldflda`, with a bool `<>__aenumLive{k}` guarding its single release.
+- **Target-typed values have one door.** `ColumnarConstructionPlanner.TryAppendTargetTypedValue` now
+  owns `null` (through `ColumnarNullableArgumentLowering.TryAppendNullArgument`), bare `default` and a
+  tuple literal at a `ValueTuple` target (`ColumnarTupleLiteralPlanner`, which also builds an
+  untyped tuple literal for `ColumnarRangeIndexPlanner`). The iterator planner's private null/default
+  arms are gone; `ColumnarIlEmitter.TryResolveValueTupleConstructor` delegates to the same owner.
+- **A struct field store writes through storage.** `ColumnarStoreTargetPlanner.TryAppendMemberStore`
+  takes the ADDRESS of a value-type receiver that is addressable (a plan local via `ldloca`, a hoisted
+  field via `ldflda`, recursively through struct fields), so `p.X = …` and `s.Start.X = …` inside a
+  generator mutate the hoisted local instead of a copy. An SZ-array element of a non-generic struct is
+  addressed with `ldelema` (`ColumnarCodePlanContract.Ldelema()`, opcode 143), so `cells[0].X = 7` works.
+  A non-addressable value receiver declines.
+- **A member store whose value awaits** (`p.X = await f()`, `b.T += await f()`) runs in C#'s order and
+  keeps nothing on the stack across the suspension: a reference receiver and an `op=` member's current
+  value go into machine spill fields (`TryAppendSpillStore`/`AppendSpillLoad`), the awaited value into
+  a plan local, and a struct receiver — only a variable chain (`IsStorageVariableChain`) — is simply
+  addressed again after the await. Two things make that work: `EmitStoreTargetAssignment` attaches
+  `bindings.IteratorMoveNextEmitter` around the store owner (without it the owner cannot lower the
+  `await`), and the walk phase reserves two spill slots for every member assignment whose value awaits
+  (spill fields must be reserved in walk order; an unused slot is harmless). An awaiting indexer `op=`
+  still declines.
+- **`await foreach` over an N#-declared type** binds through `ColumnarAsyncForeachBinding.TryBindSource`
+  (a parameterless `GetAsyncEnumerator` from `ColumnarForeachLoopPlanner.FindSourceParameterlessMethod`,
+  else a declared `IAsyncEnumerable<T>` in `ExternalInterfaces`) and `TryBindEnumerator` (declared
+  `MoveNextAsync`/`Current`/optional `DisposeAsync`). The analyzer's `GetDeclaredAsyncPatternElementType`
+  answers the same question. For a generic source declaration, the emitted calls use its closed
+  member handles and the member signature is substituted against that declaration's type arguments.
+  Hoisted generic signatures resolve in the machine's parameter scope. With no `DisposeAsync`,
+  the release still marks the resume label the walk reserved for it.
+- **`x != null` on `Nullable<T>`** in the plan path is a `HasValue` test
+  (`ColumnarPrimitiveBinaryPlanner.TryAppendNullableHasValueTest`), not a reference compare.
+- **`checked(e)` opens no fragment** in `TryAppendPlannableValueCore`: like parentheses it adds no rows,
+  and a fragment spanning exactly its child's rows is an invalid v3 payload ("cannot seal").
+  Call receiver discovery and emission accept the same computed values as call arguments,
+  including `checked(n + 1).ToString()`.
+- **A bare `return`** ends a generator through the same exit as `yield break`, including any
+  pending cleanup. A lambda's own `return` exits the delegate method. Block lambdas can branch
+  and print, using the same print call and boxing rules as ordinary and state-machine bodies.
+- **Still declined in state-machine bodies** (NL103 naming the function, no line yet): `is` patterns,
+  `match`, `?.`, untyped lambda locals, lambdas returning lambdas, local-function calls,
+  error capture and deconstruction assignment.
+- **NL355 `ByRefParameterOnStateMachine`** (`AnalyzerFunctionBodies.ReportStateMachineByRefParametersIfNeeded`)
+  reports one diagnostic at each `ref`/`out`/`in`/`&T` parameter of a `func*`, `async func*` or
+  `async func` (C# CS1623/CS1988), before any lowering can decline, and at each ref-like parameter
+  (`Span<T>`, `ReadOnlySpan<T>`, a `ref struct`; `IsRefLikeTypeInfo` recurses through a
+  `GenericTypeInfo`'s definition), which otherwise failed at run time with a TypeLoadException. A
+  trailing `?` on the return type (`IEnumerable<T>?`) is stripped before the sequence shape is read. `func*` returns only
+  `IEnumerable<T>` (NL202 otherwise, CS1624-consistent); `List<T>` and the collection interfaces were
+  never lowerable and the old help that suggested them is gone.
+
 ### The branch-merge value forms on the plan side (census ITER3)
 
 `??`, the conditional and `throw` written as an EXPRESSION are branch-merges, and only the ternary

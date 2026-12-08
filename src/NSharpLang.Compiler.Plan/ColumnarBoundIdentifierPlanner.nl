@@ -819,6 +819,14 @@ class ColumnarBoundIdentifierPlanner {
             return true
         }
 
+        if selection.Kind == ColumnarBoundIdentifierKind.PlanLocal {
+            // A slot the plan declared (a state-machine body's stack local) is storage exactly as an
+            // ambient local is, and its address is `ldloca` on the plan's own pool index.
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), selection.PlanLocalIndex)
+            elementType = selection.ResultType
+            return true
+        }
+
         if selection.Kind != ColumnarBoundIdentifierKind.CurrentField {
             return false
         }
