@@ -2104,7 +2104,11 @@ class AnalyzerAttributeValidator {
             rightConverts := AttributeTargetConverts(right[index], left[index])
             verdict := AnalyzerOverloadSpecificity.CompareConversionTargets(leftIdentity, rightIdentity, leftConverts, rightConverts)
             if verdict == 0 {
-                if IsSignedAttributeInteger(leftName) && IsUnsignedAttributeInteger(rightName) {
+                if actual != null && !actual.IsEnum && IsNumericAttributeTarget(leftName) && right[index].IsEnum {
+                    verdict = -1
+                } else if actual != null && !actual.IsEnum && left[index].IsEnum && IsNumericAttributeTarget(rightName) {
+                    verdict = 1
+                } else if IsSignedAttributeInteger(leftName) && IsUnsignedAttributeInteger(rightName) {
                     verdict = -1
                 } else if IsUnsignedAttributeInteger(leftName) && IsSignedAttributeInteger(rightName) {
                     verdict = 1
@@ -2125,6 +2129,10 @@ class AnalyzerAttributeValidator {
 
     static func AttributeTargetConverts(source: Type, target: Type): bool {
         return source.FullName == target.FullName || target.FullName == "System.Object" || AnalyzerConversionFacts.IsImplicitNumericReflectionConversion(source, target) || target.IsAssignableFrom(source)
+    }
+
+    static func IsNumericAttributeTarget(name: string?): bool {
+        return IsSignedAttributeInteger(name) || IsUnsignedAttributeInteger(name) || name == "System.Single" || name == "System.Double"
     }
 
     static func IsSignedAttributeInteger(name: string?): bool {
