@@ -1259,6 +1259,10 @@ class ColumnarInstanceMemberPlanner {
 
     // Which of a generic type DEFINITION's type-argument positions its indexer answers, or -1.
     static func IndexerResultArgumentPosition(definition: Type): int {
+        if definition is TypeBuilder {
+            return -1
+        }
+
         parameters := definition.GetGenericArguments()
         for property in definition.GetProperties(BindingFlags.Public | BindingFlags.Instance) {
             if property.GetIndexParameters().Length == 0 {

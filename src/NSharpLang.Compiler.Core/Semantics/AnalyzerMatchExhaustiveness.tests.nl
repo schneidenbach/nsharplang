@@ -724,6 +724,44 @@ test "an anonymous union's catch-all binding covers it, and a guarded type test 
     assert harness.Errors.Count == 1
 }
 
+test "a bare name that names a type reads as a type test, and any other name stays a binding" {
+    // `int => ...` is a type test with no binding, not a catch-all named `int`. Reading it as a
+    // binding made every later arm unreachable (NL502).
+    harness := MatchExhaustivenessDefault()
+    matchExpression := MatchOf(MatchArms3(
+        MatchArm(MatchIdent("int")),
+        MatchArm(new PositionalPattern(MatchPatternList2(MatchIdent("string"), MatchIdent("rest")), 1, 1)),
+        MatchArm(MatchIdent("other"))
+    ))
+
+    harness.Exhaustiveness.ReadTypeNamePatterns(matchExpression)
+
+    typeArm := matchExpression.Cases[0].Pattern as TypePattern
+    assert typeArm != null
+    assert typeArm.BindingName == null
+    assert (typeArm.Type as SimpleTypeReference).Name == "int"
+
+    positional := matchExpression.Cases[1].Pattern as PositionalPattern
+    assert positional.Patterns[0] is TypePattern
+    assert positional.Patterns[1] is IdentifierPattern
+
+    assert matchExpression.Cases[2].Pattern is IdentifierPattern
+    assert MatchExhaustivenessHasCatchAll(harness, matchExpression)
+    assert harness.Errors.Count == 0
+}
+
+func MatchPatternList2(a: Pattern, b: Pattern): List<Pattern> {
+    result := new List<Pattern>()
+    result.Add(a)
+    result.Add(b)
+    return result
+}
+
+func MatchExhaustivenessHasCatchAll(harness: MatchExhaustivenessHarness, matchExpression: MatchExpression): bool {
+    harness.Exhaustiveness.Check(matchExpression, BuiltInTypes.Object)
+    return matchExpression.IsExhaustive
+}
+
 test "a scrutinee with no closed alternative set is exhaustive only through a catch-all" {
     // The fifth question. There is nothing to enumerate, so the walk looks for a catch-all and
     // NEVER reports — an `int` match with no wildcard is simply not marked exhaustive.

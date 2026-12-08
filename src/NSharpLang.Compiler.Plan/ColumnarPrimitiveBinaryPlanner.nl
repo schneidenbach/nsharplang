@@ -285,6 +285,17 @@ class ColumnarPrimitiveBinaryPlanner {
                 opTypeResolved = true
             }
 
+            // Standalone fragments hand mixed operands back to the backend's conversion path.
+            // A method-body plan (including MoveNext) owns its temporaries and can apply the same
+            // promotion after evaluating both operands, including when the right side suspended.
+            if !opTypeResolved && plan.IsMethodBodySchema() && ColumnarNumericFacts.TrySelectBinaryPromotion(leftType, rightType, out opType) {
+                if !TryPromotePlannedOperands(plan, bindings, leftType, rightType, opType) {
+                    plan.Rollback(checkpoint)
+                    return false
+                }
+                opTypeResolved = true
+            }
+
             planned := false
             if opTypeResolved {
                 if HasExactOperatorText(nodes, source, candidate, "+") && opType == typeof(string) {
@@ -337,11 +348,7 @@ class ColumnarPrimitiveBinaryPlanner {
             // operands is a whole-subtree exit served by the legacy source-operator branch.
             if HasExactOperatorText(nodes, source, candidate, "+") {
                 sourceSelection := ColumnarSourceOperatorResolver.ResolveBinary("+", leftType, rightType, bindings.SourceTypeDefinitions)
-                if sourceSelection.IsSourceType {
-                    if !sourceSelection.IsSelected {
-                        plan.Rollback(checkpoint)
-                        return false
-                    }
+                if sourceSelection.IsSelected {
                     method := sourceSelection.Method
                     if method == null {
                         throw new InvalidOperationException("A selected source addition operator has no exact method handle.")
@@ -353,12 +360,59 @@ class ColumnarPrimitiveBinaryPlanner {
                 }
             }
 
+            if plan.IsMethodBodySchema() && HasExactOperatorText(nodes, source, candidate, "+")
+                && !runtimeSelection.IsSelected && TryAppendStringValueConcat(plan, leftType, rightType) {
+                resultType = typeof(string)
+                return true
+            }
+
             plan.Rollback(checkpoint)
             return false
         } catch ex: Exception {
             plan.Rollback(checkpoint)
             throw ex
         }
+    }
+
+    static func TryPromotePlannedOperands(plan: ColumnarCodePlan, bindings: ColumnarFragmentBindings, leftType: Type, rightType: Type, commonType: Type): bool {
+        if leftType != commonType {
+            rightLocal := plan.DeclarePlanLocal(plan.AddType(rightType))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), rightLocal)
+            if !ColumnarDirectCallPlanner.AppendArgumentConversion(plan, leftType, commonType, bindings.SourceTypeDefinitions) {
+                return false
+            }
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), rightLocal)
+        }
+        return ColumnarDirectCallPlanner.AppendArgumentConversion(plan, rightType, commonType, bindings.SourceTypeDefinitions)
+    }
+
+    // The operands have already evaluated in source order. Park the right reference only
+    // when the left operand needs boxing, so both arrive at the same Concat(object, object).
+    static func TryAppendStringValueConcat(plan: ColumnarCodePlan, leftType: Type, rightType: Type): bool {
+        if (leftType == typeof(string)) == (rightType == typeof(string)) {
+            return false
+        }
+        other := leftType == typeof(string) ? rightType : leftType
+        if other.IsByRef || other.IsPointer || RuntimeTypeShapeFacts.IsByRefLike(other) || ColumnarCodePlanExecutor.IsVoidType(other) {
+            return false
+        }
+        if other.IsValueType || other.IsGenericParameter {
+            typePool := plan.AddType(other)
+            if leftType == typeof(string) {
+                plan.AppendTypeInstruction(ColumnarCodePlanContract.Box(), typePool)
+            } else {
+                rightLocal := plan.DeclarePlanLocal(plan.AddType(typeof(string)))
+                plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), rightLocal)
+                plan.AppendTypeInstruction(ColumnarCodePlanContract.Box(), typePool)
+                plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), rightLocal)
+            }
+        }
+        concat := typeof(string).GetMethod("Concat", [typeof(object), typeof(object)])
+        if concat == null {
+            return false
+        }
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(concat))
+        return true
     }
 
     // Null has no standalone runtime type, so ordinary operand planning cannot append it before

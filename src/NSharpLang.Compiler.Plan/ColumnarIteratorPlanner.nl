@@ -2020,6 +2020,10 @@ class ColumnarIteratorPlanner {
             return
         }
         target := nodes.Child(node, 0)
+        if nodes.Kind(target) == ColumnarExpressionNodeKind.IndexAccessExpression && !ContainsAwait(nodes, target) {
+            WalkExpression(nodes, source, target, state)
+            return
+        }
         if nodes.Kind(target) != ColumnarExpressionNodeKind.IdentifierExpression {
             state.Decline("emit.iterator.unsupported-shape", "a postfix step target must be a bound identifier in an iterator body")
             return
@@ -4027,6 +4031,10 @@ class ColumnarIteratorBodyPlanner {
         // stores it back. Its VALUE is the pre-step field value, which is what `yield i++` produces.
         if nodes.Kind(node) == ColumnarExpressionNodeKind.PostfixUnary {
             operand := nodes.Child(node, 0)
+            if nodes.Kind(operand) == ColumnarExpressionNodeKind.IndexAccessExpression {
+                op := nodes.Text(source, node) == "++" ? "+" : "-"
+                return ColumnarStoreTargetPlanner.TryAppendIndexStep(nodes, source, operand, op, true, emit.Context.RequiredScope().Bindings, emit.Plan)
+            }
             name := nodes.Text(source, operand)
             if emit.Context.NamesEnclosingMember(operand, name) {
                 memberIndex := emit.Context.EnclosingFieldIndex(name)
@@ -4131,6 +4139,10 @@ class ColumnarIteratorBodyPlanner {
             }
             format.Append('{')
             format.Append(holeIndex)
+            if part.Alignment != null {
+                format.Append(',')
+                format.Append(ParserLiteralFacts.AlignmentValue(must part.Alignment))
+            }
             if part.Format != null {
                 format.Append(':')
                 format.Append(part.Format)
@@ -4491,6 +4503,10 @@ class ColumnarIteratorBodyPlanner {
                 return false
             }
             return !ColumnarCodePlanExecutor.IsVoidType(resultType)
+        }
+        if nodes.Kind(node) == ColumnarExpressionNodeKind.PostfixUnary {
+            target := nodes.Child(node, 0)
+            return TryDiscoverScopedValueType(emit, nodes, emit.Context.Source, target, out resultType) && resultType == typeof(int)
         }
         if nodes.Kind(node) != ColumnarExpressionNodeKind.AwaitExpression {
             return TryDiscoverScopedValueType(emit, nodes, emit.Context.Source, node, out resultType)
@@ -7429,6 +7445,12 @@ class ColumnarIteratorBodyPlanner {
         nodes := emit.Context.Nodes
         assignOperator := nodes.Text(emit.Context.Source, node)
         if assignOperator.Length != 0 && assignOperator != "=" {
+            valueNode := nodes.Child(node, 1)
+            if nodes.Kind(target) == ColumnarExpressionNodeKind.IndexAccessExpression && assignOperator.Length == 2
+                && !ColumnarIteratorPlanner.ContainsAwait(nodes, target) && !ColumnarIteratorPlanner.ContainsAwait(nodes, valueNode)
+                && ColumnarStoreTargetPlanner.TryAppendIndexedMutation(nodes, emit.Context.Source, target, valueNode, assignOperator.Substring(0, 1), false, emit.Context.RequiredScope().Bindings, emit.Plan) {
+                return true
+            }
             emit.Context.Decline("emit.iterator.unsupported-shape", "a compound assignment to a member or an indexer is not yet lowered in an iterator body")
             return false
         }
@@ -9315,6 +9337,14 @@ class ColumnarIteratorBodyPlanner {
     static func EmitPostfixStep(emit: ColumnarMoveNextEmit, node: int, keepValue: bool) {
         nodes := emit.Context.Nodes
         source := emit.Context.Source
+        target := nodes.Child(node, 0)
+        if nodes.Kind(target) == ColumnarExpressionNodeKind.IndexAccessExpression {
+            op := nodes.Text(source, node) == "++" ? "+" : "-"
+            if !ColumnarStoreTargetPlanner.TryAppendIndexStep(nodes, source, target, op, keepValue, emit.Context.RequiredScope().Bindings, emit.Plan) {
+                emit.Context.Decline("emit.iterator.unsupported-shape", "the indexed postfix target must be writable and have type int")
+            }
+            return
+        }
         name := nodes.Text(source, nodes.Child(node, 0))
         if emit.Context.NamesEnclosingMember(nodes.Child(node, 0), name) {
             EmitEnclosingMemberPostfixStep(emit, node, name, keepValue)

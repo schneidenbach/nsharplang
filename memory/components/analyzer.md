@@ -776,6 +776,23 @@ authoritative after that entry-proof kill. This remains conservative for nested 
 and closure bodies; the emitter's per-statement write scan and reachable-branch merge follow the same
 rule.
 
+TYPE FACTS RIDE THE SAME SET (#328). The analyzer narrows a bare `x is T` for a simple name, as
+AnalyzerFlowNarrowing pins, so the emitter has to read `x` as `T` there too. Otherwise the read is
+emitted against the declared type, such as `object`, and the call binds wrongly or the emitter
+declines. `ColumnarFlowNarrowingFacts.Collect` records the test as `TypeFactKey(name, isNode)`,
+which is the key `name.#is<isNode>` in the same `_narrowedNonNull` set. Because of that, writes,
+branch intersection, negation (`if !(x is T) { return }`), `&&`/`||` right operands and `?:` arms
+all handle type facts exactly like null facts, with no second mechanism. `EmitExpression` and
+`TryGetPreflightExpressionType` convert a narrowed identifier read after the raw load:
+
+- an anonymous union goes through its `As<T>` accessor;
+- anything else goes through `unbox.any T`, which unboxes a value type and acts as `castclass` for a
+  reference type.
+
+The range-index "door" types names from their declarations, so it is skipped when
+`SubtreeNeedsTypeNarrowing` finds a narrowed read below. A `?:` arm takes only the condition's type
+facts. Its null facts keep their existing handling.
+
 ### The join after a conditional (census 2026-09-13, §FLOW7)
 
 `AnalyzerConditionalJoin` owns what is true AFTER an `if`, and `AnalyzerLoopSequence`'s `if` walk

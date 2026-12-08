@@ -99,6 +99,27 @@ class ColumnarFlowNarrowingFacts {
             return
         }
 
+        // 46 Is — `x is T` with no binding proves the tested path present and, for a bare name, that
+        // the name holds a `T` (the analyzer's `ExtractFlowNarrowings` `x is Dog` arm). The binding form
+        // `x is T v` declares `v` instead and proves nothing about `x`. Neither proves anything when
+        // false: the analyzer's one false-branch fact, an anonymous union losing the matched arm, is
+        // not repeated here, and the price is a decline.
+        if kind == ColumnarExpressionNodeKind.IsExpression {
+            if nodes.ChildCount(condition) == 2 && nodes.ValueStart(condition) < 0 {
+                tested := nodes.Child(condition, 0)
+                testedPath := StablePath(nodes, source, tested)
+                if testedPath != null {
+                    thenNames.Add(testedPath)
+                    testedName := SimpleName(nodes, source, tested)
+                    if testedName != null {
+                        thenNames.Add(TypeFactKey(testedName, condition))
+                    }
+                }
+            }
+
+            return
+        }
+
         if kind != ColumnarExpressionNodeKind.BinaryExpression || nodes.ChildCount(condition) != 2 {
             return
         }
@@ -239,6 +260,38 @@ class ColumnarFlowNarrowingFacts {
         }
 
         return receiverPath + "." + member
+    }
+
+    // A TYPE FACT TRAVELS IN THE SAME LIST AS THE PRESENCE FACTS, SPELLED AS A PATH UNDER ITS NAME.
+    // `x is string` proves `x` holds a `string`; the fact is keyed `x.#is<node>`, where `<node>` is
+    // the `is` expression whose written type the reader resolves. Spelling it as a member of `x` is
+    // what makes every rule the presence facts already obey apply unchanged: a write to `x` ends it
+    // (`IsInvalidatedBy`), a merge keeps it only when both branches kept it, and `!` moves it to the
+    // other branch. The `#` cannot occur in a member name, so no real path ever equals a key.
+    static func TypeFactKey(name: string, isNode: int): string {
+        return name + "." + TypeFactMarker() + isNode.ToString(System.Globalization.CultureInfo.InvariantCulture)
+    }
+
+    static func TypeFactMarker(): string => "#is"
+
+    // The name and `is` node a type fact key carries, or false for an ordinary presence fact.
+    static func TryReadTypeFact(key: string, out name: string, out isNode: int): bool {
+        name = ""
+        isNode = -1
+        marker := "." + TypeFactMarker()
+        at := key.IndexOf(marker, System.StringComparison.Ordinal)
+        if at <= 0 {
+            return false
+        }
+
+        let parsed: int = 0
+        if !System.Int32.TryParse(key.Substring(at + marker.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out parsed) {
+            return false
+        }
+
+        name = key.Substring(0, at)
+        isNode = parsed
+        return true
     }
 
     // WHETHER A NARROWED PATH IS `written` OR LIES UNDER IT. Writing `h` rewrites everything reached

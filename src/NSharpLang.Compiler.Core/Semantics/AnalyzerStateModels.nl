@@ -66,6 +66,7 @@ class Scope {
     hoistedLocalFunctionsValue: HashSet<string>
     typeParameterConstraintsValue: Dictionary<string, List<TypeInfo>>
     structConstrainedTypeParametersValue: HashSet<string>
+    constructibleTypeParametersValue: HashSet<string>
 
     // THE NAMES THIS SCOPE BOUND THAT MAY NOT BE WRITTEN AGAIN. Today exactly one thing fills it: a
     // `using` resource, which the statement disposes at the end of its region and therefore has to
@@ -104,6 +105,9 @@ class Scope {
     // to consult: a type parameter is a `SimpleTypeInfo` and every reader that asks "is this a
     // reference type?" of a bare name answers YES.
     StructConstrainedTypeParameters: HashSet<string> => structConstrainedTypeParametersValue
+    // THE TYPE PARAMETERS `new T()` MAY CONSTRUCT: the ones a `new()` or a `struct` constraint
+    // guarantees a public parameterless constructor (C# CS0304 refuses every other one).
+    ConstructibleTypeParameters: HashSet<string> => constructibleTypeParametersValue
     NullStates: Dictionary<string, NullState> => nullStatesValue
     ErrorTupleResults: Dictionary<string, ErrorTupleResultGuard> => errorTupleResultsValue
     AvailableErrorTupleResults: HashSet<string> => availableErrorTupleResultsValue
@@ -121,6 +125,7 @@ class Scope {
         hoistedLocalFunctionsValue = new HashSet<string>(StringComparer.Ordinal)
         typeParameterConstraintsValue = new Dictionary<string, List<TypeInfo>>(StringComparer.Ordinal)
         structConstrainedTypeParametersValue = new HashSet<string>(StringComparer.Ordinal)
+        constructibleTypeParametersValue = new HashSet<string>(StringComparer.Ordinal)
         readOnlyNamesValue = new HashSet<string>(StringComparer.Ordinal)
     }
 

@@ -465,7 +465,7 @@ class AstEq {
             return Names("Text Line Column")
         }
         if typeName == "InterpolatedStringHole" {
-            return Names("Expression FormatClause Line Column")
+            return Names("Expression FormatClause AlignmentClause Line Column")
         }
         // N+1c tranche 10 (STATEMENT BODIES): the whole Statement node family plus the two non-Statement
         // list ELEMENTS (CatchClause carries NO Line/Column at all; SwitchCase carries its own two fields
@@ -1321,6 +1321,10 @@ class Golden {
 
     static func AddHole(parts: List<InterpolatedStringPart>, expr: Expression, formatClause: string?, line: int, column: int) {
         parts.Add(new InterpolatedStringHole(expr, formatClause, line, column))
+    }
+
+    static func AddAlignedHole(parts: List<InterpolatedStringPart>, expr: Expression, alignmentClause: string, formatClause: string?, line: int, column: int) {
+        parts.Add(new InterpolatedStringHole(expr, formatClause, line, column, alignmentClause))
     }
 
     static func Interp(parts: List<InterpolatedStringPart>, isRaw: bool, line: int, column: int): Expression {
@@ -4683,6 +4687,18 @@ test "016 N+1c tranche 9c: a format specifier ($\"{x:F2}\") lands in Interpolate
     actual := RunAst("enum E {\n    A = $\"{x:F2}\"\n}\n")
     parts := Golden.NoParts()
     Golden.AddHole(parts, Golden.Ident("x", 2, 12), "F2", 2, 11)
+    members := new List<EnumMember>()
+    Golden.AddEMemV(members, "A", Golden.Interp(parts, false, 2, 9), 2, 5)
+    decls := new List<Declaration>()
+    Golden.AddEnumM(decls, "E", members, EnumType.Int, Modifiers.None, 1, 1)
+    expected := Golden.Unit(null, NoImports(), NoFileImports(), null, decls, 1, 1)
+    assert AstEq.Diff(expected, actual, "unit") == ""
+}
+
+test "an alignment clause ($\"{x,-8:F2}\") lands in InterpolatedStringHole.AlignmentClause ahead of the format" {
+    actual := RunAst("enum E {\n    A = $\"{x,-8:F2}\"\n}\n")
+    parts := Golden.NoParts()
+    Golden.AddAlignedHole(parts, Golden.Ident("x", 2, 12), "-8", "F2", 2, 11)
     members := new List<EnumMember>()
     Golden.AddEMemV(members, "A", Golden.Interp(parts, false, 2, 9), 2, 5)
     decls := new List<Declaration>()

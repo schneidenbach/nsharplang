@@ -459,6 +459,8 @@ class AnalyzerFunctionBodies {
             return
         }
 
+        scopesValue.RecordConstructibleTypeParameters(constraints)
+
         for constraint in constraints {
             references := constraint.Constraints
             resolved := new List<TypeInfo>()

@@ -1560,6 +1560,12 @@ class FormatterWalk {
                     if holePart != null {
                         builder.Append('{')
                         FormatExpression(holePart.Expression, builder)
+                        alignmentClause := holePart.AlignmentClause
+                        if alignmentClause != null {
+                            builder.Append(',')
+                            builder.Append(alignmentClause)
+                        }
+
                         formatClause := holePart.FormatClause
                         if formatClause != null {
                             builder.Append(':')

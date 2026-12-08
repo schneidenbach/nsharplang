@@ -579,6 +579,8 @@ class ColumnarCodePlanExecutor {
             il.Emit(OpCodes.Conv_U4)
         } else if opCodeValue == ColumnarCodePlanContract.ConvU8() {
             il.Emit(OpCodes.Conv_U8)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            il.Emit(OpCodes.Conv_R_Un)
         } else if opCodeValue == ColumnarCodePlanContract.Ldlen() {
             il.Emit(OpCodes.Ldlen)
         } else if opCodeValue == ColumnarCodePlanContract.LdelemU1() {
@@ -2241,6 +2243,13 @@ class ColumnarCodePlanExecutor {
             // conv.u8 produces an int64 stack slot whose signedness is contextual, exactly like
             // ldc.i8: the consuming fragment boundary refines it to its declared long or ulong.
             state.Push(typeof(long), false, ColumnarCodePlanStackValueKind.I8Slot(), false, 0)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            value := state.Pop()
+            if value.IsAddress || value.ValueKind != ColumnarCodePlanStackValueKind.Exact() || (value.ValueType != typeof(uint) && value.ValueType != typeof(ulong)) {
+                throw new InvalidOperationException(schemaName + " conv.r.un requires an exact UInt32 or UInt64 scalar.")
+            }
+            // conv.r.un leaves an F value; the conv.r4/conv.r8 that follows fixes its declared width.
+            state.Push(typeof(double), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Ldlen() {
             arrayValue := state.Pop()
             RequireSzArray(arrayValue.ValueType, arrayValue.IsAddress, schemaName)

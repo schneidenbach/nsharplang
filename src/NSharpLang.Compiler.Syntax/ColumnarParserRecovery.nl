@@ -6977,6 +6977,24 @@ class ColumnarParserRecovery {
         if tokenType == TokenType.QuestionQuestionAssign {
             return AssignmentOperator.NullCoalesceAssign
         }
+        if tokenType == TokenType.PercentAssign {
+            return AssignmentOperator.ModuloAssign
+        }
+        if tokenType == TokenType.BitwiseAndAssign {
+            return AssignmentOperator.BitwiseAndAssign
+        }
+        if tokenType == TokenType.BitwiseOrAssign {
+            return AssignmentOperator.BitwiseOrAssign
+        }
+        if tokenType == TokenType.BitwiseXorAssign {
+            return AssignmentOperator.BitwiseXorAssign
+        }
+        if tokenType == TokenType.LeftShiftAssign {
+            return AssignmentOperator.LeftShiftAssign
+        }
+        if tokenType == TokenType.RightShiftAssign {
+            return AssignmentOperator.RightShiftAssign
+        }
         return AssignmentOperator.Assign
     }
 
@@ -8930,12 +8948,20 @@ class ColumnarParserRecovery {
                     exprContent = exprContent.Substring(0, colonPos)
                 }
 
+                // Then the `,alignment` clause, which C# writes between the expression and the format.
+                alignmentClause: string? = null
+                commaPos := ParserLiteralFacts.FindAlignmentComma(exprContent)
+                if commaPos >= 0 {
+                    alignmentClause = exprContent.Substring(commaPos + 1).Trim()
+                    exprContent = exprContent.Substring(0, commaPos)
+                }
+
                 holeExpression := ParseHoleExpression(exprContent, exprStartLine, exprStartCol)
                 // `new InterpolatedStringHole(expr, formatClause, holeLine, holeCol)` (Parser.cs :5163).
                 if holeExpression == null {
                     holesDeclined = true
                 } else {
-                    parts.Add(new InterpolatedStringHole(holeExpression, formatClause, holeLine, holeCol))
+                    parts.Add(new InterpolatedStringHole(holeExpression, formatClause, holeLine, holeCol, alignmentClause))
                 }
 
                 // Consume the closing `}` (Parser.cs :5154).

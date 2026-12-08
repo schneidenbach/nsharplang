@@ -63,6 +63,21 @@ test "a numeric conversion is the conv the target selects" {
     assert CcpProbe.OneOpcode(typeof(int), typeof(ulong), ColumnarCodePlanContract.ConvI8())
 }
 
+// AN UNSIGNED SOURCE READS ITS BITS AS UNSIGNED. `conv.r8` alone would read a `uint` holding
+// 4294967295 as -1, and `conv.i8` would sign-extend it, so a floating target goes through `conv.r.un`
+// first and a `long` target zero-extends.
+test "an unsigned source converts to a floating target through conv.r.un and to long by zero extension" {
+    toDouble := CcpProbe.Opcodes(typeof(uint), typeof(double))
+    assert toDouble.Length == 2
+    assert toDouble[0] == ColumnarCodePlanContract.ConvRUn()
+    assert toDouble[1] == ColumnarCodePlanContract.ConvR8()
+    toFloat := CcpProbe.Opcodes(typeof(ulong), typeof(float))
+    assert toFloat.Length == 2
+    assert toFloat[0] == ColumnarCodePlanContract.ConvRUn()
+    assert toFloat[1] == ColumnarCodePlanContract.ConvR4()
+    assert CcpProbe.OneOpcode(typeof(uint), typeof(long), ColumnarCodePlanContract.ConvU8())
+}
+
 // AN ENUM'S CONVERSIONS ARE ITS UNDERLYING TYPE'S, which is why they share the numeric arm rather
 // than getting a table of their own.
 test "an enum converts through its underlying numeric type" {

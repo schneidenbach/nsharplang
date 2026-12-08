@@ -1499,3 +1499,59 @@ test "an EXTERNAL type and a PRIMARY-CONSTRUCTOR class are both left alone" {
     primaryHarness.Scopes.DeclareNestedTypeIfAbsent("Point", new ClassTypeInfo("Point", 1, 1, false, null, ConstructionEmptyTypeReferences(), ConstructionEmptyTypeParameters(), primaryParameters, ConstructionEmptyMembers(), ConstructionEmptyNestedTypes(), false))
     assert ConstructionDrive(primaryHarness, primaryHarness.Arm.Begin(ConstructionNewOf("Point", ConstructionArgumentsOf(4), null)), ConstructionAnswers(BuiltInTypes.Int)).Codes == ""
 }
+
+// ── `new T()` over a type parameter ─────────────────────────────────────────────────────────────
+// Only a `new()` or `struct` constraint promises a parameterless constructor (C# CS0304), and that
+// promise covers no arguments (C# CS0417). The emitter builds `new T()` through
+// `Activator.CreateInstance<T>()`, whose own `new()` constraint is the one these rows keep honest.
+func TypeParameterConstructionErrors(source: string): List<CompilerError> {
+    projectRoot := Path.Combine(Path.GetTempPath(), "nsharp-type-parameter-new-" + Guid.NewGuid().ToString("N"))
+    filePath := Path.Combine(projectRoot, "Probe.nl")
+    parsed := ColumnarParserRecovery.ParseFileAst(source, filePath)
+    assert parsed.Errors.Count == 0
+    unit := parsed.CompilationUnit
+    assert unit != null
+    Directory.CreateDirectory(projectRoot)
+    analyzer := new Analyzer()
+    analyzer.LoadSystemAssemblies()
+    errors := new List<CompilerError>()
+    try {
+        result := analyzer.Analyze(unit, filePath, projectRoot, source)
+        for error in result.Errors {
+            if error.Severity == ErrorSeverity.Error {
+                errors.Add(error)
+            }
+        }
+    } finally {
+        analyzer.Dispose()
+        Directory.Delete(projectRoot, true)
+    }
+
+    return errors
+}
+
+test "new T() is accepted under a new() or struct constraint, on a type and on a function" {
+    source := "class Factory<T> where T : new() {\n    func Create(): T {\n        return new T()\n    }\n}\n\nclass Pair<T> where T : class, new() {\n    func Create(): T {\n        made := new T()\n        return made\n    }\n}\n\nfunc make<T>(): T where T : new() {\n    return new T()\n}\n\nfunc zero<T>(): T where T : struct {\n    return new T()\n}\n"
+    errors := TypeParameterConstructionErrors(source)
+    assert errors.Count == 0, errors.Count > 0 ? errors[0].Message : ""
+}
+
+test "new T() without a new() constraint is NL803 at the type parameter" {
+    source := "class Holder<T> {\n    func Make(): T {\n        return new T()\n    }\n}\n\nfunc make<T>(): T {\n    return new T()\n}\n"
+    errors := TypeParameterConstructionErrors(source)
+    assert errors.Count == 2
+    assert errors[0].Code == ErrorCode.AbstractInstantiation
+    assert errors[0].Line == 3
+    assert errors[0].Column == 20
+    assert errors[0].Message.Contains("does not have the `new()` constraint")
+    assert errors[1].Code == ErrorCode.AbstractInstantiation
+    assert errors[1].Line == 8
+}
+
+test "new T(args) under a new() constraint is NL803: the constraint promises no arguments" {
+    source := "func make<T>(): T where T : new() {\n    return new T(1)\n}\n"
+    errors := TypeParameterConstructionErrors(source)
+    assert errors.Count == 1
+    assert errors[0].Code == ErrorCode.AbstractInstantiation
+    assert errors[0].Message.Contains("Cannot pass arguments")
+}

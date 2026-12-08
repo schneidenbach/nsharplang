@@ -161,6 +161,13 @@ canProcess := match item {
 }
 ```
 
+A type name with no binding name after it is a type test, not a catch-all binding: `string => ...`
+matches only strings. An arm with no name tests the type and binds nothing. A name that is not a type,
+such as `other => ...`, binds the value and matches anything.
+
+When the value is a nullable value type such as `int?`, `int x => ...` matches only when a value is
+present and binds it as a plain `int`.
+
 ### 4a. `is` Type Tests and Pattern Variables
 
 Outside a `match`, `is` asks the same type question as one arm of it: `value is Type` answers `true`
@@ -181,6 +188,27 @@ func Describe(value: object?): string {
     return "something else"
 }
 ```
+
+When the tested value is a plain local or parameter, a test with no name also **narrows** that name.
+Wherever the test has proved true, the name has the tested type. That covers the `if` branch, the
+right side of `&&`, the true arm of `?:`, and the code after a guard such as
+`if !(value is string) { return }`:
+
+```n#
+func Shout(value: object): string {
+    if value is string {
+        return value.ToUpperInvariant()    // `value` is a string here
+    }
+
+    return "?"
+}
+
+func LengthOrZero(value: object): int =>
+    (value is string) ? value.Length : 0
+```
+
+Put a `?:` condition in parentheses when it ends in a type, as in `(value is string) ? ...`.
+Otherwise `string ?` reads as the nullable type `string?`.
 
 Add a name after the type and the test also **binds** the value at that type, for use wherever the
 test has proved true:

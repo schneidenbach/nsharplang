@@ -79,6 +79,94 @@ class AnalyzerMatchExhaustiveness {
         return null
     }
 
+    // A BARE NAME THAT NAMES A TYPE IS A TYPE PATTERN, NOT A BINDING. The parser cannot tell `int`
+    // from `n` — both are one identifier before `=>` — so the arm is read here, before anything else
+    // looks at it: every pattern position whose name resolves to a type becomes the `TypePattern` it
+    // means, with no binding. Everything after this — binding, reachability, coverage — then sees
+    // a type test rather than a catch-all, which is why `int => "int", _ => "other"` no longer reports
+    // its `_` arm as unreachable. Rewriting the tree once keeps every reader of it in agreement.
+    func ReadTypeNamePatterns(matchExpression: MatchExpression) {
+        for matchCase in matchExpression.Cases {
+            matchCase.Pattern = ReadTypeNamePattern(matchCase.Pattern)
+        }
+    }
+
+    func ReadTypeNamePattern(pattern: Pattern): Pattern {
+        identifier := pattern as IdentifierPattern
+        if identifier != null {
+            if typeResolverValue.TryResolvePatternTypeName(identifier.Name) != null {
+                return new TypePattern(new SimpleTypeReference(identifier.Name, identifier.Line, identifier.Column), null, identifier.Line, identifier.Column)
+            }
+
+            return pattern
+        }
+
+        andPattern := pattern as AndPattern
+        if andPattern != null {
+            andPattern.Left = ReadTypeNamePattern(andPattern.Left)
+            andPattern.Right = ReadTypeNamePattern(andPattern.Right)
+            return pattern
+        }
+
+        orPattern := pattern as OrPattern
+        if orPattern != null {
+            orPattern.Left = ReadTypeNamePattern(orPattern.Left)
+            orPattern.Right = ReadTypeNamePattern(orPattern.Right)
+            return pattern
+        }
+
+        notPattern := pattern as NotPattern
+        if notPattern != null {
+            notPattern.Pattern = ReadTypeNamePattern(notPattern.Pattern)
+            return pattern
+        }
+
+        positional := pattern as PositionalPattern
+        if positional != null {
+            ReadTypeNamePatterns(positional.Patterns)
+            return pattern
+        }
+
+        listPattern := pattern as ListPattern
+        if listPattern != null {
+            ReadTypeNamePatterns(listPattern.Elements)
+            return pattern
+        }
+
+        objectPattern := pattern as ObjectPattern
+        if objectPattern != null {
+            ReadTypeNamePropertyPatterns(objectPattern.Properties)
+            return pattern
+        }
+
+        unionCase := pattern as UnionCasePattern
+        if unionCase != null {
+            caseProperties := unionCase.Properties
+            if caseProperties != null {
+                ReadTypeNamePropertyPatterns(caseProperties)
+            }
+        }
+
+        return pattern
+    }
+
+    func ReadTypeNamePatterns(patterns: List<Pattern>) {
+        i := 0
+        while i < patterns.Count {
+            patterns[i] = ReadTypeNamePattern(patterns[i])
+            i = i + 1
+        }
+    }
+
+    func ReadTypeNamePropertyPatterns(properties: List<PropertyPattern>) {
+        for property in properties {
+            nested := property.Pattern
+            if nested != null {
+                property.Pattern = ReadTypeNamePattern(nested)
+            }
+        }
+    }
+
     // THE DISPATCH. Asked once per match, after every arm has been analysed, with the scrutinee's
     // type. The chain's order is behaviour — see the type note above.
     func Check(matchExpression: MatchExpression, valueType: TypeInfo) {

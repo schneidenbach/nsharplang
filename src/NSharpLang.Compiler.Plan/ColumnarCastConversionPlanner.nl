@@ -97,12 +97,24 @@ class ColumnarCastConversionPlanner {
         }
         source := UnderlyingNumeric(sourceType)
         target := UnderlyingNumeric(targetType)
+        // AN UNSIGNED SOURCE IS READ AS UNSIGNED: `conv.r.un` before the floating conversion and
+        // `conv.u8` into 64 bits, so `(double)4294967295u` is 4294967295, never -1 (C#'s lowering).
         if target == typeof(double) {
+            if source == typeof(uint) || source == typeof(ulong) {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+            }
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
         } else if target == typeof(float) {
+            if source == typeof(uint) || source == typeof(ulong) {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+            }
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
         } else if target == typeof(long) {
-            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
+            if source == typeof(uint) {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
+            } else {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
+            }
         } else if target == typeof(ulong) {
             // N# is unchecked: an `int` sign-extends and a `uint` zero-extends.
             if source == typeof(uint) {

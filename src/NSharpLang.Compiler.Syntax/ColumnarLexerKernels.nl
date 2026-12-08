@@ -960,6 +960,11 @@ func OperatorInfo(source: string, position: int, length: int): int {
             }
 
             if next == '<' {
+                // `<<=` is LeftShiftAssign (152), `<<` LeftShift (111); the value is kind * 4 + length.
+                if position + 2 < length && source[position + 2] == '=' {
+                    return 611
+                }
+
                 return 446
             }
         }
@@ -970,6 +975,11 @@ func OperatorInfo(source: string, position: int, length: int): int {
             }
 
             if next == '>' {
+                // `>>=` is RightShiftAssign (153).
+                if position + 2 < length && source[position + 2] == '=' {
+                    return 615
+                }
+
                 return 450
             }
         }
@@ -980,6 +990,26 @@ func OperatorInfo(source: string, position: int, length: int): int {
 
         if ch == '|' && next == '|' {
             return 422
+        }
+
+        // The remaining compound assignments: PercentAssign (148), BitwiseAndAssign (149),
+        // BitwiseOrAssign (150), BitwiseXorAssign (151).
+        if next == '=' {
+            if ch == '%' {
+                return 594
+            }
+
+            if ch == '&' {
+                return 598
+            }
+
+            if ch == '|' {
+                return 602
+            }
+
+            if ch == '^' {
+                return 606
+            }
         }
 
         if ch == '+' {

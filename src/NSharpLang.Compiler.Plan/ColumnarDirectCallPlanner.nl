@@ -5207,17 +5207,28 @@ class ColumnarDirectCallPlanner {
             return true
         }
 
-        if parameterType == typeof(long) && actualType != typeof(uint) {
+        // A `uint` widens by ZERO-extension (`conv.u8`), never by sign-extension, so 4294967295 stays
+        // 4294967295.
+        if (parameterType == typeof(long) || parameterType == typeof(ulong)) && actualType == typeof(uint) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
+            return true
+        }
+
+        if parameterType == typeof(long) || parameterType == typeof(ulong) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
             return true
         }
 
-        if parameterType == typeof(float) && actualType != typeof(uint) && actualType != typeof(ulong) {
+        if (parameterType == typeof(float) || parameterType == typeof(double)) && (actualType == typeof(uint) || actualType == typeof(ulong)) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+        }
+
+        if parameterType == typeof(float) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
             return true
         }
 
-        if parameterType == typeof(double) && actualType != typeof(uint) && actualType != typeof(ulong) {
+        if parameterType == typeof(double) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
             return true
         }

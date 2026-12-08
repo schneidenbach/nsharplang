@@ -2,10 +2,10 @@ namespace NSharpLang.Compiler.Columnar
 
 import System.Collections.Generic
 
-// Splitter contracts for the multi-argument call hole family (`{String.Join(sep, values)}`): an
-// identifier-chain callee with TWO OR MORE balanced comma-separated arguments splits into a hole
-// for the parsed-expression hole plan; malformed argument lists stay rejected at the split so the
-// literal declines before any hole-plan work.
+// Splitter contracts for the multi-argument call hole family (`{String.Join(sep, values)}`): a
+// balanced hole splits into a hole for the parsed-expression hole plan; an unbalanced or
+// unterminated hole stays rejected at the split, and a malformed expression inside a balanced hole
+// is refused by the expression parser.
 test "the splitter accepts a two argument call hole between literal text segments" {
     parts := new List<ColumnarInterpolationPart>()
     assert ColumnarInterpolationSplitter.TrySplit("$\"  Input: [{String.Join(separator, numbers)}]\"", parts)
@@ -42,11 +42,53 @@ test "the splitter rejects malformed multi argument call holes" {
     unterminatedString := new List<ColumnarInterpolationPart>()
     assert !ColumnarInterpolationSplitter.TrySplit("$\"bad={String.Join(a, \"x)}\"", unterminatedString), "An unterminated string-literal argument must not split."
 
+    // THE SPLITTER FINDS HOLES; THE EXPRESSION PARSER JUDGES THEM. A balanced hole splits whatever
+    // its contents, and a malformed expression inside it is refused by the same expression kernels
+    // that parse a source body -- not by a second, narrower grammar in the splitter.
     trailingComma := new List<ColumnarInterpolationPart>()
-    assert !ColumnarInterpolationSplitter.TrySplit("$\"bad={String.Join(a,)}\"", trailingComma), "An empty trailing argument must not split."
+    assert ColumnarInterpolationSplitter.TrySplit("$\"bad={String.Join(a,)}\"", trailingComma), "A balanced hole splits."
+    assert trailingComma[1].Text == "String.Join(a,)"
+    let trailingNodes: ColumnarNodeTable? = null
+    let trailingRoot: int = 0
+    assert !ColumnarProgramInputBuilder.TryBuildExpressionNodeTable(trailingComma[1].Text, out trailingNodes, out trailingRoot), "An empty trailing argument is not an expression."
+}
 
-    parenthesizedCallee := new List<ColumnarInterpolationPart>()
-    assert !ColumnarInterpolationSplitter.TrySplit("$\"bad={(x)(a, b)}\"", parenthesizedCallee), "A non-identifier callee must not split."
+test "the splitter splits alignment and format clauses by the parser's rules" {
+    aligned := new List<ColumnarInterpolationPart>()
+    assert ColumnarInterpolationSplitter.TrySplit("$\"[{name,-8}]\"", aligned)
+    assert aligned[1].Text == "name"
+    assert aligned[1].Alignment == "-8"
+    assert aligned[1].Format == null
+
+    both := new List<ColumnarInterpolationPart>()
+    assert ColumnarInterpolationSplitter.TrySplit("$\"[{n,6:D3}]\"", both)
+    assert both[1].Text == "n"
+    assert both[1].Alignment == "6"
+    assert both[1].Format == "D3"
+
+    // A comma inside a call is an argument separator, not an alignment.
+    call := new List<ColumnarInterpolationPart>()
+    assert ColumnarInterpolationSplitter.TrySplit("$\"{add(1, 2),5}\"", call)
+    assert call[0].Text == "add(1, 2)"
+    assert call[0].Alignment == "5"
+
+    // A colon inside a parenthesized conditional is the conditional's, not a format clause.
+    conditional := new List<ColumnarInterpolationPart>()
+    assert ColumnarInterpolationSplitter.TrySplit("$\"{(b ? 1 : 2):D2}\"", conditional)
+    assert conditional[0].Text == "(b ? 1 : 2)"
+    assert conditional[0].Format == "D2"
+
+    // Braces inside a nested string literal do not close the hole.
+    quoted := new List<ColumnarInterpolationPart>()
+    assert ColumnarInterpolationSplitter.TrySplit("$\"{\"a}b\"}\"", quoted)
+    assert quoted.Count == 1
+    assert quoted[0].Text == "\"a}b\""
+
+    // A non-constant width is not an alignment: the comma stays in the hole for the parser to refuse.
+    variableWidth := new List<ColumnarInterpolationPart>()
+    assert ColumnarInterpolationSplitter.TrySplit("$\"{n,w}\"", variableWidth)
+    assert variableWidth[0].Text == "n,w"
+    assert variableWidth[0].Alignment == null
 }
 
 // Integer-additive constant FOLD contracts: the splitter owns the decision the C# emitter previously
@@ -360,7 +402,7 @@ test "the splitter's raw arm keeps an unclosed brace as text where the ordinary 
     assert !ColumnarInterpolationSplitter.TrySplit("$\"a}b\"", ordinaryLoneClose), "A lone `}` in an ordinary literal stays a refusal."
 }
 
-test "the splitter accepts a single coalesce hole and rejects a chained one" {
+test "the splitter accepts single and chained coalesce holes" {
     accepted := new List<ColumnarInterpolationPart>()
     assert ColumnarInterpolationSplitter.TrySplit("$\"email: {email ?? missingEmail}\"", accepted)
     assert accepted.Count == 2
@@ -369,8 +411,10 @@ test "the splitter accepts a single coalesce hole and rejects a chained one" {
     assert accepted[1].IsHole
     assert accepted[1].Text == "email ?? missingEmail"
 
-    rejected := new List<ColumnarInterpolationPart>()
-    assert !ColumnarInterpolationSplitter.TrySplit("$\"email: {primary ?? fallback ?? missing}\"", rejected), "A chained coalesce hole is not a modeled shape."
+    // A chained coalesce splits too; the emitter types and emits it on the general expression path.
+    chained := new List<ColumnarInterpolationPart>()
+    assert ColumnarInterpolationSplitter.TrySplit("$\"email: {primary ?? fallback ?? missing}\"", chained)
+    assert chained[1].Text == "primary ?? fallback ?? missing"
 }
 
 test "the splitter accepts an integer additive hole and a modulo hole" {
