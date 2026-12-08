@@ -1,77 +1,62 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace NSharpLang.Runtime;
 
-/// <summary>
-/// Runtime representation for N# anonymous two-arm union types.
-/// </summary>
+/// <summary>Runtime representation for N# anonymous two-arm union types.</summary>
 public readonly struct Union<T0, T1> : IEquatable<Union<T0, T1>>
 {
-    private readonly object? _value;
+    private readonly T0? _arm0;
+    private readonly T1? _arm1;
     private readonly byte _indexPlusOne;
 
-    public Union(T0 value)
-    {
-        _value = value;
-        _indexPlusOne = 1;
-    }
+    public Union(T0 value) => (_arm0, _arm1, _indexPlusOne) = (value, default, 1);
 
-    public Union(T1 value)
-    {
-        _value = value;
-        _indexPlusOne = 2;
-    }
+    public Union(T1 value) => (_arm0, _arm1, _indexPlusOne) = (default, value, 2);
 
     public int Index => _indexPlusOne - 1;
 
-    public object? Value
+    public object? Value => _indexPlusOne switch
     {
-        get
-        {
-            ThrowIfUninitialized();
-            return _value;
-        }
-    }
+        1 => _arm0,
+        2 => _arm1,
+        _ => throw CreateUninitializedException()
+    };
 
-    public bool Is<T>() => ActiveArmCanBeAssignedTo(typeof(T));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Is<T>() => _indexPlusOne switch
+    {
+        1 => typeof(T) == typeof(T0) || typeof(T).IsAssignableFrom(typeof(T0)),
+        2 => typeof(T) == typeof(T1) || typeof(T).IsAssignableFrom(typeof(T1)),
+        _ => throw CreateUninitializedException()
+    };
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGet<T>(out T value)
     {
-        if (Is<T>() && _value is T typed)
-        {
-            value = typed;
-            return true;
-        }
-
-        if (Is<T>() && _value is null && default(T) is null)
-        {
-            value = default!;
-            return true;
-        }
-
+        if (_indexPlusOne == 1) return TryConvertArm(_arm0, out value);
+        if (_indexPlusOne == 2) return TryConvertArm(_arm1, out value);
         value = default!;
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T As<T>()
     {
-        if (TryGet<T>(out var value))
-            return value;
-
-        var requested = typeof(T).FullName ?? typeof(T).Name;
-        throw new InvalidCastException($"Union value at index {Index} cannot be read as '{requested}'.");
+        ThrowIfUninitialized();
+        if (TryGet<T>(out var value)) return value;
+        throw new InvalidCastException($"Union value at index {Index} cannot be read as '{typeof(T).FullName ?? typeof(T).Name}'.");
     }
 
     public TResult Match<TResult>(Func<T0, TResult> arm0, Func<T1, TResult> arm1)
     {
         ArgumentNullException.ThrowIfNull(arm0);
         ArgumentNullException.ThrowIfNull(arm1);
-
         return _indexPlusOne switch
         {
-            1 => arm0((T0)_value!),
-            2 => arm1((T1)_value!),
+            1 => arm0(_arm0!),
+            2 => arm1(_arm1!),
             _ => throw CreateUninitializedException()
         };
     }
@@ -80,70 +65,66 @@ public readonly struct Union<T0, T1> : IEquatable<Union<T0, T1>>
     {
         ArgumentNullException.ThrowIfNull(arm0);
         ArgumentNullException.ThrowIfNull(arm1);
-
         switch (_indexPlusOne)
         {
-            case 1:
-                arm0((T0)_value!);
-                return;
-            case 2:
-                arm1((T1)_value!);
-                return;
-            default:
-                throw CreateUninitializedException();
+            case 1: arm0(_arm0!); return;
+            case 2: arm1(_arm1!); return;
+            default: throw CreateUninitializedException();
         }
     }
 
-    public bool Equals(Union<T0, T1> other)
+    public bool Equals(Union<T0, T1> other) => _indexPlusOne == other._indexPlusOne && _indexPlusOne switch
     {
-        if (_indexPlusOne != other._indexPlusOne)
-            return false;
+        0 => true,
+        1 => EqualityComparer<T0?>.Default.Equals(_arm0, other._arm0),
+        2 => EqualityComparer<T1?>.Default.Equals(_arm1, other._arm1),
+        _ => false
+    };
 
-        if (_indexPlusOne == 0)
-            return true;
+    public override bool Equals(object? obj) => obj is Union<T0, T1> other && Equals(other);
 
-        return EqualityComparer<object?>.Default.Equals(_value, other._value);
-    }
+    public override int GetHashCode() => _indexPlusOne switch
+    {
+        1 => HashCode.Combine(_indexPlusOne, _arm0 is null ? 0 : EqualityComparer<T0?>.Default.GetHashCode(_arm0)),
+        2 => HashCode.Combine(_indexPlusOne, _arm1 is null ? 0 : EqualityComparer<T1?>.Default.GetHashCode(_arm1)),
+        _ => HashCode.Combine(_indexPlusOne, 0)
+    };
 
-    public override bool Equals(object? obj)
-        => obj is Union<T0, T1> other && Equals(other);
+    public override string ToString() => _indexPlusOne switch
+    {
+        1 => _arm0?.ToString() ?? string.Empty,
+        2 => _arm1?.ToString() ?? string.Empty,
+        _ => string.Empty
+    };
 
-    public override int GetHashCode()
-        => HashCode.Combine(_indexPlusOne, _value);
+    public static bool operator ==(Union<T0, T1> left, Union<T0, T1> right) => left.Equals(right);
 
-    public override string ToString()
-        => _indexPlusOne == 0 ? string.Empty : _value?.ToString() ?? string.Empty;
-
-    public static bool operator ==(Union<T0, T1> left, Union<T0, T1> right)
-        => left.Equals(right);
-
-    public static bool operator !=(Union<T0, T1> left, Union<T0, T1> right)
-        => !left.Equals(right);
+    public static bool operator !=(Union<T0, T1> left, Union<T0, T1> right) => !left.Equals(right);
 
     public static implicit operator Union<T0, T1>(T0 value) => new(value);
 
     public static implicit operator Union<T0, T1>(T1 value) => new(value);
 
-    private bool ActiveArmCanBeAssignedTo(Type requestedType)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryConvertArm<TArm, T>(TArm? arm, out T value)
     {
-        ThrowIfUninitialized();
-
-        var activeArmType = _indexPlusOne switch
+        if (typeof(T) == typeof(TArm))
         {
-            1 => typeof(T0),
-            2 => typeof(T1),
-            _ => throw CreateUninitializedException()
-        };
-
-        return requestedType.IsAssignableFrom(activeArmType);
+            var copy = arm!;
+            value = Unsafe.As<TArm, T>(ref copy);
+            return true;
+        }
+        if (typeof(T).IsAssignableFrom(typeof(TArm)))
+        {
+            object? boxed = arm;
+            if (boxed is T typed) { value = typed; return true; }
+            if (boxed is null && default(T) is null) { value = default!; return true; }
+        }
+        value = default!;
+        return false;
     }
 
-    private void ThrowIfUninitialized()
-    {
-        if (_indexPlusOne == 0)
-            throw CreateUninitializedException();
-    }
+    private void ThrowIfUninitialized() { if (_indexPlusOne == 0) throw CreateUninitializedException(); }
 
-    private static InvalidOperationException CreateUninitializedException()
-        => new("The union value was not initialized with either arm.");
+    private static InvalidOperationException CreateUninitializedException() => new("The union value was not initialized with either arm.");
 }

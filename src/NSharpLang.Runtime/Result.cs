@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace NSharpLang.Runtime;
@@ -38,18 +39,20 @@ public readonly struct Result<TOk, TErr> : IEquatable<Result<TOk, TErr>>
 
     public TOk OkValue
     {
+        [MethodImpl(HotPathImpl)]
         get
         {
-            ThrowIfNotOk();
+            if (_state != 1) ThrowNotOk();
             return _ok!;
         }
     }
 
     public TErr ErrValue
     {
+        [MethodImpl(HotPathImpl)]
         get
         {
-            ThrowIfNotErr();
+            if (_state != 2) ThrowNotErr();
             return _err!;
         }
     }
@@ -159,17 +162,13 @@ public readonly struct Result<TOk, TErr> : IEquatable<Result<TOk, TErr>>
     public static bool operator !=(Result<TOk, TErr> left, Result<TOk, TErr> right)
         => !left.Equals(right);
 
-    private void ThrowIfNotOk()
-    {
-        if (_state != 1)
-            throw new InvalidOperationException("Result does not contain an Ok value.");
-    }
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNotOk()
+        => throw new InvalidOperationException("Result does not contain an Ok value.");
 
-    private void ThrowIfNotErr()
-    {
-        if (_state != 2)
-            throw new InvalidOperationException("Result does not contain an Err value.");
-    }
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNotErr()
+        => throw new InvalidOperationException("Result does not contain an Err value.");
 
     private static InvalidOperationException CreateUninitializedException()
         => new("The result value was not initialized with either arm.");

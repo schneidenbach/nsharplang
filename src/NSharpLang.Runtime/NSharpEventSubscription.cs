@@ -8,11 +8,6 @@ namespace NSharpLang.Runtime;
 /// <c>off</c> to detach the handler again. Unlike .NET's native <c>-=</c>, the handle
 /// remembers the exact delegate that was added, so unsubscribing a lambda just works.
 /// </summary>
-/// <remarks>
-/// The non-generic base lets the compiler type every <c>on</c> result and every <c>off</c>
-/// target uniformly, while the generic subclass keeps the remove path strongly typed and
-/// reflection-free.
-/// </remarks>
 public abstract class NSharpEventSubscription
 {
     /// <summary>
@@ -23,16 +18,14 @@ public abstract class NSharpEventSubscription
 }
 
 /// <summary>
-/// Strongly-typed event subscription handle. Constructed by emitted IL for the <c>on</c>
-/// keyword: it captures the event's <c>remove_</c> accessor (already bound to the event's
-/// owner) together with the handler delegate that was added.
+/// Strongly-typed event subscription handle constructed by emitted IL for <c>on</c>.
 /// </summary>
 /// <typeparam name="THandler">The event's handler delegate type.</typeparam>
 public sealed class NSharpEventSubscription<THandler> : NSharpEventSubscription
     where THandler : Delegate
 {
     private Action<THandler>? _remove;
-    private readonly THandler _handler;
+    private THandler? _handler;
 
     /// <param name="remove">The event's <c>remove_</c> accessor, bound to the event owner.</param>
     /// <param name="handler">The handler delegate that was passed to the <c>add_</c> accessor.</param>
@@ -45,9 +38,13 @@ public sealed class NSharpEventSubscription<THandler> : NSharpEventSubscription
     /// <inheritdoc />
     public override void Unsubscribe()
     {
-        // Atomically claim the remove accessor so concurrent (and repeated) off-calls detach
-        // exactly once — the loser of the race sees null and does nothing.
+        // Atomically claim the remove accessor so concurrent/repeated off-calls detach once.
         var remove = Interlocked.Exchange(ref _remove, null);
-        remove?.Invoke(_handler);
+        if (remove is null)
+            return;
+
+        var handler = _handler!;
+        _handler = null;
+        remove(handler);
     }
 }
