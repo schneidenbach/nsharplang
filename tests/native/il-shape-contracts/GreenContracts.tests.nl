@@ -158,3 +158,98 @@ test "green: Convert.ToInt32(3.7) calls Convert.ToInt32(double) without box Syst
     )
     ContractAssert.Require(GreenProbes.ConvertDoubleToInt32() == 4, "ConvertDoubleToInt32 returned wrong value.")
 }
+
+// Promoted from #476/#304 checked narrowing cast debt ratchet.
+test "green: checked((int)big) emits conv.ovf.i4 and not plain conv.i4 (#476)" {
+    disasm := IlInspector.Disassemble(typeof(GreenProbes), "CheckedNarrowingCast")
+
+    ContractAssert.RequireIl(
+        disasm.HasOpcode("conv.ovf.i4"),
+        "Expected checked((int)big) to emit conv.ovf.i4.",
+        disasm
+    )
+    ContractAssert.RequireIl(
+        !disasm.HasOpcode("conv.i4"),
+        "checked((int)big) must not emit plain unchecked conv.i4.",
+        disasm
+    )
+    ContractAssert.Require(GreenProbes.CheckedNarrowingCast(42L) == 42, "CheckedNarrowingCast returned wrong value.")
+}
+
+// Promoted from #476 checked mixed long + int debt ratchet.
+test "green: checked(aLong + anInt) emits add.ovf and not plain add (#476)" {
+    disasm := IlInspector.Disassemble(typeof(GreenProbes), "CheckedMixedLongIntAdd")
+
+    ContractAssert.RequireIl(
+        disasm.HasOpcode("add.ovf"),
+        "Expected checked(aLong + anInt) to emit add.ovf.",
+        disasm
+    )
+    ContractAssert.RequireIl(
+        !disasm.HasOpcode("add"),
+        "checked(aLong + anInt) must not emit plain unchecked add.",
+        disasm
+    )
+    ContractAssert.Require(GreenProbes.CheckedMixedLongIntAdd(40L, 2) == 42L, "CheckedMixedLongIntAdd returned wrong value.")
+}
+
+// Promoted from #470 on-base-event-nonvirtual debt ratchet.
+test "green: on base.Changed emits non-virtual call/ldftn on EventBaseProbe (#470)" {
+    disasm := IlInspector.Disassemble(typeof(EventDerivedProbe), "SubscribeBase")
+
+    ContractAssert.RequireIl(
+        disasm.HasLine("call NSharpLang.IlShapeContracts.Tests.EventBaseProbe::add_Changed"),
+        "Expected on base.Changed to emit non-virtual call EventBaseProbe::add_Changed.",
+        disasm
+    )
+    ContractAssert.RequireIl(
+        !disasm.HasLine("callvirt NSharpLang.IlShapeContracts.Tests.EventBaseProbe::add_Changed"),
+        "on base.Changed must not emit callvirt EventBaseProbe::add_Changed.",
+        disasm
+    )
+    ContractAssert.RequireIl(
+        disasm.HasLine("ldftn NSharpLang.IlShapeContracts.Tests.EventBaseProbe::remove_Changed"),
+        "Expected on base.Changed to emit non-virtual ldftn EventBaseProbe::remove_Changed.",
+        disasm
+    )
+    ContractAssert.RequireIl(
+        !disasm.HasLine("ldvirtftn NSharpLang.IlShapeContracts.Tests.EventBaseProbe::remove_Changed"),
+        "on base.Changed must not emit ldvirtftn EventBaseProbe::remove_Changed.",
+        disasm
+    )
+}
+
+// Promoted from #469 union-match-no-is-reflection debt ratchet.
+test "green: Union<object, string> match dispatches via get_Index without Union.Is (#469)" {
+    disasm := IlInspector.Disassemble(typeof(GreenProbes), "UnionMatchObjectOrString")
+
+    ContractAssert.RequireIl(
+        !disasm.HasOpcodeWithOperandContaining("call", "NSharpLang.Runtime.Union<System.Object, System.String>::Is<"),
+        "Union<object, string> match must not call Union::Is<T>.",
+        disasm
+    )
+    ContractAssert.RequireIl(
+        disasm.HasLine("call NSharpLang.Runtime.Union<System.Object, System.String>::get_Index"),
+        "Expected Union<object, string> match to dispatch via Union::get_Index.",
+        disasm
+    )
+    ContractAssert.Require(GreenProbes.UnionMatchObjectOrString("hello") == 5, "UnionMatchObjectOrString returned wrong length.")
+}
+
+// Promoted from #483 byte-array-ldelem-u1 debt ratchet.
+test "green: direct byte[] indexing emits 1-byte ldelem.u1 (#483)" {
+    disasm := IlInspector.Disassemble(typeof(GreenProbes), "ByteArrayIndexRead")
+
+    ContractAssert.RequireIl(
+        disasm.HasOpcode("ldelem.u1"),
+        "Expected direct byte[] indexing to emit ldelem.u1.",
+        disasm
+    )
+    ContractAssert.RequireIl(
+        !disasm.HasLine("ldelem System.Byte"),
+        "Direct byte[] indexing must not emit 5-byte generic ldelem System.Byte.",
+        disasm
+    )
+    buf: byte[] = [(byte)10, (byte)42, (byte)99]
+    ContractAssert.Require((int)GreenProbes.ByteArrayIndexRead(buf, 1) == 42, "ByteArrayIndexRead returned wrong byte.")
+}

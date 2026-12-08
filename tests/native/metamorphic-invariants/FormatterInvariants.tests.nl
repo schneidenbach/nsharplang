@@ -192,7 +192,7 @@ func CheckUtf8BomPreservationViaCli(): MetaDebtObservation {
     }
 }
 
-test "formatter semantic, comment, and encoding preservation debt ratchet" {
+test "formatter semantic, comment, and encoding preservation invariants (promoted from #310/#311/#312/#399/#497)" {
     observations := new List<MetaDebtObservation>()
 
     observations.Add(CheckCommentPreservedBefore(
@@ -228,17 +228,7 @@ test "formatter semantic, comment, and encoding preservation debt ratchet" {
     observations.Add(CheckCrlfPreservationViaCli())
     observations.Add(CheckUtf8BomPreservationViaCli())
 
-    // Exact-match auto-shrink debt ratchet: every entry fails today against Formatter / Cli.dll.
-    // Fixing any item fails this test until the item is removed here and promoted to a green test.
-    expectedDebt: string[] = [
-        "#310/#311: comments preserved inside enum",
-        "#310/#311: comments preserved inside union",
-        "#310/#311: comments preserved inside match",
-        "#310/#311: comments preserved inside switch",
-        "#312: // nlc:ignore stays attached to its import across import sorting",
-        "#399: unary minus spacing - -b not rewritten to --b",
-        "#497: nlc format preserves CRLF line endings",
-        "#497: nlc format preserves UTF-8 BOM"
-    ]
+    // All #310/#311/#312/#399/#497 formatter invariants are now active GREEN checks (0 remaining debt).
+    expectedDebt: string[] = new string[](0)
     AssertExactDebtRatchet("FormatterInvariants", expectedDebt, observations)
 }

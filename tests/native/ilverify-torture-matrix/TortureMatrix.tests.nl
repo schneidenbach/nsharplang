@@ -113,7 +113,7 @@ test "category 1 debt (#473): external auto-property setter on closed generic cl
     )
 }
 
-test "category 1 debt (#470): subscribing to event declared on generic class" {
+test "category 1 green (#470): subscribing to event declared on generic class" {
     source := ""
         + "import System\n"
         + "class Box<T> {\n"
@@ -132,14 +132,10 @@ test "category 1 debt (#470): subscribing to event declared on generic class" {
         + "    print hits\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("gen-type.event-subscribe", "#470", "BUILD_FAIL", "on b.Changed on Box<T> hits emit.internal-error (Specified method is not supported)"),
-        source,
-        "1"
-    )
+    AssertGreenProbe("gen-type.event-subscribe", source, "1")
 }
 
-test "category 1 debt (#473): constructor chaining ': this(...)' on generic class" {
+test "category 1 green (#473): constructor chaining ': this(...)' on generic class" {
     source := ""
         + "class Box<T> {\n"
         + "    value: T\n"
@@ -157,11 +153,7 @@ test "category 1 debt (#473): constructor chaining ': this(...)' on generic clas
         + "    print b.Summary()\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("gen-type.ctor-chaining", "#473", "ILVERIFY_FAIL", "emits open ConstructorBuilder (IL:CallCtor,IL:StackUnexpected,IL:ThisUninitReturn)"),
-        source,
-        "ok:7"
-    )
+    AssertGreenProbe("gen-type.ctor-chaining", source, "ok:7")
 }
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════
@@ -204,7 +196,7 @@ test "category 2 green: generic identity, Object methods, interface constraints,
     AssertGreenProbe("gen-param.green", source, "5:a:9:True:2:2:11")
 }
 
-test "category 2 debt (#472): 'print x' on unconstrained generic parameter T" {
+test "category 2 green (#472): 'print x' on unconstrained generic parameter T" {
     source := ""
         + "func Show<T>(x: T) {\n"
         + "    print x\n"
@@ -213,14 +205,10 @@ test "category 2 debt (#472): 'print x' on unconstrained generic parameter T" {
         + "    Show<int>(42)\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("gen-param.print-t", "#472", "ILVERIFY_FAIL", "Console.WriteLine(object) called without box !T (IL:StackUnexpected + InvalidProgramException)"),
-        source,
-        "42"
-    )
+    AssertGreenProbe("gen-param.print-t", source, "42")
 }
 
-test "category 2 debt (#472): 'assert ok, msg' where message has generic type T" {
+test "category 2 green (#472): 'assert ok, msg' where message has generic type T" {
     source := ""
         + "func Check<T>(ok: bool, msg: T) {\n"
         + "    assert ok, msg\n"
@@ -230,25 +218,17 @@ test "category 2 debt (#472): 'assert ok, msg' where message has generic type T"
         + "    print \"ok\"\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("gen-param.assert-message-t", "#472", "ILVERIFY_FAIL", "assert message calls object::ToString() without box !T (IL:StackUnexpected)"),
-        source,
-        "ok"
-    )
+    AssertGreenProbe("gen-param.assert-message-t", source, "ok")
 }
 
-test "category 2 debt (#472): 'must x' on unconstrained generic parameter T" {
+test "category 2 green (#472): 'must x' on unconstrained generic parameter T" {
     source := ""
         + "func Unwrap<T>(x: T): T => must x\n"
         + "func main() {\n"
         + "    print Unwrap<int>(7)\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("gen-param.must-t", "#472", "ILVERIFY_FAIL", "must emits dup; brtrue directly on unboxed !T (IL:StackUnexpected)"),
-        source,
-        "7"
-    )
+    AssertGreenProbe("gen-param.must-t", source, "7")
 }
 
 test "category 2 debt (#472): 'using r := x' where T : IDisposable" {
@@ -275,7 +255,7 @@ test "category 2 debt (#472): 'using r := x' where T : IDisposable" {
     )
 }
 
-test "category 2 debt (#472): boxing T to object inside sync iterator func*" {
+test "category 2 green (#472): boxing T to object inside sync iterator func*" {
     source := ""
         + "import System.Collections.Generic\n"
         + "func* BoxAll<T>(items: IEnumerable<T>): IEnumerable<object> {\n"
@@ -292,14 +272,10 @@ test "category 2 debt (#472): boxing T to object inside sync iterator func*" {
         + "    print total\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("gen-param.cast-object-in-iterator", "#472", "ILVERIFY_FAIL", "omits box !T when converting T to object in iterator (IL:StackObjRef + runtime crash)"),
-        source,
-        "10,20,"
-    )
+    AssertGreenProbe("gen-param.cast-object-in-iterator", source, "10,20,")
 }
 
-test "category 2 debt (#472): default(T) via Go-style error capture on generic return" {
+test "category 2 green (#472): default(T) via Go-style error capture on generic return" {
     source := ""
         + "import System\n"
         + "func ThrowOrReturn<T>(shouldThrow: bool, value: T): T {\n"
@@ -319,14 +295,10 @@ test "category 2 debt (#472): default(T) via Go-style error capture on generic r
         + "    print CatchGeneric<int>(true, 42) + \":\" + CatchGeneric<int>(false, 42)\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("gen-param.default-t-error-capture", "#472", "ILVERIFY_FAIL", "TryEmitDefaultValue emits ldnull instead of initobj !T (IL:StackUnexpected)"),
-        source,
-        "err:ok:42"
-    )
+    AssertGreenProbe("gen-param.default-t-error-capture", source, "err:ok:42")
 }
 
-test "category 2 debt (#472): ternary 'flag ? null : x' merging null with generic T" {
+test "category 2 green (#472): ternary 'flag ? null : x' merging null with generic T" {
     source := ""
         + "func Pick<T>(flag: bool, x: T): T? {\n"
         + "    return flag ? null : x\n"
@@ -335,11 +307,7 @@ test "category 2 debt (#472): ternary 'flag ? null : x' merging null with generi
         + "    print Pick<string>(false, \"hi\")\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("gen-param.ternary-null-t", "#472", "ILVERIFY_FAIL", "merges ldnull with !T on evaluation stack (IL:PathStackUnexpected,IL:StackUnexpected)"),
-        source,
-        "hi"
-    )
+    AssertGreenProbe("gen-param.ternary-null-t", source, "hi")
 }
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════
@@ -393,7 +361,7 @@ test "category 3 green: async Task main, sync iterator, async iterator, explicit
     AssertGreenProbe("async-iter.green", source, "6:30:52")
 }
 
-test "category 3 debt (#474): async func main(): ValueTask entry-point wrapper" {
+test "category 3 green (#474): async func main(): ValueTask entry-point wrapper" {
     source := ""
         + "import System.Threading.Tasks\n"
         + "async func main(): ValueTask {\n"
@@ -401,11 +369,7 @@ test "category 3 debt (#474): async func main(): ValueTask entry-point wrapper" 
         + "    print \"vt-ok\"\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("async-iter.async-main-valuetask", "#474", "ILVERIFY_FAIL", "calls ValueTask::GetAwaiter on by-value struct without ldloca (IL:StackUnexpected + runtime crash)"),
-        source,
-        "vt-ok"
-    )
+    AssertGreenProbe("async-iter.async-main-valuetask", source, "vt-ok")
 }
 
 test "category 3 debt (#479): async func* mutating struct local across await" {
@@ -560,7 +524,7 @@ test "category 4 debt (#478): ImmutableArray<T>.FindIndex with predicate lambda"
     )
 }
 
-test "category 4 debt (#475): relational patterns on double.NaN and ulong.MaxValue" {
+test "category 4 green (#475): relational patterns on double.NaN and ulong.MaxValue" {
     source := ""
         + "func main() {\n"
         + "    r1 := match double.NaN {\n"
@@ -574,11 +538,7 @@ test "category 4 debt (#475): relational patterns on double.NaN and ulong.MaxVal
         + "    print $\"{r1}:{r2}\"\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("val-recv.relational-pattern-nan-ulong", "#475", "RUNTIME_FAIL", "emits signed ordered clt/cgt so NaN matches <= 5.0 and ulong.MaxValue matches < 10UL"),
-        source,
-        "ok:ok"
-    )
+    AssertGreenProbe("val-recv.relational-pattern-nan-ulong", source, "ok:ok")
 }
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════
@@ -609,7 +569,7 @@ test "category 5 green: int-backed enum, Span<int>, int?, and primitive ValueTup
     AssertGreenProbe("clr-types.green", source, "2:0:0:3:5:7:ok")
 }
 
-test "category 5 debt (#477): long-backed enum EventKeywords cast '(EventKeywords)0'" {
+test "category 5 green (#477): long-backed enum EventKeywords cast '(EventKeywords)0'" {
     source := ""
         + "import System.Diagnostics.Tracing\n"
         + "func main() {\n"
@@ -617,14 +577,10 @@ test "category 5 debt (#477): long-backed enum EventKeywords cast '(EventKeyword
         + "    print k0\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("clr-types.eventkeywords-long-enum-cast", "#477", "ILVERIFY_FAIL", "cast to long-backed EventKeywords leaves int32 on stack without conv.i8 (IL:StackUnexpected)"),
-        source,
-        "None"
-    )
+    AssertGreenProbe("clr-types.eventkeywords-long-enum-cast", source, "None")
 }
 
-test "category 5 debt (#477): long-backed enum EventKeywords zero-literal adoption" {
+test "category 5 green (#477): long-backed enum EventKeywords zero-literal adoption" {
     source := ""
         + "import System.Diagnostics.Tracing\n"
         + "func Take(k: EventKeywords): string => k.ToString()\n"
@@ -632,14 +588,10 @@ test "category 5 debt (#477): long-backed enum EventKeywords zero-literal adopti
         + "    print Take(0)\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("clr-types.eventkeywords-long-enum-zero", "#477", "ILVERIFY_FAIL", "TryEmitIntLiteralAsType emits ldc.i4.0 instead of ldc.i8 for long-backed EventKeywords (IL:StackUnexpected)"),
-        source,
-        "None"
-    )
+    AssertGreenProbe("clr-types.eventkeywords-long-enum-zero", source, "None")
 }
 
-test "category 5 debt (#477): byte-backed enum JsonValueKind cast '(JsonValueKind)256' truncation" {
+test "category 5 green (#477): byte-backed enum JsonValueKind cast '(JsonValueKind)256' truncation" {
     source := ""
         + "import System.Text.Json\n"
         + "func main() {\n"
@@ -648,14 +600,10 @@ test "category 5 debt (#477): byte-backed enum JsonValueKind cast '(JsonValueKin
         + "    print $\"{eq}:{n}\"\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("clr-types.jsonvaluekind-byte-enum-cast", "#477", "RUNTIME_FAIL", "omits conv.u1 so (JsonValueKind)256 stays 256 instead of truncating to 0/Undefined"),
-        source,
-        "True:0"
-    )
+    AssertGreenProbe("clr-types.jsonvaluekind-byte-enum-cast", source, "True:0")
 }
 
-test "category 5 debt (#478): null-conditional lifting project struct 'holder?.MyStructField'" {
+test "category 5 green (#478): null-conditional lifting project struct 'holder?.MyStructField'" {
     source := ""
         + "struct MyVal {\n"
         + "    X: int\n"
@@ -672,11 +620,7 @@ test "category 5 debt (#478): null-conditional lifting project struct 'holder?.M
         + "    print r.HasValue\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("clr-types.null-cond-mystruct-field", "#478", "BUILD_FAIL", "EmitNullConditionalChain calls GetConstructor on TypeBuilderInstantiation Nullable<MyVal>"),
-        source,
-        "True"
-    )
+    AssertGreenProbe("clr-types.null-cond-mystruct-field", source, "True")
 }
 
 test "category 5 debt (#478): Span<MyStruct>.Length on project struct" {
@@ -698,7 +642,7 @@ test "category 5 debt (#478): Span<MyStruct>.Length on project struct" {
     )
 }
 
-test "category 5 debt (#478): ValueTuple<MyClass, int> deconstruction on project class" {
+test "category 5 green (#478): ValueTuple<MyClass, int> deconstruction on project class" {
     source := ""
         + "class MyBox {\n"
         + "    Name: string\n"
@@ -712,9 +656,5 @@ test "category 5 debt (#478): ValueTuple<MyClass, int> deconstruction on project
         + "    print $\"{box.Name}:{num}\"\n"
         + "}\n"
 
-    AssertKnownDebtRatchet(
-        new DebtEntry("clr-types.valuetuple-myclass-deconstruct", "#478", "BUILD_FAIL", "TupleDeconstructionStatement calls GetField on TypeBuilderInstantiation ValueTuple<MyBox, int>"),
-        source,
-        "alpha:9"
-    )
+    AssertGreenProbe("clr-types.valuetuple-myclass-deconstruct", source, "alpha:9")
 }

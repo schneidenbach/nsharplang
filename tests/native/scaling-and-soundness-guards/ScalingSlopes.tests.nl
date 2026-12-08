@@ -273,9 +273,9 @@ test "scaling guard [#438/#488]: nested reflected calls Math.Max depth 4 vs 8" {
     AssertSlopeGuard("nested-math-max", ratio, 6.0, "#438/#488")
 }
 
-test "scaling guard [#490]: interface/generic constraint DAG depth 5 vs 10" {
+test "scaling guard [green] (#490): interface/generic constraint DAG depth 5 vs 10" {
     ratio := MeasureSlope(GenInterfaceConstraintDagSource(5), GenInterfaceConstraintDagSource(10), false)
-    AssertSlopeGuard("constraint-dag", ratio, 6.0, "#490")
+    AssertSlopeGuard("constraint-dag", ratio, 6.0, "")
 }
 
 // ─── HARD TIMEOUT / NO-CRASH CHILD `nlc check` GUARDS (5s TIMEOUT) ─────────────────────────────
@@ -304,10 +304,10 @@ test "no-crash guard [green]: [StructLayout(0)] exits cleanly within 5s (#489)" 
     AssertNoCrashGuard("struct-layout-zero", "import System.Runtime.InteropServices\n[StructLayout(0)]\nstruct S {\n    X: int\n}\n", "")
 }
 
-test "no-crash guard [#488/#490]: cyclic interface inheritance A : B, B : A" {
-    AssertNoCrashGuard("cyclic-interface-inheritance", "interface A : B { }\ninterface B : A { }\nfunc F(a: A) {\n    a.Missing()\n}\n", "#488/#490")
+test "no-crash guard [green] (#488/#490): cyclic interface inheritance A : B, B : A" {
+    AssertNoCrashGuard("cyclic-interface-inheritance", "interface A : B { }\ninterface B : A { }\nfunc F(a: A) {\n    a.Missing()\n}\n", "")
 }
 
-test "no-crash guard [#488/#490]: cyclic class inheritance A : B, B : A" {
-    AssertNoCrashGuard("cyclic-class-inheritance", "class A : B { }\nclass B : A { }\nfunc F(a: A) {\n    a.Missing()\n}\n", "#488/#490")
+test "no-crash guard [green] (#488/#490): cyclic class inheritance A : B, B : A" {
+    AssertNoCrashGuard("cyclic-class-inheritance", "class A : B { }\nclass B : A { }\nfunc F(a: A) {\n    a.Missing()\n}\n", "")
 }

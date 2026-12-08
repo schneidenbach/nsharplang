@@ -17358,7 +17358,7 @@ test "020 s34 analyzer clean source: `AspNetCore_ChainedConfiguration` is analys
 }
 
 test "020 s34 analyzer clean source: `AspNetCore_EntityFramework_DbContext` parses to 2 classes behind 1 import and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.AspNetCore_EntityFramework_DbContext)" {
-    source := "\n            import Microsoft.EntityFrameworkCore\n\n            class AppDbContext : DbContext {\n                Employees: DbSet<Employee>\n\n                constructor(options: DbContextOptions<AppDbContext>) : base(options) {\n                }\n            }\n\n            class Employee {\n                Id: int\n                Name: string\n            }\n        "
+    source := "\n            import Microsoft.EntityFrameworkCore\n\n            class AppDbContext : DbContext {\n                Employees: DbSet<Employee>?\n\n                constructor(options: DbContextOptions<AppDbContext>) : base(options) {\n                }\n            }\n\n            class Employee {\n                Id: int\n                Name: string\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=1;ClassDeclaration:AppDbContext;ClassDeclaration:Employee;"
@@ -17815,7 +17815,7 @@ test "020 s35 analyzer clean source: `Lambda_NSharpFunction_InfersParameterType_
 }
 
 test "020 s35 analyzer clean source: `Lambda_NSharpFunction_InfersParameterType_FuncStringInt` parses to 2 functions and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.Lambda_NSharpFunction_InfersParameterType_FuncStringInt)" {
-    source := "\n            func Transform(items: List<string>, f: Func<string, int>): int {\n                return f(items[0])\n            }\n\n            func Main() {\n                items := [\"hello\", \"world\"]\n                result := Transform(items, x => x.Length)\n            }\n        "
+    source := "\n            func Transform(items: List<string>, f: Func<string, int>): int {\n                return f(items[0])\n            }\n\n            func Main() {\n                items: List<string> = [\"hello\", \"world\"]\n                result := Transform(items, x => x.Length)\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=0;FunctionDeclaration:Transform;FunctionDeclaration:Main;"

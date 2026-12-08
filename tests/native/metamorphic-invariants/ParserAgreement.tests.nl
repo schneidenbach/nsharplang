@@ -53,6 +53,14 @@ func EvaluateCheckBuildAgreement(id: string, tag: string, source: string, expect
     return new MetaDebtObservation(id, passed, outcome.Describe() + " expected='" + expectedStdout + "'")
 }
 
+func EvaluateCheckBuildUnreachableAgreement(id: string, tag: string, source: string): MetaDebtObservation {
+    outcome := RunCheckBuildAndExecute(tag, source, false)
+    checkHasNl312 := outcome.CheckRun.ExitCode != 0 && outcome.CheckRun.CombinedOutput.Contains("NL312", System.StringComparison.Ordinal) && !outcome.CheckRun.CombinedOutput.Contains("NL102", System.StringComparison.Ordinal)
+    buildHasNl312 := outcome.BuildRun.ExitCode != 0 && outcome.BuildRun.CombinedOutput.Contains("NL312", System.StringComparison.Ordinal) && !outcome.BuildRun.CombinedOutput.Contains("NL102", System.StringComparison.Ordinal)
+    passed := checkHasNl312 && buildHasNl312
+    return new MetaDebtObservation(id, passed, outcome.Describe() + " checkNL312=" + checkHasNl312.ToString() + " buildNL312=" + buildHasNl312.ToString())
+}
+
 // ─── ACTIVE GREEN INVARIANTS ──────────────────────────────────────────────────────────────────
 
 test "baseline valid programs agree between nlc check, nlc build, and runtime execution" {
@@ -202,20 +210,18 @@ test "parser agreement and preprocessor metamorphic debt ratchet" {
         "True:6"
     ))
 
-    // 3. Bare return followed by statement on next line (#484)
-    observations.Add(EvaluateCheckBuildAgreement(
+    // 3. Bare return followed by statement on next line (#484 — both check and build parse as bare return + separate statement, rejecting with NL312 unreachable code rather than swallowing the next line)
+    observations.Add(EvaluateCheckBuildUnreachableAgreement(
         "#484: bare return followed by next-line statement",
         "bare-return-nextline",
-        "func Early(flag: bool): void {\n    if flag {\n        return\n        x := 1\n    }\n}\n\nfunc main() {\n    Early(true)\n    print \"returned\"\n}\n",
-        "returned"
+        "func Early(flag: bool): void {\n    if flag {\n        return\n        x := 1\n    }\n}\n\nfunc main() {\n    Early(true)\n    print \"returned\"\n}\n"
     ))
 
-    // 4. Bare throw followed by statement on next line (#484)
-    observations.Add(EvaluateCheckBuildAgreement(
+    // 4. Bare throw followed by statement on next line (#484 — both check and build parse as bare throw + separate statement, rejecting with NL312 unreachable code rather than swallowing the next line)
+    observations.Add(EvaluateCheckBuildUnreachableAgreement(
         "#484: bare throw followed by next-line statement",
         "bare-throw-nextline",
-        "import System\n\nfunc Rethrow(): void {\n    try {\n        throw new InvalidOperationException(\"boom\")\n    } catch ex: InvalidOperationException {\n        throw\n        y := 2\n    }\n}\n\nfunc main() {\n    try {\n        Rethrow()\n        print \"missed\"\n    } catch ex: InvalidOperationException {\n        print ex.Message\n    }\n}\n",
-        "boom"
+        "import System\n\nfunc Rethrow(): void {\n    try {\n        throw new InvalidOperationException(\"boom\")\n    } catch ex: InvalidOperationException {\n        throw\n        y := 2\n    }\n}\n\nfunc main() {\n    try {\n        Rethrow()\n        print \"missed\"\n    } catch ex: InvalidOperationException {\n        print ex.Message\n    }\n}\n"
     ))
 
     // 5. #if FALSE inside block comment (#484)
@@ -245,15 +251,9 @@ test "parser agreement and preprocessor metamorphic debt ratchet" {
         "neg:negf:posf"
     ))
 
-    // Exact-match auto-shrink debt ratchet: every entry fails today against Cli.dll.
-    // Fixing any item fails this test until the item is removed here and promoted to a green test.
+    // Exact-match auto-shrink debt ratchet: all #484 items are now active GREEN checks;
+    // only #485 items remain pinned in expectedDebt.
     expectedDebt: string[] = [
-        "#484: expr-bodied property followed by field initializers",
-        "#484: is/as precedence vs + agrees between check and build",
-        "#484: bare return followed by next-line statement",
-        "#484: bare throw followed by next-line statement",
-        "#484: #if FALSE inside block comment",
-        "#484: #if FALSE inside raw string literal",
         "#485: ?? right-associativity in AST and evaluation",
         "#485: negative integer and float match patterns"
     ]

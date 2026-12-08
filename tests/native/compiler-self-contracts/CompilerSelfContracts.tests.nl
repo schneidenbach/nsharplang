@@ -22,10 +22,7 @@ test "Rule 1 (#480): no new CustomAttributeBuilder in src/" {
         CompilerSelfContractScanner.CustomAttributeBuilderPattern()
     )
 
-    ratchet := [
-        "src/NSharpLang.Compiler.Plan/ColumnarParameterDefaultEmitter.nl|1",
-        "src/NSharpLang.Compiler.Plan/ColumnarParameterDefaultValue.nl|1"
-    ]
+    ratchet: string[] = new string[](0)
 
     failures := CompilerSelfContractScanner.EvaluateRatchet(
         "R1-no-custom-attribute-builder",
@@ -51,25 +48,7 @@ test "Rule 2 (#480, #489): no runtime-only Enum/Nullable reflection APIs in Sema
         CompilerSelfContractScanner.RuntimeOnlyEnumOrNullablePattern()
     )
 
-    ratchet := [
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerAssignment.nl|1",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerAttributeValidator.nl|2",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerLiteralExpressions.nl|1",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerLoopSequence.nl|1",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerOperatorExpressions.nl|2",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerPassThroughOperands.nl|1",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerPatternShapes.nl|2",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerVariableDeclaration.nl|1",
-        "src/NSharpLang.Compiler.Model/AnalyzerConversionFacts.nl|1",
-        "src/NSharpLang.Compiler.Model/NullState.nl|1",
-        "src/NSharpLang.Compiler.Model/TypeInfoIdentityFacts.nl|1",
-        "src/NSharpLang.Compiler.Plan/ColumnarConstructionPlanner.nl|3",
-        "src/NSharpLang.Compiler.Plan/ColumnarDefinitions.nl|2",
-        "src/NSharpLang.Compiler.Plan/ColumnarGenericConstraintPlanner.nl|1",
-        "src/NSharpLang.Compiler.Plan/ColumnarParameterDefaultEmitter.nl|6",
-        "src/NSharpLang.Compiler.Plan/ColumnarParameterDefaultValue.nl|1",
-        "src/NSharpLang.Compiler.Plan/ColumnarRuntimeGenericMethodResolver.nl|1"
-    ]
+    ratchet: string[] = new string[](0)
 
     failures := CompilerSelfContractScanner.EvaluateRatchet(
         "R2-no-runtime-enum-or-nullable-reflection",
@@ -93,13 +72,7 @@ test "Rule 3 (#489): no == or != typeof(object|int) identity comparisons in Sema
         CompilerSelfContractScanner.TypeofObjectOrIntIdentityPattern()
     )
 
-    ratchet := [
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerArrayLiteral.nl|1",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerAttributeValidator.nl|1",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerMemberAccess.nl|1",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerOperatorExpressions.nl|1",
-        "src/NSharpLang.Compiler.Core/Semantics/AnalyzerPatternShapes.nl|3"
-    ]
+    ratchet: string[] = new string[](0)
 
     failures := CompilerSelfContractScanner.EvaluateRatchet(
         "R3-no-typeof-object-or-int-identity-in-semantics",
@@ -129,11 +102,7 @@ test "Rule 4 (#470, #473): no raw FieldBuilder/MethodBuilder/ConstructorBuilder 
         }
     }
 
-    ratchet := [
-        "src/NSharpLang.Compiler.Emit/ColumnarEventMemberEmitter.nl|4",
-        "src/NSharpLang.Compiler.Emit/ColumnarIteratorRealization.nl|2",
-        "src/NSharpLang.Compiler.Plan/ColumnarAutoPropertyEmitter.nl|4"
-    ]
+    ratchet: string[] = new string[](0)
 
     failures := CompilerSelfContractScanner.EvaluateRatchet(
         "R4-no-raw-builder-token-emit",
@@ -182,10 +151,7 @@ test "Rule 6a (#494): no cmd /c shell invocations in Driver or Compiler" {
         CompilerSelfContractScanner.CmdShellInvocationPattern()
     )
 
-    ratchet := [
-        "src/NSharpLang.Compiler.Driver/CleanCommand.nl|1",
-        "src/NSharpLang.Compiler.Driver/DocCommandKernels.nl|1"
-    ]
+    ratchet: string[] = new string[](0)
 
     failures := CompilerSelfContractScanner.EvaluateRatchet(
         "R6a-no-cmd-shell-invocation",
@@ -218,7 +184,6 @@ test "Rule 6b (#493): no non-atomic File.WriteAllText in Driver or Compiler" {
         "src/NSharpLang.Compiler.Driver/DaemonProtocolKernels.nl|1",
         "src/NSharpLang.Compiler.Driver/DaemonServer.nl|1",
         "src/NSharpLang.Compiler.Driver/DaemonWarmup.nl|1",
-        "src/NSharpLang.Compiler.Driver/DependencyManifestWriter.nl|1",
         "src/NSharpLang.Compiler.Driver/InitCommand.nl|3",
         "src/NSharpLang.Compiler.Driver/RemoveCommand.nl|1",
         "src/NSharpLang.Compiler.Driver/RestoreCommand.nl|1",
@@ -226,7 +191,7 @@ test "Rule 6b (#493): no non-atomic File.WriteAllText in Driver or Compiler" {
         "src/NSharpLang.Compiler.Driver/UpdateCommand.nl|1",
         "src/NSharpLang.Compiler/DocCommand.nl|2",
         "src/NSharpLang.Compiler/FixCommand.nl|1",
-        "src/NSharpLang.Compiler/ProgramCommands.nl|7"
+        "src/NSharpLang.Compiler/ProgramCommands.nl|6"
     ]
 
     failures := CompilerSelfContractScanner.EvaluateRatchet(
@@ -245,14 +210,7 @@ test "Rule 7a (#484): no 6-argument new ParserState omitting source in src/" {
 
     observed := CompilerSelfContractScanner.ScanFilesForSixArgParserState(root, files)
 
-    ratchet := [
-        "src/NSharpLang.Compiler.Syntax/ColumnarParserColumnarFunctionKernels.nl|2",
-        "src/NSharpLang.Compiler.Syntax/ColumnarParserColumnarNominalKernels.nl|1",
-        "src/NSharpLang.Compiler.Syntax/ColumnarParserColumnarStructKernels.nl|1",
-        "src/NSharpLang.Compiler.Syntax/ColumnarParserMemberKernels.nl|1",
-        "src/NSharpLang.Compiler.Syntax/ColumnarParserSignatureKernels.nl|3",
-        "src/NSharpLang.Compiler.Syntax/ColumnarParserTypeBodyKernels.nl|1"
-    ]
+    ratchet: string[] = new string[](0)
 
     failures := CompilerSelfContractScanner.EvaluateRatchet(
         "R7a-no-six-arg-parser-state",
@@ -279,10 +237,7 @@ test "Rule 7b (#484): no == 136 or != 136 newline-kind checks in compacted-strea
         CompilerSelfContractScanner.NewlineKind136Pattern()
     )
 
-    ratchet := [
-        "src/NSharpLang.Compiler.Syntax/ColumnarParserColumnarFunctionKernels.nl|2",
-        "src/NSharpLang.Compiler.Syntax/ColumnarParserStatementKernels.nl|6"
-    ]
+    ratchet: string[] = new string[](0)
 
     failures := CompilerSelfContractScanner.EvaluateRatchet(
         "R7b-no-newline-kind-136-in-compacted-stream-kernels",

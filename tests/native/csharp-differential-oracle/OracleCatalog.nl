@@ -651,36 +651,11 @@ func OracleCases(): List<OracleCase> {
 func KnownDivergences(): List<KnownDivergence> {
     known := new List<KnownDivergence>()
 
-    // 1. Unsigned & signed integer / float casts (#303, #477)
+    // 1. Unsigned & signed integer / float casts (#303)
     known.Add(new KnownDivergence("cast_uint_max_to_long", "#303", "(long)uint.MaxValue sign-extends to -1 instead of zero-extending to 4294967295"))
     known.Add(new KnownDivergence("cast_uint_max_to_double", "#303", "(double)uint.MaxValue emits signed conv.r8 (-1) instead of conv.r.un; conv.r8"))
     known.Add(new KnownDivergence("cast_ulong_max_to_double", "#303", "(double)ulong.MaxValue emits signed conv.r8 (-1) instead of conv.r.un; conv.r8"))
     known.Add(new KnownDivergence("cast_double_large_to_ulong", "#303", "(ulong)9.3e18 saturates to long.MaxValue instead of converting via conv.u8"))
-    known.Add(new KnownDivergence("cast_neg1_var_to_ulong_interp", "#477", "Interpolated (ulong)n for n = -1 zero-extends to 4294967295 instead of 18446744073709551615"))
-
-    // 2. Checked arithmetic & casts (#304, #476)
-    known.Add(new KnownDivergence("checked_long_plus_int_overflow", "#476", "checked(long.MaxValue + int) misses add.ovf on mixed long + int and wraps"))
-    known.Add(new KnownDivergence("checked_long_sub_int_overflow", "#476", "checked(long.MinValue - int) misses sub.ovf on mixed long - int and wraps"))
-    known.Add(new KnownDivergence("checked_long_mul_int_overflow", "#476", "checked(long * int) misses mul.ovf on mixed long * int and wraps"))
-    known.Add(new KnownDivergence("checked_cast_int_to_byte_overflow", "#304", "checked((byte)300) emits unchecked conv.u1 (44) instead of conv.ovf.u1"))
-    known.Add(new KnownDivergence("checked_cast_long_to_int_overflow", "#304", "checked((int)3000000000L) emits unchecked conv.i4 instead of conv.ovf.i4"))
-    known.Add(new KnownDivergence("checked_cast_neg1_to_uint_overflow", "#304", "checked((uint)(-1)) emits unchecked conv.u4 instead of conv.ovf.u4"))
-    known.Add(new KnownDivergence("checked_cast_neg1_to_ulong_overflow", "#304", "checked((ulong)(-1)) emits unchecked conversion instead of conv.ovf.u8"))
-
-    // 3. NaN & unsigned comparisons + relational / list match patterns (#475)
-    known.Add(new KnownDivergence("nan_match_le", "#475", "Relational match pattern <= 5.0 erroneously matches double.NaN"))
-    known.Add(new KnownDivergence("nan_match_ge", "#475", "Relational match pattern >= 5.0 erroneously matches double.NaN"))
-    known.Add(new KnownDivergence("ulong_max_match_lt", "#475", "Relational match pattern < 10UL uses signed compare on ulong.MaxValue"))
-    known.Add(new KnownDivergence("ulong_max_match_gt", "#475", "Relational match pattern > 0UL uses signed compare on ulong.MaxValue"))
-    known.Add(new KnownDivergence("list_pattern_null_array", "#475", "List pattern [1, 2] on null array throws NullReferenceException instead of missing"))
-
-    // 4. Lifted nullable, interpolation ==, float precision, Union match, byte enum, Buffer.MemoryCopy
-    known.Add(new KnownDivergence("lifted_nullable_never_eq_both_null", "#477", "Lifted (NeverEqStruct?)null == (NeverEqStruct?)null calls operator == instead of returning True"))
-    known.Add(new KnownDivergence("class_custom_eq_interp", "#477", "Interpolated b1 == b2 on class with custom operator == uses reference equality instead of op_Equality"))
-    known.Add(new KnownDivergence("float_double_rounding_bits", "#482", "Float literal suffers double-rounding through double (1065353216 vs 1065353217)"))
-    known.Add(new KnownDivergence("union_object_string_match_obj_first", "#469", "Union<object, string> active string arm matches earlier object arm via Is<object>()"))
-    known.Add(new KnownDivergence("byte_enum_cast_256_eq_undefined", "#477/#478", "Casting int 256 to byte-backed JsonValueKind skips byte truncation before equality"))
-    known.Add(new KnownDivergence("buffer_memory_copy_overflow_throws", "#478", "Buffer.MemoryCopy with len > dst.Length throws ArgumentException instead of ArgumentOutOfRangeException"))
 
     return known
 }

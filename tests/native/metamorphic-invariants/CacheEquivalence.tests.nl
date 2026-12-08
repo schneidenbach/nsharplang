@@ -162,18 +162,13 @@ func CheckDeleteMemberBThenWorkspace(): MetaDebtObservation {
     }
 }
 
-test "workspace cache metamorphic equivalence debt ratchet" {
+test "workspace cache metamorphic equivalence invariants (promoted from #493)" {
     observations := new List<MetaDebtObservation>()
     observations.Add(CheckWorkspaceThenProjectA())
     observations.Add(CheckProjectsAThenBThenWorkspace())
     observations.Add(CheckDeleteMemberBThenWorkspace())
 
-    // Exact-match auto-shrink debt ratchet: every entry fails today against Cli.dll (#493).
-    // Fixing any item fails this test until the item is removed here and promoted to a green test.
-    expectedDebt: string[] = [
-        "#493: workspace check followed by --project A matches cold --project A",
-        "#493: single-project checks A and B followed by workspace check matches cold workspace check",
-        "#493: deleting member B and re-running workspace check matches cold check of A alone"
-    ]
+    // All #493 workspace cache equivalence invariants are now active GREEN checks (0 remaining debt).
+    expectedDebt: string[] = new string[](0)
     AssertExactDebtRatchet("CacheEquivalence", expectedDebt, observations)
 }

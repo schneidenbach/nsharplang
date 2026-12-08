@@ -106,8 +106,7 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
         extRun := BuildCSharpConsumer(root, "DebtExtension317", built.AssemblyPath, extCs, true)
         AssertKnownDebt("#317", "CSharp.ExtensionMethodCall", ClassifyCSharpOutcome(extRun, "CS1061"), "CS1061", "ok")
 
-        // #480: Extra `0` flag in `Dictionary<int?, string?>` `NullableAttribute` turns `string?`
-        // oblivious so Roslyn silently allows `d[1].Length` instead of failing with `CS8602`.
+        // Promoted from #480: `Dictionary<int?, string?>` value flag is nullable, so Roslyn reports CS8602.
         dictNullCs :=
             "using System.Collections.Generic;\n" +
             "using AbiFixture;\n" +
@@ -119,8 +118,8 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        }\n" +
             "    }\n" +
             "}\n"
-        dictNullRun := BuildCSharpConsumer(root, "DebtDictNull480", built.AssemblyPath, dictNullCs, true)
-        AssertKnownDebt("#480", "CSharp.DictNullableValue.CS8602", ClassifyCSharpOutcome(dictNullRun, "CS8602"), "ok", "CS8602")
+        dictNullRun := BuildCSharpConsumer(root, "GreenDictNull480", built.AssemblyPath, dictNullCs, true)
+        AssertGreen("CSharp.DictNullableValue.CS8602", ClassifyCSharpOutcome(dictNullRun, "CS8602"), "CS8602")
 
         // #447: `record struct MetricRecord` does not implement `IEquatable<MetricRecord>` (`CS0029`).
         eqCs :=
@@ -137,8 +136,7 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
         eqRun := BuildCSharpConsumer(root, "DebtIEquatable447", built.AssemblyPath, eqCs, true)
         AssertKnownDebt("#447", "CSharp.RecordStruct.IEquatable", ClassifyCSharpOutcome(eqRun, "CS0029"), "CS0029", "ok")
 
-        // #482: `private`/`internal` members and types leak as `Public`, so an external C# assembly
-        // compiles against them instead of failing with `CS0122` (inaccessible due to protection level).
+        // Promoted from #482: `private`/`internal` members and types are inaccessible to external C# (CS0122).
         visLeakCs :=
             "using AbiFixture;\n" +
             "namespace Consumer {\n" +
@@ -149,8 +147,8 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        }\n" +
             "    }\n" +
             "}\n"
-        visLeakRun := BuildCSharpConsumer(root, "DebtVisibility482", built.AssemblyPath, visLeakCs, true)
-        AssertKnownDebt("#482", "CSharp.VisibilityIsolation.CS0122", ClassifyCSharpOutcome(visLeakRun, "CS0122"), "ok", "CS0122")
+        visLeakRun := BuildCSharpConsumer(root, "GreenVisibility482", built.AssemblyPath, visLeakCs, true)
+        AssertGreen("CSharp.VisibilityIsolation.CS0122", ClassifyCSharpOutcome(visLeakRun, "CS0122"), "CS0122")
     } finally {
         AbiDeleteTempDirectory(root)
     }

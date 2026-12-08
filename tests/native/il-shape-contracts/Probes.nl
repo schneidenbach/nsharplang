@@ -111,31 +111,20 @@ class GreenProbes {
     static func ConvertDoubleToInt32(): int {
         return Convert.ToInt32(3.7)
     }
-}
 
-class DebtProbes {
-    // #483: ReadOnlySpan<int>[i] should call get_Item directly without Slice / MemoryMarshal.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    static func ReadOnlySpanIndexRead(span: ReadOnlySpan<int>, i: int): int {
-        return span[i]
-    }
-
-    // #476: N# does not yet parse `checked { x += 1 }` blocks (parser only parses `checked(expr)`)
-    // or emit `checked(x += 1)` (declined at emit.expression-statement.unsupported /
-    // emit.expression.unhandled-kind). Closest compilable checked-overflow probe on tip:
-    // `checked((int)big)` emits unchecked `conv.i4` instead of `conv.ovf.i4`.
+    // Promoted from #476/#304: checked((int)big) emits conv.ovf.i4 instead of unchecked conv.i4.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static func CheckedNarrowingCast(big: long): int {
         return checked((int)big)
     }
 
-    // #476: checked(aLong + anInt) should emit add.ovf instead of plain add.
+    // Promoted from #476: checked(aLong + anInt) emits add.ovf instead of plain add.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static func CheckedMixedLongIntAdd(aLong: long, anInt: int): long {
         return checked(aLong + anInt)
     }
 
-    // #469: Union<object, string> match should not call Union.Is reflection helper.
+    // Promoted from #469: Union<object, string> match dispatches by Index without Union.Is reflection helper.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static func UnionMatchObjectOrString(u: object | string): int {
         return match u {
@@ -144,10 +133,18 @@ class DebtProbes {
         }
     }
 
-    // #483: byte[] read should emit 1-byte ldelem.u1 rather than 5-byte ldelem System.Byte.
+    // Promoted from #483: byte[] read emits 1-byte ldelem.u1 rather than 5-byte ldelem System.Byte.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static func ByteArrayIndexRead(arr: byte[], i: int): byte {
         return arr[i]
+    }
+}
+
+class DebtProbes {
+    // #483: ReadOnlySpan<int>[i] should call get_Item directly without Slice / MemoryMarshal.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static func ReadOnlySpanIndexRead(span: ReadOnlySpan<int>, i: int): int {
+        return span[i]
     }
 
     // #446: non-capturing lambda () => 42 should cache its delegate and allocate 0 bytes.

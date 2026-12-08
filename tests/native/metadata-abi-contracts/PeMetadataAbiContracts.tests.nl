@@ -37,14 +37,13 @@ test "PE metadata and collectible-ALC NullabilityInfoContext enforce ABI contrac
         AssertGreen("Nullability.GetNonNullString.PE", getNonNullStr.ReturnNullableFlags(), "[1]")
         AssertGreen("Nullability.GetNonNullString.NIC", refl.ReturnState("GetNonNullString"), "!")
 
-        // #480: Nullable<T> value types do not consume a NullableAttribute flag slot in ECMA-335 /
-        // Roslyn; emitting `0` for `int?` shifts `Dictionary<int?, string?>`'s value flag to oblivious.
+        // Promoted from #480: Nullable<T> value types do not consume a NullableAttribute flag slot.
         getDict := must nullType.FindMethod("GetDict")
-        AssertKnownDebt("#480", "Nullability.GetDict.PE", getDict.ReturnNullableFlags(), "[1, 0, 2]", "[1, 2]")
-        AssertKnownDebt("#480", "Nullability.GetDict.NIC", refl.ReturnState("GetDict"), "!<?,oblivious>", "!<?,?>")
+        AssertGreen("Nullability.GetDict.PE", getDict.ReturnNullableFlags(), "[1, 2]")
+        AssertGreen("Nullability.GetDict.NIC", refl.ReturnState("GetDict"), "!<?,?>")
 
         getList := must nullType.FindMethod("GetList")
-        AssertKnownDebt("#480", "Nullability.GetList.PE", getList.ReturnNullableFlags(), "[1, 0]", "[1]")
+        AssertGreen("Nullability.GetList.PE", getList.ReturnNullableFlags(), "[1]")
         AssertGreen("Nullability.GetList.NIC", refl.ReturnState("GetList"), "!<?>")
 
         // ── 2. VISIBILITY METADATA (MethodAttributes / TypeAttributes) ───────────────────────
@@ -55,16 +54,16 @@ test "PE metadata and collectible-ALC NullabilityInfoContext enforce ABI contrac
         AssertGreen("Visibility.IPublicApi", pe.RequireType("AbiFixture.IPublicApi").VisibilityName(), "Public")
         AssertGreen("Visibility.PublicStatus", pe.RequireType("AbiFixture.PublicStatus").VisibilityName(), "Public")
 
-        // #482: Explicit `private`/`internal` modifiers on properties and top-level interfaces/enums
-        // currently emit as `Public` in PE metadata.
+        // Promoted from #482: Explicit `private`/`internal` modifiers on properties and top-level
+        // interfaces/enums emit with Private / Assembly / NotPublic visibility in PE metadata.
         getToken := must visType.FindMethod("get_Token")
-        AssertKnownDebt("#482", "Visibility.get_Token", getToken.VisibilityName(), "Public", "Private")
+        AssertGreen("Visibility.get_Token", getToken.VisibilityName(), "Private")
 
         getHelper := must visType.FindMethod("get_helper")
-        AssertKnownDebt("#482", "Visibility.get_helper", getHelper.VisibilityName(), "Public", "Assembly")
+        AssertGreen("Visibility.get_helper", getHelper.VisibilityName(), "Assembly")
 
-        AssertKnownDebt("#482", "Visibility.IInternalApi", pe.RequireType("AbiFixture.IInternalApi").VisibilityName(), "Public", "NotPublic")
-        AssertKnownDebt("#482", "Visibility.InternalStatus", pe.RequireType("AbiFixture.InternalStatus").VisibilityName(), "Public", "NotPublic")
+        AssertGreen("Visibility.IInternalApi", pe.RequireType("AbiFixture.IInternalApi").VisibilityName(), "NotPublic")
+        AssertGreen("Visibility.InternalStatus", pe.RequireType("AbiFixture.InternalStatus").VisibilityName(), "NotPublic")
 
         // ── 3. STRUCT LAYOUT (TypeAttributes.LayoutMask) ─────────────────────────────────────
         AssertGreen("StructLayout.ExplicitPoint", pe.RequireType("AbiFixture.ExplicitPoint").LayoutName(), "SequentialLayout")
@@ -76,12 +75,11 @@ test "PE metadata and collectible-ALC NullabilityInfoContext enforce ABI contrac
         AssertGreen("Attributes.SeparateFlags.Flags", sepFlags.HasAttribute("System.FlagsAttribute").ToString(), "True")
         AssertGreen("Attributes.SeparateFlags.Obsolete", sepFlags.HasAttribute("System.ObsoleteAttribute").ToString(), "True")
 
-        // #480: Boxed float literal `1.5f` passed to an `object` attribute parameter is encoded as
-        // `ELEMENT_TYPE_R8` (`System.Double`) instead of `ELEMENT_TYPE_R4` (`System.Single`).
+        // Promoted from #480: Boxed float literal `1.5f` encodes as ELEMENT_TYPE_R4 (System.Single).
         carrier := pe.RequireType("AbiFixture.BoxedFloatCarrier")
         payloadAttr := must carrier.FindAttribute("AbiFixture.PayloadAttribute")
-        AssertKnownDebt("#480", "Attributes.BoxedFloat.PETag", PeDecodeBoxedObjectArgTag(payloadAttr.BlobBytes), "ELEMENT_TYPE_R8", "ELEMENT_TYPE_R4")
-        AssertKnownDebt("#480", "Attributes.BoxedFloat.RuntimeType", refl.BoxedFloatRuntimeArgType, "System.Double", "System.Single")
+        AssertGreen("Attributes.BoxedFloat.PETag", PeDecodeBoxedObjectArgTag(payloadAttr.BlobBytes), "ELEMENT_TYPE_R4")
+        AssertGreen("Attributes.BoxedFloat.RuntimeType", refl.BoxedFloatRuntimeArgType, "System.Single")
 
         // Green baseline: `[LibraryImport("c", EntryPoint = "abs")]` without `[SuppressGCTransition]`.
         nativeType := pe.RequireType("AbiFixture.NativeImports")

@@ -296,12 +296,9 @@ test "tooling, test host, path, and LSP utility debt ratchet" {
     observations.Add(CheckPercentEncodedWindowsDriveUri())
     observations.Add(CheckCrlfEolIdentifierLookup())
 
-    // Exact-match auto-shrink debt ratchet: every entry fails today against Cli.dll / Compiler.CodeIntel.
-    // Fixing any item fails this test until the item is removed here and promoted to a green test.
+    // Exact-match auto-shrink debt ratchet: #497 code-fix, #497 ValueTask<int> test host, and
+    // #496 UriToFilePath are now active GREEN checks; only CRLF EOL lookup remains pinned.
     expectedDebt: string[] = [
-        "#497: NL003 code fix / nlc fix must not delete && isAuthorized() in unnecessary null check",
-        "#497: nlc test on failing ValueTask<int> test reports Failed",
-        "#496: EditorWorkspaceFacts.UriToFilePath decodes file:///c%3A/foo/bar.nl without leading slash",
         "#496: CodeIntelligenceTextUtilities CRLF EOL identifier lookup matches LF"
     ]
     AssertExactDebtRatchet("ToolingAndConcurrency", expectedDebt, observations)
