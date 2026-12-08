@@ -289,7 +289,9 @@ func main() {
 A literal follows the same rule as any other assignment, so `size: byte = 50` is a `byte` and
 `size: byte = 300` is a type mismatch ([NL202](./errors/NL202.md)) on the default; so are
 `n: int = null` (write `n: int? = null`, or `= default` for `0`) and `ratio: float = 2.5` (write
-`2.5f`). The literal `0` is also every enum's zero (`flags: Options = 0`). A value read at run time
+`2.5f`). An enum parameter accepts a named member of the same enum, including enums from
+referenced assemblies with any CLR integer backing type. The literal `0` is every enum's zero
+(`flags: Options = 0`). A value read at run time
 — `DateTime.MinValue`, `TimeSpan.Zero`, a call — is not a constant and is
 [NL410](./errors/NL410.md); `= default` is the constant spelling of a struct's zero value.
 
@@ -418,10 +420,34 @@ Three rules follow from "read-only":
 - **It may not be captured** by a lambda or a local function, for the reason every by-reference
   parameter cannot be: the closure outlives the frame the reference points into.
 
-`in` is not interchangeable with `ref` or `out` at a call site, in either direction. `ref` and `out`
-must be written; writing `ref` where the parameter is `in` is refused, and omitting the word where the
-parameter is `ref` is refused too. What `in` adds is that *omitting* it is fine — there is nothing for
-the word to warn a reader about, because the callee cannot change what they passed.
+`in` is not interchangeable with `out`, and it does not make a `ref` parameter optional: `ref` and
+`out` must be written, and omitting either is refused. A `ref` argument can also bind to an `in`
+parameter; the callee still sees it as read-only. N# reports [NL908](./errors/NL908.md), the same
+advice as C# 12's CS9191, because writing `in` better describes the selected parameter. What `in` adds
+is that *omitting* the modifier is fine — there is nothing for the word to warn a reader about,
+because the callee cannot change what they passed.
+
+When a call omits the modifier and both `Pick(value: T)` and `Pick(in value: T)` apply, the by-value
+overload is better. Writing `in` selects the `in` overload and does not apply to a by-value parameter.
+Writing `ref` makes an `in` overload applicable; when compared with a `ref` overload of the same
+parameter type, both have the same effective ref-kind for better-function comparison. Constructors
+follow the same applicability and better-member rules as methods:
+
+```n#
+class Choice {
+    constructor(value: int) { }
+    constructor(in value: int) { }
+}
+
+func Pick(value: int): int { return 1 }
+func Pick(in value: int): int { return 2 }
+
+value := 7
+byValue := new Choice(value)    // constructor(value: int)
+byIn := new Choice(in value)    // constructor(in value: int)
+ordinary := Pick(value)         // Pick(value: int)
+explicit := Pick(in value)      // Pick(in value: int)
+```
 
 In CLR metadata an `in` parameter is `&T` carrying `ParameterAttributes.In` and
 `[IsReadOnlyAttribute]` — exactly what C# writes, so C# and F# consumers see an `in` parameter and not
@@ -1235,6 +1261,60 @@ onChange: EventHandler<PriceArgs> = (sender, args) => {
 }
 ```
 
+The element type of a library collection may be one of your own too. A lambda passed to
+`List<PriceArgs>.Sort`, `Find` or `FindIndex` gets `PriceArgs` parameters, so it can pass them on to a
+function that expects a `PriceArgs`:
+
+```n#
+prices.Sort((left, right) => Ranking.Score(left).CompareTo(Ranking.Score(right)))
+```
+
+#### Delegate creation expressions
+
+A delegate creation expression `new D(...)` takes a single lambda or method group. The lambda
+gets its parameter types from `D`, and the method group binds the overload that matches `D`:
+
+```n#
+func isNegative(x: int): bool => x < 0
+
+negative := new Predicate<int>(x => x < 0)
+increment := new Func<int, int>(x => x + 1)
+byValue := new Comparison<int>((a, b) => a - b)
+five := new Func<int>(() => 5)
+fromMethod := new Predicate<int>(isNegative)
+```
+
+#### A lambda passed to an overloaded API
+
+When a lambda is passed to an overloaded method or constructor, the analyzer decides which overload
+applies, and so which delegate the lambda becomes, using the C# rules:
+
+- The lambda must have the delegate's parameter count.
+- A parameter whose type you wrote must be exactly the delegate's parameter type.
+- An `async` lambda needs a delegate that returns a task.
+- Every value the body returns must convert to the delegate's return type.
+- Among the overloads that remain, a delegate that keeps the body's value is preferred.
+
+A parameter declared as `System.Delegate` supplies no parameter types to a lambda. An implicitly
+typed handler such as `app.MapGet("/health", async ctx => { ... })` gets `ctx` from the
+`RequestDelegate` overload.
+
+Code generation then uses that same overload. It does not make a second choice of its own:
+
+```n#
+Parallel.For(0, 10, i => queue.Enqueue(i))                  // Action<int>, the int bounds
+Parallel.Invoke(() => first(), () => second())              // the params Action[] form
+Enumerable.Range(0, 100).AsParallel().Select(x => x * 2)    // ParallelQuery<int>.Select
+t := Task.Run(() => { return 7 })                           // Func<int>: an int is not a Task
+timer := new Timer(_ => done.Set(), null, 10, -1)           // TimerCallback, the int periods
+Parallel.For(0, 10, (i: long) => total.Add(i))              // Action<long>: the written type decides
+```
+
+A `params` method gets its expanded form (one lambda per array element) only when no normal form
+applies. In the same way, a trailing optional parameter is filled with its default only when no
+overload takes the arguments exactly as written. For example, `await query.ToListAsync()` passes the
+default `CancellationToken`.
+
 ### Calling a delegate held in a member
 
 A delegate stored in a field or a property is called through its owner exactly as a method is — the
@@ -1287,6 +1367,43 @@ first := handlers[0](event)            // and the one the list holds
 // Explicit types
 convert := items.Select((string s) => int.Parse(s))
 ```
+
+### Passing a lambda to a framework method
+
+You can pass a lambda directly to a .NET method that accepts a delegate. The method's signature
+provides the parameter and return types for the lambda.
+
+```n#
+import System.Collections.Concurrent
+import System.Linq
+import System.Threading.Tasks
+
+func Squares(n: int): int {
+    seen := new ConcurrentQueue<int>()
+    Parallel.For(0, n, i => seen.Enqueue(i * i))   // Parallel.For(int, int, Action<int>)
+    return seen.Count
+}
+
+func Doubled(): int => Enumerable.Range(0, 100).AsParallel().Select(x => x * 2).Sum()
+```
+
+A lambda can capture a local that holds an object and still let the enclosing body change that
+object's members. Writing `job.Output = "..."` changes the object, not the variable `job`, so the
+lambda and the body keep sharing the same object.
+
+```n#
+func Run(job: Job) {
+    worker := Task.Run(() => Fill(job))
+    worker.Wait()
+    if job.Output == "" {
+        job.Output = "empty"
+    }
+}
+```
+
+If an inline lambda in a generator or async body reports [`NL103`](./errors/NL103.md), try assigning
+it to a local with an explicit delegate type before passing it. Methods that take expression trees,
+such as Entity Framework's `HasKey(p => p.Id)`, require expression-tree lowering.
 
 ### Lambda Without Parentheses (Single Parameter)
 
@@ -1368,6 +1485,16 @@ value from the body and N# wraps it in `Task<T>`. Explicit `Task` signatures
 are unit-returning async methods, so no `return` statement is required after the
 last `await`.
 
+The compiler emits a value-type state machine for each async method. Calling the method starts its
+body immediately; when an `await` sees an incomplete awaiter, the method stores its live locals and
+awaiter, registers a continuation, and returns its task. No thread stays parked while the operation
+is pending. When the awaiter completes, the state machine resumes, obtains the result, and continues
+from that point. A completed await stays on the current call, so an async method with no incomplete
+await can finish before returning its already-completed task. Exceptions before or after suspension
+fault the returned task; cancellation propagates through the task's canceled state. Task awaiters use
+the current `SynchronizationContext` by default, while `ConfigureAwait(false)` opts out when the
+awaitable provides that API. The synchronous CLR entry wrapper waits once for an async `main`.
+
 ```n#
 async func save(path: string, content: string): Task {
     await File.WriteAllTextAsync(path, content)
@@ -1400,12 +1527,12 @@ async func work(x: int): Task {
 }
 ```
 
-### Generic async methods
+### Generic async functions and methods
 
-An `async` method on a type (static or instance) may declare its own type parameters. The result is
-the project's async family over the written result, as for any async function: `ValueTask<T>` by
-default, `Task<T>` under `language.asyncDefaultType: Task`, or whatever `Task<T>` / `ValueTask<T>` the
-signature writes. This matches C#, where `async Task<T> Read<T>()` carries `T` on the method:
+An `async func` or method may declare type parameters. The result is the project's async family over
+the written result: `ValueTask<T>` by default, `Task<T>` under `language.asyncDefaultType: Task`, or
+the `Task<T>` / `ValueTask<T>` family written in the signature. The state machine carries the
+function's generic parameters, as C# does:
 
 ```n#
 import System.Text.Json
@@ -1426,13 +1553,17 @@ func main() {
 
 Type arguments are inferred from arguments where they can be, a constraint (`where T : class`)
 applies, a `T` local may live across an `await`, and the result may be `T`, `T[]`, a tuple, or
-`Box<T>`. A generic **free** `async func` and a generic **local** `async` function are not supported
-yet; declare the generic async function as a method on a type instead.
+`Box<T>`. Generic async local functions and async lambdas also work inside generic and async owners:
+their generated state machines close over the owner's type parameters and preserve their constraints.
 
-### Async Void
+### No `async void`
+
+An async function always returns a task-like value. When its return type is omitted, N# uses the
+project's configured default (`ValueTask` unless `language.asyncDefaultType: Task` is set). An async
+lambda targeting a void-returning delegate is rejected by [`NL334`](./errors/NL334.md), so callers
+always have a task through which to observe completion or failure.
 
 ```n#
-// Only for event handlers
 async func onButtonClick() {
     await Task.Delay(1000)
     Console.WriteLine("Clicked!")
@@ -1505,8 +1636,8 @@ func loadAll(paths: string[]): int {
 
 Two diagnostics guard the keyword. Writing `async` where the target returns no task is
 [`NL335`'s mirror, `NL334`](./errors/NL334.md) — there is no `async void` lambda in N#, because
-`await` is lowered synchronously and the keyword would change nothing. Leaving it off when the target
-wants a task is [`NL335`](./errors/NL335.md).
+N# requires async work to return an observable task. Leaving it off when the target wants a task is
+[`NL335`](./errors/NL335.md); using `await` outside an async body is [`NL353`](./errors/NL353.md).
 
 ### Implicit Task Wrapping
 
@@ -1563,13 +1694,13 @@ The wrapper is chosen in this order:
      asyncDefaultType: Task   # or ValueTask, the default
    ```
 
-An N# `async func` has finished by the time it returns, because `await` is lowered synchronously.
-A `ValueTask` is therefore built straight from the result and the call allocates nothing, while a
-`Task<T>` costs one task object per call. The trade is that a `ValueTask` may be awaited only once:
-choose `Task` for a project whose async members are awaited more than once, stored, or handed to
-APIs that expect `Task`. There is no setting for pooled `ValueTask` builders, since a function that
-never suspends keeps no state to pool; a `language.pooledAsync` key in `project.yml` is reported as
-a configuration error.
+An N# `async func` runs until it reaches an incomplete await, then returns an incomplete task and
+resumes through its state machine when the awaiter completes. An already-completed await continues
+inline. Exceptions before or after suspension are recorded on the returned task. The process entry
+wrapper waits for a task-returning `main` once before exiting. A `ValueTask` may be awaited only
+once: choose `Task` for a project whose async members are awaited more than once, stored, or handed
+to APIs that expect `Task`. Pooled async builders are not currently configurable; a
+`language.pooledAsync` key in `project.yml` is reported as a configuration error.
 
 **APIs that find a method by name need the setting, not inference.** ASP.NET Core middleware is
 duck-typed: the framework looks up `Invoke`/`InvokeAsync` by name at startup and requires it to
@@ -1931,6 +2062,12 @@ func* ticks(log: List<string>): IEnumerable<int> {
 
 ### What a generator body may not contain
 
+- a `ref`, `out`, `in` or `&T` parameter ([NL355](./errors/NL355.md)) — the parameters move into the
+  generated state machine, which outlives the caller's storage such a parameter points at. The same
+  rule applies to `async func*` and `async func`.
+- a return type other than `IEnumerable<T>` (`IAsyncEnumerable<T>` for `async func*`), reported as
+  NL202; the nullable spelling `IEnumerable<T>?` is the same type. A `func*` is a lazy sequence; a
+  function that hands back a `List<T>` is an ordinary `func` that builds and returns the list.
 - `return <value>` — a generator produces values with `yield` and stops with `yield break`.
 - a `yield` inside a `try` that declares a `catch`, or inside a `catch` or `finally` handler
   ([NL332](./errors/NL332.md)) — a suspension has to be resumable, and only a `finally` can be
@@ -1943,13 +2080,44 @@ func* ticks(log: List<string>): IEnumerable<int> {
 - `await` outside an `async func*`.
 - a `yield` or `await` inside a `lock` statement ([NL351](./errors/NL351.md)); lock blocks without
   suspension are supported.
-- a COMPOUND assignment (`+=`, `-=`, …) whose target is an indexer or a member; write the plain form
-  (`table[key] = table[key] + 1`).
+- a compound assignment on an INDEXER whose value contains an `await` (`counts[key] += await next()`);
+  await into a local first. On a member it is supported in C#'s order — receiver, current value,
+  awaited value, write — for a class receiver and for a struct local or a field chain over one
+  (`p.X = await next()`, `box.Total += await next()`). The same statements without an `await` —
+  `box.Total += n`, `counts[key] += 1`, `p.X++`, `cells[0].X = 7` on a struct array element — are
+  ordinary read-modify-writes that evaluate the receiver and the index once.
+- a `Span<T>`, `ReadOnlySpan<T>` or other `ref struct` parameter ([NL355](./errors/NL355.md)); pass an
+  array or a `Memory<T>`/`ReadOnlyMemory<T>` and take the span inside the body.
+
+The state-machine lowering does not yet cover every expression an ordinary function body accepts.
+These shapes compile in a plain `func` but stop the build of a `func*`, `async func*` or `async func`
+with [NL103](./errors/NL103.md), which names the function (it does not yet point at the line):
+
+- an `is` pattern test, a `match` expression (including over a union or a string), and `?.`;
+- an untyped lambda local (`f := (x: int) => x * 2`; give the local its delegate type), a lambda
+  that returns a lambda, and block-lambda statements outside the supported set of expression
+  statements, assignments, local declarations, `print`, `if` and `return`;
+- a call to a local function;
+- the error capture `v, err := call()` and a deconstruction that assigns existing bindings
+  (`a, b = pair`); a declaring deconstruction (`a, b := pair`) is supported.
 
 ### Async generators
 
 `async func*` returns `IAsyncEnumerable<T>` and is consumed with `await foreach`. The same
 ordinary-expression surface applies.
+
+`await foreach` binds its collection by pattern, as C# does: a parameterless `GetAsyncEnumerator()`
+whose result has a readable `Current` and a `MoveNextAsync()` that awaits to `bool`, with an optional
+`DisposeAsync()` called when the loop ends. Both a .NET type and a class or struct declared in N#
+qualify, whether or not it implements `IAsyncEnumerable<T>`; an N# class that implements
+`IAsyncEnumerable<T>` with `GetAsyncEnumerator(token)` is bound through the interface. That also
+includes the BCL wrappers, alone or chained:
+
+```n#
+await foreach row in rows().WithCancellation(token).ConfigureAwait(false) {
+    print row
+}
+```
 
 Async iterators may be instance members and may declare method type parameters. Their state machines
 capture `this`, readable enclosing fields, parameters and locals, and carry the enclosing type and
@@ -1981,8 +2149,12 @@ async func* rows(): IAsyncEnumerable<string> {
 ```
 
 The awaited operand may be any awaitable — a `Task`, a `Task<T>`, a `ValueTask<T>`, or a type of your
-own — because the compiler asks the operand's own type for `GetAwaiter()`, and that awaiter for
-`IsCompleted`, `OnCompleted(Action)` and `GetResult()`. An `await` may appear inside a larger
+own — because the compiler asks the operand's own type for `GetAwaiter()`, and that awaiter for a
+readable `bool IsCompleted`, parameterless `GetResult()` and the `INotifyCompletion` contract.
+An explicit `INotifyCompletion.OnCompleted` implementation is valid; a public method with that
+name does not satisfy the contract by itself. Critical awaiters use `ICriticalNotifyCompletion` and
+register through `UnsafeOnCompleted`. A malformed
+awaiter pattern is reported at the `await` expression. An `await` may appear inside a larger
 expression. Values evaluated earlier in the expression are spilled to the iterator state machine and
 reloaded after the await, preserving left-to-right evaluation order across call arguments, binary
 operands, conditions and interpolation holes:
@@ -2181,6 +2353,17 @@ or before a leading `.` or `?.`. The rule applies uniformly to top-level and loc
 methods, expression-bodied properties, and statement expressions; the continued line must remain
 part of the expression.
 
+Any other operator at the start of a line begins a new statement, so put the operator at the end
+of the line you are continuing:
+
+```n#
+total := price +
+    shipping        // one expression
+
+total := price
+    + shipping      // two statements: `total := price`, then `+shipping` (an error)
+```
+
 A `void` expression body **performs** its expression rather than returning it, so the expression
 must itself produce nothing:
 
@@ -2307,8 +2490,9 @@ func passThrough<T>(value: T): T {
 The compiler preserves the two owners in CLR metadata: a capture-free local copies enclosing
 parameters onto its synthesized static method, while a capturing local places them on its display
 type. Declaring a local parameter with the same name as an enclosing parameter is still NL316; use a
-distinct name such as `U`. An `async` generic local function is not supported yet; declare it as a method
-(see [Generic async methods](#generic-async-methods)).
+distinct name such as `U`. Generic async local functions can also be nested inside generic or async
+owners; their state machines close over the owner's parameters and preserve the local function's own
+constraints. See [generic async functions and methods](#generic-async-functions-and-methods).
 
 ### Scope: a local function is visible in its whole block
 
@@ -2547,6 +2731,12 @@ Only when the conversions cannot separate two candidates do the remaining rules 
 substitution, a call in **normal form** beats one that had to expand a `params` tail, and an exact-arity
 candidate beats one that needs optional parameters filled.
 
+For an unmodified argument, otherwise-identical by-value and `in` parameters are separated by a
+by-value preference. An explicit `in` argument is applicable to an `in` parameter; it is not
+applicable to a by-value parameter. An explicit `ref` argument is also applicable to an `in`
+parameter and reports NL908 after selection. It is not applicable to a by-value parameter. The same
+rules select constructors and methods, for source types and referenced types.
+
 For example, given `Pick(value: string)` and `Pick(value: string, suffix: string = "")`,
 `Pick("x")` selects the exact-arity overload because the supplied conversions tie and only the other
 candidate needs a default. If both candidates need optional parameters filled, differing omitted
@@ -2617,6 +2807,68 @@ func examples(items: List<Query>, words: string[], text: string, map: Dictionary
 
 The element type may be a type your own project declares — `List<Query>` above is an
 `IEnumerable<Query>` exactly as `List<string>` is an `IEnumerable<string>`.
+
+When several `this` functions share a name, the receiver is **argument zero** of the call and is
+compared exactly like a written argument under [Which overload a call means](#which-overload-a-call-means):
+
+```n#
+func Describe(this _value: object): string => "object"
+func Describe(this _value: string): string => "string"
+func Label(this _value: string, _key: int): string => "int key"
+func Label(this _value: string, _key: string): string => "string key"
+func Pick(this _value: object, _other: string): string => "first"
+func Pick(this _value: string, _other: object): string => "second"
+
+func examples(count: int) {
+    "s".Describe()   // "string": `string` is the receiver's own type
+    count.Describe() // "object": only `this object` accepts an `int`
+    "s".Label(1)     // "int key": the receiver ties, the written argument decides
+    // "s".Pick("t") is NL414: the receiver prefers the second, the argument the first
+}
+```
+
+Two **generic** `this` functions can close to the same parameter types for one receiver. They are then
+separated by the types each declaration wrote, receiver included: `T[]`, `List<T>` and
+`IEnumerable<T>` each say more than a bare `T`, and `List<List<T>>` says more than `List<T>`. A generic
+candidate whose inferred type arguments break its `where` constraints does not compete at all:
+
+```n#
+import System
+import System.Collections.Generic
+
+func Pick<T>(this _value: T[]): string => "array"
+func Pick<T>(this _value: T): string => "any"
+func Kind<T>(this _value: T): string where T: IComparable => "comparable"
+func Kind(this _value: object): string => "object"
+
+func examples(numbers: int[], items: List<int>) {
+    numbers.Pick()      // "array": both close to `int[]`, and `T[]` is the more specific written type
+    items.Pick()        // "any": only the bare `T` accepts a `List<int>`
+    5.Kind()            // "comparable": `T` is `int`, the receiver's own type
+    new Object().Kind() // "object": `object` is not `IComparable`, so the generic one does not apply
+}
+```
+
+The same holds when an argument is a lambda or a method group: the receiver and the delegate
+parameter select the `this` function, never the order the declarations were written in. A receiver
+whose type is a type parameter `T` converts only to `object` (and to its constraints), so an
+unconstrained `T` calls the `this object` overload for every instantiation, as in C#:
+
+```n#
+import System
+
+func Apply(this x: int, f: Func<int, int>): int => f(x)
+func Apply(this s: string, f: Func<string, string>): string => f(s)
+func Describe(this _value: object): string => "object"
+func Describe(this _value: string): string => "string"
+func Use<T>(value: T): string => value.Describe()
+
+func examples() {
+    5.Apply((x) => x + 1)       // 6
+    "a".Apply((s) => s + "b")   // "ab"
+    Use("s")                    // "object": inside `Use`, `value` is a `T`, not a `string`
+}
+```
 
 A lambda argument is typed by the selected parameter, so the compiler chooses the method first and
 types the lambda afterwards when the other arguments or an explicit type-argument list identify one
@@ -2728,19 +2980,19 @@ When you write the type arguments, an inline lambda is bound after they are fixe
 a delegate parameter with the same number of parameters, which is how
 `services.AddSingleton<Svc>(sp => new Svc())` chooses the factory overload over the instance one. Two
 same-arity overloads such as `Action<T>` and `Func<T, int>` both accept `_ => ...`, and parameterless
-`Action` and `Func<T>` both accept `() => ...`; those calls remain declined. Overloads that differ only
-by what the lambda body returns (`Task.Run<int>(() => 1)`) also remain ambiguous. Assign the lambda to a
-typed local.
+`Action` and `Func<T>` both accept `() => ...`. When overloads like these differ only in what the
+lambda body returns, the compiler uses the overload that analysis chose with the body's type known. So
+`Task.Run<int>(() => 1)` and `Task.Run<int>(() => { return 1 })` bind `Func<int>`, not
+`Func<Task<int>>`.
 
 A public generic method inherited from an external base is callable bare, through `this`, or through an
 expression receiver, with its type arguments written (`Set<Person>()` inside a `DbContext` subclass).
 Source declarations are filtered by generic arity, so a derived `Set(int)` leaves an inherited
 `Set<Person>()` candidate available. Protected generic methods from external bases remain unsupported.
 Inherited calls inside a lambda or local function also remain unsupported because the receiver is a
-closure. For explicit generic calls with an inline lambda, overload selection uses the lambda's
-parameter count after written type arguments close the candidates. Same-arity `Action<T>` and
-`Func<T, TResult>` overloads, and parameterless overloads whose lambda bodies need return-type
-inference such as `Task.Run<int>(() => 1)`, remain declined; assign the lambda to a typed local.
+closure. For explicit generic calls with an inline lambda, the written type arguments close the
+candidates first and the lambda's parameter count narrows them. If more than one candidate is left,
+the overload analysis selected (with the lambda body typed) is the one that is called.
 
 ### Extensions over a type parameter
 

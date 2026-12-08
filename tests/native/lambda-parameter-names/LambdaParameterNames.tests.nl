@@ -12,7 +12,6 @@ import NSharpLang.LambdaParameterNames
 // `handler.Method.GetParameters()[0].Name` was null and ASP.NET Core failed every request to a
 // Minimal-API handler with a parameter: "Encountered a parameter of type 'System.Int32' without a
 // name. Parameters must have a name." Each row below names one lowering path.
-
 test "a free function's lambda names every parameter" {
     assert ParameterNames(StaticLambda()) == "count,label"
 }
@@ -118,6 +117,17 @@ test "an async MapGet lambda taking HttpContext runs" {
     app := BuildApp()
     response := await Invoke(app, EndpointFor(app, "/async-context"), "/async-context", new Dictionary<string, string>(), "")
     assert response == "200 async context"
+}
+
+test "an untyped async MapGet lambda binds the RequestDelegate overload (#223)" {
+    app := BuildApp()
+    MapUntypedContextRoute(app)
+    handler := EndpointFor(app, "/untyped-context")
+    // The RequestDelegate overload installs the compiled lambda directly. The Delegate overload
+    // would wrap its handler in a delegate made by RequestDelegateFactory.
+    assert ParameterNames(handler) == "ctx"
+    response := await Invoke(app, handler, "/untyped-context", new Dictionary<string, string>(), "")
+    assert response == "200 untyped context"
 }
 
 // `f as Delegate` and `(Delegate)f` are not lambdas, and the route-handler lowering used to emit the

@@ -33,6 +33,7 @@ sealed class ColumnarEmitContext {
     TypeResolutionEnums: ColumnarSemanticRegistry<ColumnarEnumDef>?
     TypeResolutionStructs: ColumnarSemanticRegistry<ColumnarStructDef>?
     TypeResolutionUnions: ColumnarSemanticRegistry<ColumnarUnionDef>?
+    TypeResolution: ColumnarSemanticTypeResolution?
     ReferenceAssemblyPaths: IReadOnlyList<string>?
     ReferenceMetadata: SharedReferenceMetadata?
     GenericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]>?
@@ -53,14 +54,16 @@ sealed class ColumnarEmitContext {
     ProgramHolder: ColumnarFreeFunctionHolderSlot?
     private freeFunctions: ColumnarFreeFunctionScope?
     private holders: ColumnarFreeFunctionHolders?
+    private semanticModelsByFileId: IReadOnlyDictionary<int, SemanticModel>?
 
-    constructor(enums: Dictionary<string, ColumnarEnumDef>, structs: IReadOnlyDictionary<string, ColumnarStructDef>, unions: IReadOnlyDictionary<string, ColumnarUnionDef>, unionCases: IReadOnlyDictionary<string, ColumnarUnionCaseDef>, freeFunctionScope: ColumnarFreeFunctionScope? = null, freeFunctionHolders: ColumnarFreeFunctionHolders? = null, lambdaCounter: int[]? = null, displayClasses: List<TypeBuilder>? = null, referenceAssemblyPaths: IReadOnlyList<string>? = null, genericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]>? = null, modifiedMemberReferences: ColumnarModifiedMemberReferenceLedger? = null, referenceMetadata: SharedReferenceMetadata? = null, anonymousTypes: ColumnarAnonymousTypeRegistry? = null) {
+    constructor(enums: Dictionary<string, ColumnarEnumDef>, structs: IReadOnlyDictionary<string, ColumnarStructDef>, unions: IReadOnlyDictionary<string, ColumnarUnionDef>, unionCases: IReadOnlyDictionary<string, ColumnarUnionCaseDef>, freeFunctionScope: ColumnarFreeFunctionScope? = null, freeFunctionHolders: ColumnarFreeFunctionHolders? = null, lambdaCounter: int[]? = null, displayClasses: List<TypeBuilder>? = null, referenceAssemblyPaths: IReadOnlyList<string>? = null, genericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]>? = null, modifiedMemberReferences: ColumnarModifiedMemberReferenceLedger? = null, referenceMetadata: SharedReferenceMetadata? = null, anonymousTypes: ColumnarAnonymousTypeRegistry? = null, semanticModels: IReadOnlyDictionary<int, SemanticModel>? = null) {
         Enums = enums
         Structs = structs
         Unions = unions
         UnionCases = unionCases
         freeFunctions = freeFunctionScope
         holders = freeFunctionHolders
+        semanticModelsByFileId = semanticModels
         LambdaCounter = lambdaCounter
         DisplayClasses = displayClasses
         AnonymousTypes = anonymousTypes
@@ -71,6 +74,7 @@ sealed class ColumnarEmitContext {
         TypeResolutionEnums = null
         TypeResolutionStructs = null
         TypeResolutionUnions = null
+        TypeResolution = null
         Siblings = s_noSiblings
         SiblingOverloads = s_noSiblingOverloads
         SiblingReturnLabeledCanonicals = null
@@ -79,10 +83,11 @@ sealed class ColumnarEmitContext {
     }
 
     private func Copy(): ColumnarEmitContext {
-        clone := new ColumnarEmitContext(Enums, Structs, Unions, UnionCases, freeFunctions, holders, LambdaCounter, DisplayClasses, ReferenceAssemblyPaths, GenericInterfaceConstraints, ModifiedMemberReferences, ReferenceMetadata, AnonymousTypes)
+        clone := new ColumnarEmitContext(Enums, Structs, Unions, UnionCases, freeFunctions, holders, LambdaCounter, DisplayClasses, ReferenceAssemblyPaths, GenericInterfaceConstraints, ModifiedMemberReferences, ReferenceMetadata, AnonymousTypes, semanticModelsByFileId)
         clone.TypeResolutionEnums = TypeResolutionEnums
         clone.TypeResolutionStructs = TypeResolutionStructs
         clone.TypeResolutionUnions = TypeResolutionUnions
+        clone.TypeResolution = TypeResolution
         clone.Siblings = Siblings
         clone.SiblingOverloads = SiblingOverloads
         clone.SiblingReturnLabeledCanonicals = SiblingReturnLabeledCanonicals
@@ -133,10 +138,16 @@ sealed class ColumnarEmitContext {
 
     // A SIBLING VIEW WITHOUT A HOLDER. A member body calls its file's free functions but is not
     // placed on that file's `Program` holder.
-    func WithSiblings(siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>, returnLabeledCanonicals: IReadOnlyDictionary<string, string>?): ColumnarEmitContext {
+    // A body that can see a free function's whole overload group passes it, so its calls bind the
+    // analyzer's selected declaration rather than the view's primary one.
+    func WithSiblings(siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>, returnLabeledCanonicals: IReadOnlyDictionary<string, string>?, overloads: IReadOnlyDictionary<string, List<ColumnarSiblingMethodDefinition>>? = null): ColumnarEmitContext {
         clone := Copy()
         clone.Siblings = siblings
-        clone.SiblingOverloads = ColumnarSiblingViewProjections.SingleOverloadsFor(siblings)
+        if overloads != null {
+            clone.SiblingOverloads = overloads
+        } else {
+            clone.SiblingOverloads = ColumnarSiblingViewProjections.SingleOverloadsFor(siblings)
+        }
         clone.SiblingReturnLabeledCanonicals = returnLabeledCanonicals
         return clone
     }
@@ -145,6 +156,15 @@ sealed class ColumnarEmitContext {
         clone := Copy()
         clone.SourceFileId = sourceFileId
         return clone
+    }
+
+    func SemanticModelForCurrentFile(): SemanticModel? {
+        models := semanticModelsByFileId
+        if models == null || SourceFileId < 0 {
+            return null
+        }
+        model: SemanticModel = null
+        return models.TryGetValue(SourceFileId, out model) ? model : null
     }
 
     func TryGetBoundSibling(sourceOffset: int, out sibling: ColumnarSiblingMethodDefinition?): bool {
@@ -176,6 +196,7 @@ sealed class ColumnarEmitContext {
         clone.TypeResolutionEnums = resolution.Enums
         clone.TypeResolutionStructs = resolution.Structs
         clone.TypeResolutionUnions = resolution.Unions
+        clone.TypeResolution = resolution
         return clone
     }
 
@@ -184,6 +205,7 @@ sealed class ColumnarEmitContext {
         clone.TypeResolutionEnums = enums
         clone.TypeResolutionStructs = structs
         clone.TypeResolutionUnions = unions
+        clone.TypeResolution = null
         return clone
     }
 

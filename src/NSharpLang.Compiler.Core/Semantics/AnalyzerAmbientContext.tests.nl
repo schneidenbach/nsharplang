@@ -495,14 +495,14 @@ test "A SWITCH MOVES THE BREAK TARGET AND LEAVES continue WITH THE ENCLOSING LOO
     assert harness.Context.InLoop == true
 }
 
-test "A SWITCH DOES NOT MAKE break LEGAL WHERE THERE IS NO LOOP" {
+test "a switch is a break target even without an enclosing loop" {
     harness := AmbientDefault()
 
     harness.Context.EnterSwitch()
     harness.Context.ReportBreakIfNeeded(9, 5)
 
-    assert harness.Errors.Count == 1
-    assert harness.Errors[0].Code == ErrorCode.InvalidSyntax
+    assert !harness.Context.InLoop
+    assert harness.Errors.Count == 0
 }
 
 test "FINALLY DEPTH IS A COUNTER BECAUSE FINALLYS NEST" {
@@ -533,8 +533,8 @@ test "break OUTSIDE A LOOP IS TOLD THERE IS NO LOOP, NOT TOLD ABOUT HANDLERS" {
 
     assert harness.Errors.Count == 1
     assert harness.Errors[0].Code == ErrorCode.InvalidSyntax
-    assert harness.Errors[0].Message == "'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here"
-    assert harness.Errors[0].Suggestion == "Move this `break` inside a loop, or remove it if there is no loop to exit."
+    assert harness.Errors[0].Message == "'break' can only be used inside a loop or switch — there's no target to break out of here"
+    assert harness.Errors[0].Suggestion == "Move this `break` inside a loop or switch, or remove it."
     assert harness.Errors[0].Line == 9
     assert harness.Errors[0].Column == 5
     assert harness.Errors[0].Length == 5
@@ -1192,6 +1192,7 @@ test "A GENERATOR STILL WALKS ITS VALUE AND STILL RUNS AN ESCAPE REPORT" {
 
 test "await inside a lock reports NL351 at the await keyword" {
     harness := AmbientDefault()
+    harness.Context.EnterFunctionDeclaration(AmbientFunction("f", null, Modifiers.Async), BuiltInTypes.Void)
     harness.Context.EnterLockBody()
     harness.Context.ReportAwaitPlacementIfNeeded(4, 9)
 
@@ -1202,6 +1203,29 @@ test "await inside a lock reports NL351 at the await keyword" {
     assert harness.Errors[0].Column == 9
     assert harness.Errors[0].Suggestion == "Move the awaited operation before the lock, then lock only the synchronous work that uses its result."
     harness.Context.ExitLockBody()
+}
+
+test "await outside an async body reports positioned NL353" {
+    harness := AmbientDefault()
+    harness.Context.ReportAwaitPlacementIfNeeded(8, 17)
+
+    assert harness.Errors.Count == 1
+    assert harness.Errors[0].Code == ErrorCode.AwaitOutsideAsync
+    assert harness.Errors[0].DiagnosticId == "NL353"
+    assert harness.Errors[0].Message == "'await' can only be used inside an async function or lambda"
+    assert harness.Errors[0].Line == 8
+    assert harness.Errors[0].Column == 17
+    assert harness.Errors[0].Suggestion == "Add `async` to the enclosing function or lambda, or remove `await` and return the task directly."
+}
+
+test "an async nested body admits await placement" {
+    harness := AmbientDefault()
+    frame := harness.Context.EnterNestedBody(null, BuiltInTypes.Unknown, true)
+    harness.Context.ReportAwaitPlacementIfNeeded(3, 11)
+    harness.Context.ExitNestedBody(frame)
+
+    assert harness.Errors.Count == 0
+    assert harness.Context.CurrentFunctionIsAsync == false
 }
 
 test "await inside a catch filter reports NL352 at the await keyword" {
@@ -1479,6 +1503,53 @@ test "THE MEMBER-LIST SLOT HANDS THE PREVIOUS LIST BACK AND NESTS, WHATEVER THE 
     assert harness.Context.CurrentTypeMembers == null
 }
 
+test "TYPE GENERICITY NESTS AND RESTORES WITH TYPE DECLARATIONS" {
+    harness := AmbientDefault()
+    assert !harness.Context.CurrentTypeIsGeneric
+
+    savedOuter := harness.Context.EnterTypeGenericity(true)
+    assert !savedOuter
+    assert harness.Context.CurrentTypeIsGeneric
+
+    savedInner := harness.Context.EnterTypeGenericity(false)
+    assert savedInner
+    assert !harness.Context.CurrentTypeIsGeneric
+
+    harness.Context.ExitTypeGenericity(savedInner)
+    assert harness.Context.CurrentTypeIsGeneric
+
+    harness.Context.ExitTypeGenericity(savedOuter)
+    assert !harness.Context.CurrentTypeIsGeneric
+}
+
+test "GENERIC FUNCTION CONTEXT FLOWS THROUGH LOCAL FUNCTIONS AND LAMBDAS" {
+    harness := AmbientDefault()
+    declaration := AmbientFunction("outer", AmbientIntType(), Modifiers.Async)
+    typeParameters := new List<TypeParameter>()
+    typeParameters.Add(new TypeParameter("T"))
+    declaration.TypeParameters = typeParameters
+    outer := harness.Context.EnterFunctionDeclaration(declaration, BuiltInTypes.Int)
+    assert harness.Context.CurrentFunctionIsGeneric
+
+    lambda := harness.Context.EnterNestedBody(null, BuiltInTypes.Unknown, true)
+    assert harness.Context.CurrentFunctionIsGeneric
+
+    local := AmbientFunction("local", AmbientIntType(), Modifiers.None)
+    nestedLocal := harness.Context.EnterNestedBody(local, BuiltInTypes.Int)
+    assert harness.Context.CurrentFunctionIsGeneric
+
+    nestedLambda := harness.Context.EnterNestedBody(null, BuiltInTypes.Unknown, true)
+    assert harness.Context.CurrentFunctionIsGeneric
+    harness.Context.ExitNestedBody(nestedLambda)
+
+    harness.Context.ExitNestedBody(nestedLocal)
+    assert harness.Context.CurrentFunctionIsGeneric
+    harness.Context.ExitNestedBody(lambda)
+    assert harness.Context.CurrentFunctionIsGeneric
+    harness.Context.ExitFunctionDeclaration(outer)
+    assert !harness.Context.CurrentFunctionIsGeneric
+}
+
 test "TYPE-CONTEXT SLOTS ARE NOT RESET BY BeginAnalysis, WHICH IS THE SHELL'S OWN ASYMMETRY" {
     harness := AmbientDefault()
     outer := AmbientClass("Outer")
@@ -1702,4 +1773,20 @@ test "AN INNER INFERRING BODY LEAVES THE OUTER ONE'S OWN INFERENCE WHERE IT WAS"
     harness.Context.ExitNestedBody(outer)
     assert AmbientInferredText(harness.Context) == "int"
     assert harness.Errors.Count == 0
+}
+
+test "a switch opens a break target without opening a continue target" {
+    harness := AmbientDefault()
+    saved := harness.Context.EnterSwitch()
+    harness.Context.ReportBreakIfNeeded(3, 5)
+    assert harness.Errors.Count == 0
+
+    harness.Context.ReportContinueIfNeeded(4, 5)
+    harness.Context.ExitSwitch(saved)
+    harness.Context.ReportBreakIfNeeded(8, 5)
+    assert harness.Errors.Count == 2
+    assert harness.Errors[0].Line == 4
+    assert harness.Errors[0].Length == 8
+    assert harness.Errors[1].Line == 8
+    assert harness.Errors[1].Length == 5
 }

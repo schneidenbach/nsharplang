@@ -1,5 +1,6 @@
 namespace NSharpLang.Compiler.Columnar
 
+import System
 import System.Collections.Generic
 import System.Reflection
 
@@ -147,11 +148,12 @@ func SourceAttributeOptionalParameter(): ParameterInfo {
     return parameters[3]
 }
 
-test "a metadata parameter's default becomes the argument shape a written one has" {
+test "a metadata parameter's default preserves its exact value and type" {
     node: ColumnarAttributeArgumentNode = null
     assert ColumnarSourceAttributeBinder.TryReadMetadataDefault(SourceAttributeOptionalParameter(), out node)
-    assert node.Kind == ColumnarAttributeArgumentKind.BoolLiteral
-    assert node.Text == "true"
+    assert node.Kind == ColumnarAttributeArgumentKind.MetadataConstant
+    assert (must node.ConstantType).FullName == "System.Boolean"
+    assert Convert.ToBoolean(node.ConstantValue)
 
     constructors := typeof(ColumnarSourceAttributeInput).GetConstructors()
     mandatory := constructors[0].GetParameters()[0]
@@ -160,16 +162,18 @@ test "a metadata parameter's default becomes the argument shape a written one ha
 
 test "a constant with no shape a blob can carry is refused rather than guessed" {
     node: ColumnarAttributeArgumentNode = null
-    assert ColumnarSourceAttributeBinder.TryNodeFromConstant(null, out node)
+    assert ColumnarSourceAttributeBinder.TryNodeFromConstant(null, out node, null)
     assert node.Kind == ColumnarAttributeArgumentKind.NullLiteral
 
-    assert ColumnarSourceAttributeBinder.TryNodeFromConstant(-5, out node)
-    assert node.Kind == ColumnarAttributeArgumentKind.Negate
-    assert node.Children[0].Text == "5"
+    assert ColumnarSourceAttributeBinder.TryNodeFromConstant(-5, out node, null)
+    assert node.Kind == ColumnarAttributeArgumentKind.MetadataConstant
+    assert (must node.ConstantType).FullName == "System.Int32"
+    assert Convert.ToInt32(node.ConstantValue) == -5
 
-    assert ColumnarSourceAttributeBinder.TryNodeFromConstant(18446744073709551615UL, out node)
-    assert node.Kind == ColumnarAttributeArgumentKind.IntLiteral
-    assert node.Text == "18446744073709551615"
+    assert ColumnarSourceAttributeBinder.TryNodeFromConstant(18446744073709551615UL, out node, null)
+    assert node.Kind == ColumnarAttributeArgumentKind.MetadataConstant
+    assert (must node.ConstantType).FullName == "System.UInt64"
+    assert Convert.ToUInt64(node.ConstantValue) == 18446744073709551615UL
 
-    assert !ColumnarSourceAttributeBinder.TryNodeFromConstant(new object(), out node)
+    assert !ColumnarSourceAttributeBinder.TryNodeFromConstant(new object(), out node, null)
 }

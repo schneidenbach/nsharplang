@@ -1265,9 +1265,9 @@ class AnalyzerWriteTargets {
         return true
     }
 
-    // THE ONE TARGET RULE ALL THREE REPORTS SHARE. Three channels in order: a STATIC field reached
-    // through a type name, an INSTANCE field reached through some other receiver, and finally a bare
-    // name or `this.name`, which is looked up in the enclosing class and then in its bases.
+    // All three write forms share this rule. A field that is itself writable can still sit inside a
+    // readonly value. Follow value receivers back to their storage, stopping at a reference receiver
+    // because the referenced object has storage of its own.
     func TryGetReadonlyFieldTarget(target: Expression, expressionTypes: Dictionary<object, TypeInfo>?, out readonlyTarget: ReadonlyFieldTarget?): bool {
         readonlyTarget = null
 
@@ -1283,6 +1283,10 @@ class AnalyzerWriteTargets {
             }
 
             if TryGetInstanceReadonlyFieldTarget(memberAccess, expressionTypes, out readonlyTarget) {
+                return true
+            }
+
+            if IsValueFieldWriteReceiver(memberAccess.Object, expressionTypes) && TryGetReadonlyFieldTarget(memberAccess.Object, expressionTypes, out readonlyTarget) {
                 return true
             }
         }
@@ -1309,6 +1313,23 @@ class AnalyzerWriteTargets {
         }
 
         return TryGetCurrentOrInheritedReadonlyFieldTarget(fieldName, out readonlyTarget)
+    }
+
+    private func IsValueFieldWriteReceiver(receiver: Expression, expressionTypes: Dictionary<object, TypeInfo>?): bool {
+        if expressionTypes == null {
+            return false
+        }
+
+        receiverType: TypeInfo = BuiltInTypes.Unknown
+        if !expressionTypes.TryGetValue(receiver, out receiverType) {
+            return false
+        }
+
+        byRefReceiver := receiverType as ByRefTypeInfo
+        if byRefReceiver != null {
+            receiverType = byRefReceiver.InnerType
+        }
+        return AnalyzerAssignment.IsProvenValueTypeReceiver(NormalizeReflectionOwner(receiverType))
     }
 
     // THE ENCLOSING TYPE'S OWN MEMBERS DECIDE FIRST, and a PROPERTY of the same name ends the search

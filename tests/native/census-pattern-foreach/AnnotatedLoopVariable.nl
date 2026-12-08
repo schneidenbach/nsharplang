@@ -67,9 +67,9 @@ class Square: Shape {
 // every one of them is asserted at RUNTIME rather than described.
 class AnnotatedShapes {
 
-    // A NON-GENERIC SEQUENCE, whose element type is `object`, read at the element's real type. This
-    // is the shape the annotation exists for: `MatchCollection` is an `IEnumerable`, so without the
-    // annotation the loop variable is an `object` and `.Length` cannot be spelled.
+    // A RETROFITTED SEQUENCE written with an annotation. `MatchCollection`'s pattern `Current` is
+    // `object`, but it implements `IEnumerable<Match>`, so the unannotated loop is already `Match`
+    // (#281, see RetrofittedSequences.nl); the annotation is now an identity and must still run.
     func TotalMatchLength(text: string, pattern: string): int {
         total := 0
         for m: Match in Regex.Matches(text, pattern) {

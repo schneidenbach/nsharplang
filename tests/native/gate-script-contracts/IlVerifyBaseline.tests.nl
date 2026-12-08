@@ -52,6 +52,8 @@ test "the product gate hands ilverify the directories it already built rather th
 
     assert ilverifyScript.Contains("--built-dirs-file")
     assert ilverifyScript.Contains("Using existing example/template/fixture build outputs")
+    assert ilverifyScript.Contains("async state machine")
+    assert ilverifyScript.Contains("tests/native/async-task-like")
     assert gateScript.Contains("ILVERIFY_BUILT_DIRS_FILE")
     assert gateScript.Contains("--built-dirs-file \"$ILVERIFY_BUILT_DIRS_FILE\"")
 }
@@ -77,10 +79,10 @@ func IlvRunIlverifyScript(home: string, explicitTool: string): ProcessRun {
     // PATH is pinned to dotnet's own directory plus the system bins, so a verifier the machine
     // really has installed (CI puts `~/.dotnet/tools` on PATH) can never satisfy these rows. The
     // manifest is empty, so a resolution that wrongly succeeds still stops before verifying anything.
-    command := "set -u\n"
-        + "export PATH=\"$(dirname \"$(command -v dotnet)\"):/usr/bin:/bin\"\n"
-        + ": > \"$HOME/empty-manifest.txt\"\n"
-        + "scripts/ilverify.sh --built-dirs-file \"$HOME/empty-manifest.txt\"\n"
+    command := "set -u\n" +
+        "export PATH=\"$(dirname \"$(command -v dotnet)\"):/usr/bin:/bin\"\n" +
+        ": > \"$HOME/empty-manifest.txt\"\n" +
+        "scripts/ilverify.sh --built-dirs-file \"$HOME/empty-manifest.txt\"\n"
     launch := BashLaunch(command, 120000)
     launch.WithEnvironment("HOME", home)
     launch.WithEnvironment("DOTNET_CLI_HOME", home)
@@ -105,18 +107,18 @@ test "the product gate resolves ilverify in the invoking user's environment befo
 
     home := NewTempDirectory("nsharp-ilverify-resolve")
     try {
-        command := IlvInvokingResolver() + "\n"
-            + "set -u\n"
-            + "unset NSHARP_ILVERIFY\n"
-            + "export PATH=/usr/bin:/bin\n"
-            + "printf 'none<%s>\\n' \"$(resolve_invoking_ilverify)\"\n"
-            + "mkdir -p \"$HOME/.dotnet/tools\" \"$HOME/bin\"\n"
-            + "printf '#!/bin/sh\\nexit 0\\n' > \"$HOME/.dotnet/tools/ilverify\"\n"
-            + "chmod +x \"$HOME/.dotnet/tools/ilverify\"\n"
-            + "printf 'tooldir<%s>\\n' \"$(resolve_invoking_ilverify)\"\n"
-            + "cp \"$HOME/.dotnet/tools/ilverify\" \"$HOME/bin/ilverify\"\n"
-            + "printf 'path<%s>\\n' \"$(PATH=\"$HOME/bin:$PATH\" resolve_invoking_ilverify)\"\n"
-            + "printf 'explicit<%s>\\n' \"$(NSHARP_ILVERIFY=/opt/chosen/ilverify PATH=\"$HOME/bin:$PATH\" resolve_invoking_ilverify)\"\n"
+        command := IlvInvokingResolver() + "\n" +
+            "set -u\n" +
+            "unset NSHARP_ILVERIFY\n" +
+            "export PATH=/usr/bin:/bin\n" +
+            "printf 'none<%s>\\n' \"$(resolve_invoking_ilverify)\"\n" +
+            "mkdir -p \"$HOME/.dotnet/tools\" \"$HOME/bin\"\n" +
+            "printf '#!/bin/sh\\nexit 0\\n' > \"$HOME/.dotnet/tools/ilverify\"\n" +
+            "chmod +x \"$HOME/.dotnet/tools/ilverify\"\n" +
+            "printf 'tooldir<%s>\\n' \"$(resolve_invoking_ilverify)\"\n" +
+            "cp \"$HOME/.dotnet/tools/ilverify\" \"$HOME/bin/ilverify\"\n" +
+            "printf 'path<%s>\\n' \"$(PATH=\"$HOME/bin:$PATH\" resolve_invoking_ilverify)\"\n" +
+            "printf 'explicit<%s>\\n' \"$(NSHARP_ILVERIFY=/opt/chosen/ilverify PATH=\"$HOME/bin:$PATH\" resolve_invoking_ilverify)\"\n"
         launch := BashLaunch(command, 60000)
         launch.WithEnvironment("HOME", home)
         result := Run(launch)

@@ -14,6 +14,10 @@ namespace NSharpLang.Compiler.Columnar
 // `ColumnarBindingScopeFacts.Of` - the one place the context is narrowed to what it is. It is the
 // shape `TypeInfo` already has for the analyzer's type model.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage M-duck-marker-interface-nominal); this spelling
+// waits only on the pinned seed and can be collapsed to plain marker `interface IMarker {}` stays nominal at
+// the next reseed.
+//
 // A BASE CLASS, NOT AN INTERFACE. The columnar emitter registers every source interface
 // structurally, `duck` or not, and an interface that declares nothing is satisfied by every type -
 // so a marker interface here would be written onto every class in the assembly.

@@ -876,7 +876,7 @@ func ParseColumnarPropertyInfoCore(source: string, tokens: ColumnarPropertyToken
         return -1
     }
 
-    nameText := ParserDeclarationMemberNameText(source, propertyResult.Values[0], propertyResult.Values[1])
+    nameText := IsColumnarIndexerDeclaration(declarationTokens, tokens.Count, propIndex) ? "Item" : ParserDeclarationMemberNameText(source, propertyResult.Values[0], propertyResult.Values[1])
     if nameText == "" {
         return -1
     }

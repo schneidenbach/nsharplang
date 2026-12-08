@@ -81,7 +81,8 @@ test "the caller's struct argument is not changed by a callee that bumps its own
 
 // ---- THE INSTRUCTIONS ---------------------------------------------------------------------------
 //
-// Opcode bytes: 0x02 `ldarg.0`, 0x0A `stloc.0`, 0x0F `ldarga.s`, 0x12 `ldloca.s`, 0x7B `ldfld`,
+// Opcode bytes: 0x02 `ldarg.0`, 0x0A `stloc.0`, 0x0F `ldarga.s`, 0xFE 0x0A `ldarga`,
+// 0x12 `ldloca.s`, 0x7B `ldfld`,
 // 0x7C `ldflda`, 0xFE 0x16 `constrained.`, 0x6F `callvirt`, 0x2A `ret`. Every token is four bytes.
 
 func ReceiverIlOf(name: string): byte[] {
@@ -119,13 +120,15 @@ test "a T field is called through ldflda and constrained., with no box and no co
 
 test "a T parameter is called through ldarga and constrained." {
     il := ReceiverIlOf("ShowParam")
-    assert il.Length == 14
-    assert il[0] == 15
-    assert il[1] == 0
-    assert il[2] == 254
-    assert il[3] == 22
-    assert il[8] == 111
-    assert il[13] == 42
+    assert il.Length == 16
+    assert il[0] == 254
+    assert il[1] == 10
+    assert il[2] == 0
+    assert il[3] == 0
+    assert il[4] == 254
+    assert il[5] == 22
+    assert il[10] == 111
+    assert il[15] == 42
 }
 
 test "a mutable T field is bumped through ldflda, and a readonly one through a copy's ldloca" {
@@ -142,4 +145,71 @@ test "a mutable T field is bumped through ldflda, and a readonly one through a c
     assert readonlyIl[7] == 18
     assert readonlyIl[9] == 254
     assert readonlyIl[10] == 22
+}
+
+// ---- A GENERIC BCL INTERFACE CONSTRAINT IN A BRANCH (#468) ---------------------------------------
+test "a class type parameter constrained to IComparable<T> compares in an if condition" {
+    assert new Larger<int>().Pick(1, 2) == 2
+    assert new Larger<int>().Pick(9, 2) == 9
+    assert new Larger<string>().Pick("b", "a") == "b"
+}
+
+test "a function type parameter constrained to IComparable<T> compares through a local before a branch" {
+    assert PickLarger(3, 8) == 8
+    assert PickLarger("z", "y") == "z"
+}
+
+test "two generic BCL interface constraints each provide their own member in branches" {
+    assert DescribeOrder(4, 4) == "same"
+    assert DescribeOrder(1, 4) == "less"
+    assert DescribeOrder("b", "a") == "more"
+}
+
+// ---- CONSTRAINED CALLS IN GENERIC ITERATOR AND ASYNC BODIES (#468) -------------------------------
+test "a generic iterator constrained to IEquatable<T> runs and yields the matches" {
+    ints := new System.Collections.Generic.List<int>()
+    ints.Add(1)
+    ints.Add(5)
+    ints.Add(1)
+    matched := new System.Collections.Generic.List<int>(Matching(ints, 1))
+    assert matched.Count == 2
+    words := new System.Collections.Generic.List<string>()
+    words.Add("a")
+    words.Add("b")
+    assert new System.Collections.Generic.List<string>(Matching(words, "b"))[0] == "b"
+}
+
+test "a generic iterator constrained to IComparable<T> compares in a branch" {
+    ints := new System.Collections.Generic.List<int>()
+    ints.Add(1)
+    ints.Add(3)
+    ints.Add(5)
+    low := new System.Collections.Generic.List<int>(AtMost(ints, 3))
+    assert low.Count == 2
+    assert low[1] == 3
+    high := new System.Collections.Generic.List<int>(new Ranker<int>().Above(ints, 2))
+    assert high.Count == 2
+    assert high[0] == 3
+    assert high[1] == 5
+}
+
+test "a generic async function calls its constrained members after an await" {
+    assert LargerLater(3, 8).Result == 8
+    assert LargerLater("z", "y").Result == "z"
+    assert SameLater(4, 4).Result
+    assert !SameLater("a", "b").Result
+}
+
+test "a generic iterator enumerates dictionary entries with builder-bound type arguments" {
+    names := new System.Collections.Generic.Dictionary<int, string>()
+    names[7] = "seven"
+    keys := new System.Collections.Generic.List<int>(DictionaryKeys(names))
+    assert keys.Count == 1
+    assert keys[0] == 7
+
+    counts := new System.Collections.Generic.Dictionary<string, int>()
+    counts["eight"] = 8
+    labels := new System.Collections.Generic.List<string>(DictionaryKeys(counts))
+    assert labels.Count == 1
+    assert labels[0] == "eight"
 }

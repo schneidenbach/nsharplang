@@ -30,7 +30,7 @@ class ColumnarConstructionPlanner {
     // DirectCall's syntax preflight may use this without walking NewExpression's type child as a
     // value. Exact type-shape and semantic rejection remain this planner's responsibility.
     static func IsAdmittedValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if nodes == null || depth > 200 {
+        if nodes == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 
@@ -106,7 +106,7 @@ class ColumnarConstructionPlanner {
     // proves the exact operand surface the primitive-binary planner owns; every unproven binary
     // shape remains a whole-subtree exit.
     static func IsAdmittedConstructionValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int): bool {
-        if nodes == null || source == null || bindings == null || handles == null || depth > 200 {
+        if nodes == null || source == null || bindings == null || handles == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 
@@ -226,7 +226,7 @@ class ColumnarConstructionPlanner {
             return plan.Status
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -236,7 +236,7 @@ class ColumnarConstructionPlanner {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
         // 015-B6: a schema-v4 METHOD BODY is admitted alongside v3. This gate threw — a hard crash out
@@ -338,6 +338,27 @@ class ColumnarConstructionPlanner {
         }
         if IsSourceUnionType(targetType, bindings) {
             return false
+        }
+        if nodes.ChildCount(candidate) == 2 && ColumnarDirectCallPlanner.IsDelegateValueType(targetType) {
+            argumentNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(candidate, 1))
+            if argumentNode >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(argumentNode)) {
+                // A delegate creation target-types its lambda exactly like a call argument.
+                // Only the state-machine planner owns these lambda bodies; the ordinary emitter
+                // handles its own closures and method groups.
+                if bindings == null || bindings.IteratorMoveNextEmitter == null {
+                    ownership = ColumnarDirectCallOwnership.NotOwned
+                    legacyWholeSubtreePlanning = true
+                    return false
+                }
+                facts := ColumnarDirectCallArgumentFacts.Empty(1)
+                facts.ArgumentNodes[0] = argumentNode
+                if !ColumnarDirectCallPlanner.AppendArgumentSlot(nodes, source, bindings, handles, plan, fragment, depth + 1, true, [targetType], [targetType], facts, 0) {
+                    return false
+                }
+                resultType = targetType
+                ownership = ColumnarDirectCallOwnership.Planned
+                return true
+            }
         }
         if targetType.IsGenericType && !targetType.IsGenericTypeDefinition {
             if TryAppendClosedGenericConstruction(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType, out ownership, out legacyWholeSubtreePlanning) {
@@ -482,6 +503,15 @@ class ColumnarConstructionPlanner {
             index += 1
         }
 
+        iteratorEmitter := bindings == null ? null : bindings.IteratorMoveNextEmitter
+        if iteratorEmitter != null && !plan.IteratorTypeDiscovery && ColumnarIteratorPlanner.ContainsAwait(nodes, node) {
+            if !TryAppendAwaitSpilledInferredArray(nodes, source, node, bindings, handles, plan, fragment, depth, elementType, iteratorEmitter, out ownership) {
+                return false
+            }
+            resultType = elementType.MakeArrayType()
+            return true
+        }
+
         countIndex := plan.AddInt32(elementCount)
         plan.AppendInt32Instruction(ColumnarCodePlanContract.LdcI4(), countIndex)
         elementTypeIndex := plan.AddType(elementType)
@@ -509,6 +539,59 @@ class ColumnarConstructionPlanner {
         return true
     }
 
+    // AN ARRAY LITERAL WITH AN `await` IN AN ELEMENT, in a state-machine body. The ordinary shape keeps
+    // the array and the element index on the evaluation stack while each element is evaluated, and a
+    // suspension `leave`s the method, which requires an empty stack (`[await one(), await one()]`
+    // failed at "Schema-v4 evaluation stack must be empty before a `leave`"). So the array is held in
+    // a hoisted machine field instead, and each element is evaluated on an empty stack into a plan
+    // local, then stored: `this.<spill>[i] = value`. Elements still evaluate in written order.
+    static func TryAppendAwaitSpilledInferredArray(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, elementType: Type, iteratorEmitter: ColumnarMoveNextEmit, out ownership: ColumnarDirectCallOwnership): bool {
+        ownership = ColumnarDirectCallOwnership.OwnedRejected
+        elementCount := nodes.ChildCount(node)
+        arrayType := elementType.MakeArrayType()
+        arraySpill := iteratorEmitter.NextSpill
+        iteratorEmitter.NextSpill += 1
+        arrayField: FieldInfo? = null
+        arrayFieldReady := iteratorEmitter.Context.TryEnsureHoistedField(ColumnarIteratorPlanner.SpillFieldName(arraySpill), arrayType, out arrayField)
+        if !arrayFieldReady || arrayField == null {
+            return false
+        }
+        arrayFieldIndex := plan.AddField(arrayField)
+        structural := iteratorEmitter.Context.StructuralTypeReferences
+
+        arrayLocal := plan.DeclarePlanLocal(plan.AddType(structural.SelectRuntimeType(arrayType), structural))
+        plan.AppendInt32Instruction(ColumnarCodePlanContract.LdcI4(), plan.AddInt32(elementCount))
+        plan.AppendTypeInstruction(ColumnarCodePlanContract.Newarr(), plan.AddType(structural.SelectRuntimeType(elementType), structural))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), arrayLocal)
+        plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), iteratorEmitter.ThisArg)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), arrayLocal)
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), arrayFieldIndex)
+
+        index := 0
+        while index < elementCount {
+            emittedType := typeof(int)
+            nestedOwnership := ColumnarDirectCallOwnership.NotOwned
+            if !ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, nodes.Child(node, index), bindings, handles, plan, fragment, depth + 1, out emittedType, out nestedOwnership) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(emittedType, elementType) {
+                if nestedOwnership == ColumnarDirectCallOwnership.OwnedRejected {
+                    ownership = nestedOwnership
+                }
+                return false
+            }
+            valueLocal := plan.DeclarePlanLocal(plan.AddType(structural.SelectRuntimeType(elementType), structural))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), valueLocal)
+            plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), iteratorEmitter.ThisArg)
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), arrayFieldIndex)
+            plan.AppendInt32Instruction(ColumnarCodePlanContract.LdcI4(), plan.AddInt32(index))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), valueLocal)
+            AppendArrayElementStore(plan, elementType)
+            index += 1
+        }
+
+        plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), iteratorEmitter.ThisArg)
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), arrayFieldIndex)
+        return true
+    }
+
     // THE ARRAY LITERAL AT A POSITION THAT KNOWS ITS ELEMENT TYPE.
     //
     // `TryAppendInferredArray` above deliberately refuses a literal whose elements disagree, because
@@ -524,7 +607,7 @@ class ColumnarConstructionPlanner {
     // Element conversions are the call-argument conversion owner's, so boxing a value element and
     // upcasting a reference one behave exactly as they do for a parameter.
     static func TryAppendTargetTypedArray(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, targetType: Type): bool {
-        if nodes == null || source == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+        if nodes == null || source == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
         candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
@@ -566,8 +649,31 @@ class ColumnarConstructionPlanner {
             return false
         }
         candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
+        if candidate >= 0 && ColumnarThrowExpressionPlanner.IsThrowExpression(nodes, candidate) {
+            return ColumnarThrowExpressionPlanner.TryAppendThrow(nodes, source, candidate, bindings, handles, plan, fragment, depth)
+        }
+        // A `null` or bare `default` has no type of its own: the position's type is what it is written as.
+        if candidate >= 0 && ColumnarStoreTargetPlanner.IsTypelessValue(nodes, candidate) && ColumnarNullableArgumentLowering.TryAppendTypelessValue(plan, fragment, nodes.Kind(candidate), candidate, targetType) {
+            return true
+        }
         if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.ArrayLiteralExpression && ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(targetType) {
             return TryAppendTargetTypedArray(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType)
+        }
+        if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.ArrayLiteralExpression && IsCollectionLiteralTarget(targetType) {
+            return TryAppendTargetTypedCollection(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType)
+        }
+        // THE FORMS WITH NO TYPE OF THEIR OWN take the position's: a bare `null` is the target's null
+        // (a `Nullable<T>` default for a nullable value type), a bare `default` is the target's zero,
+        // and a tuple literal builds the target tuple element by element. Every position that hands a
+        // type down — an argument, a stored local, a `yield`, an array or tuple element — asks here.
+        if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.NullLiteralExpression && nodes.ChildCount(candidate) == 0 {
+            return ColumnarNullableArgumentLowering.TryAppendNullArgument(plan, fragment, nodes.Kind(candidate), candidate, targetType)
+        }
+        if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.DefaultExpression && nodes.ChildCount(candidate) == 0 {
+            return TryAppendTargetTypedDefault(plan, targetType)
+        }
+        if candidate >= 0 && ColumnarTupleLiteralPlanner.IsTupleLiteral(nodes, candidate) && ColumnarTypeOfPlanner.IsSupportedValueTuple(targetType) {
+            return ColumnarTupleLiteralPlanner.TryAppendTargetTyped(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType)
         }
         unionBase: Type? = null
         if TryGetContextualGenericUnionCaseBase(nodes, source, node, bindings, out unionBase) && unionBase != null {
@@ -592,6 +698,90 @@ class ColumnarConstructionPlanner {
             return true
         }
         return ColumnarDirectCallPlanner.AppendArgumentConversion(plan, valueType, targetType, bindings.SourceTypeDefinitions)
+    }
+
+    // A COLLECTION LITERAL AT A `List<T>` OR `HashSet<T>` POSITION, as plan rows: the plan-side twin of
+    // `ColumnarIlEmitter.TryEmitCollectionLiteralAsType` (`newobj` the empty collection, then `dup`,
+    // the element AS the element type through this same door, `Add`). A state-machine body plans every
+    // value through here, so `xs: List<int> = [1, 2]` means inside a `func*` what it means outside.
+    static func IsCollectionLiteralTarget(targetType: Type): bool {
+        if targetType == null || !targetType.IsGenericType || targetType.IsGenericTypeDefinition || !ColumnarTypeOfPlanner.IsSupportedCollectionType(targetType) {
+            return false
+        }
+        definition := targetType.GetGenericTypeDefinition()
+        if definition != typeof(List<int>).GetGenericTypeDefinition() && definition != typeof(HashSet<int>).GetGenericTypeDefinition() {
+            return false
+        }
+        elementType := targetType.GetGenericArguments()[0]
+        if definition == typeof(HashSet<int>).GetGenericTypeDefinition() {
+            return ColumnarTypeOfPlanner.IsSupportedElementType(elementType) || ColumnarTypeOfPlanner.IsAdmissibleHashSetElement(elementType)
+        }
+        return ColumnarTypeOfPlanner.IsSupportedElementType(elementType) || ColumnarTypeOfPlanner.IsAdmissibleCollectionElement(elementType)
+    }
+
+    static func TryAppendTargetTypedCollection(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, targetType: Type): bool {
+        definition := targetType.GetGenericTypeDefinition()
+        elementType := targetType.GetGenericArguments()[0]
+        openConstructor := definition.GetConstructor(Type.EmptyTypes)
+        openAdd := definition.GetMethod("Add")
+        if openConstructor == null || openAdd == null {
+            return false
+        }
+        builderBound := RuntimeTypeShapeFacts.ContainsBuilderBoundType(targetType)
+        addParameters := new Type[](1)
+        addParameters[0] = elementType
+        addReturnType := openAdd.ReturnType
+        constructorIndex := 0
+        addIndex := 0
+        if builderBound {
+            constructorIndex = plan.AddConstructorWithSignature(TypeBuilder.GetConstructor(targetType, openConstructor), targetType, Type.EmptyTypes)
+            closedAdd := TypeBuilder.GetMethod(targetType, openAdd)
+            addOwner := closedAdd.DeclaringType
+            if addOwner == null {
+                return false
+            }
+            addIndex = plan.AddMethodWithSignature(closedAdd, must addOwner, addParameters, addReturnType, false, false)
+        } else {
+            closedConstructor := targetType.GetConstructor(Type.EmptyTypes)
+            closedAdd := targetType.GetMethod("Add", addParameters)
+            if closedConstructor == null || closedAdd == null {
+                return false
+            }
+            constructorIndex = plan.AddConstructor(closedConstructor)
+            addIndex = plan.AddMethod(closedAdd)
+        }
+        plan.AppendConstructorInstruction(ColumnarCodePlanContract.Newobj(), constructorIndex)
+        index := 0
+        while index < nodes.ChildCount(node) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
+            if !TryAppendTargetTypedValue(nodes, source, nodes.Child(node, index), bindings, handles, plan, fragment, depth + 1, elementType) {
+                return false
+            }
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), addIndex)
+            if !ColumnarCodePlanExecutor.IsVoidType(addReturnType) {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Pop())
+            }
+            index += 1
+        }
+        return true
+    }
+
+    // `default` at a position of `targetType`: `null` for a reference, the zeroed value for anything
+    // that may be a value type (`initobj` on a temporary, which is also right for a type parameter).
+    static func TryAppendTargetTypedDefault(plan: ColumnarCodePlan, targetType: Type): bool {
+        if targetType == null || targetType.IsByRef || targetType.IsPointer || ColumnarCodePlanExecutor.IsVoidType(targetType) {
+            return false
+        }
+        if !targetType.IsValueType && !targetType.IsGenericParameter {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ldnull())
+            return true
+        }
+        typeIndex := plan.AddType(targetType)
+        zeroLocal := plan.DeclarePlanLocal(typeIndex)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), zeroLocal)
+        plan.AppendTypeInstruction(ColumnarCodePlanContract.Initobj(), typeIndex)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), zeroLocal)
+        return true
     }
 
     static func TryAppendObjectInitializer(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
@@ -832,10 +1022,16 @@ class ColumnarConstructionPlanner {
     }
 
     // `valueLocal` is the plan local a VALUE-TYPE instance is parked in, whose address each member is
-    // written through; it is -1 for a class instance on the stack, which each member `dup`s.
+    // written through. A CLASS instance is moved off the evaluation stack into a local before its
+    // initializer values run, so an awaited member value can suspend with an empty stack.
     static func TryAppendObjectMembers(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, targetType: Type, definition: ColumnarStructDef?, valueLocal: int, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool): bool {
         ownership = ColumnarDirectCallOwnership.OwnedRejected
         legacyWholeSubtreePlanning = false
+        referenceLocal := -1
+        if valueLocal < 0 {
+            referenceLocal = plan.DeclarePlanLocal(plan.AddType(targetType))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), referenceLocal)
+        }
         assigned := new HashSet<string>(StringComparer.Ordinal)
         index := 1
         while index < nodes.ChildCount(node) {
@@ -872,16 +1068,24 @@ class ColumnarConstructionPlanner {
 
                         setter = TypeBuilder.GetMethod(propertyOwnerType, property.Setter)
                     }
-                    plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
                     if !TryAppendObjectInitializerValue(nodes, source, valueNode, bindings, handles, plan, fragment, depth + 1, propertyType, out ownership, out legacyWholeSubtreePlanning) {
                         return false
                     }
+                    propertyValueLocal := StoreIntoPlanLocal(plan, propertyType)
+                    AppendObjectMemberReceiver(plan, valueLocal, referenceLocal)
+                    if referenceLocal >= 0 {
+                        plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
+                    }
+                    plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), propertyValueLocal)
                     parameterTypes := Types1(propertyType)
                     methodIndex := plan.AddMethodWithSignature(setter, declaringType, parameterTypes, ColumnarTypeOfPlanner.RequiredVoidType(), false, setter.IsAbstract)
                     if modifierSignatureSource != null {
                         plan.MarkMethodForModifiedMemberReferenceRepair(methodIndex, modifierSignatureSource)
                     }
                     plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), methodIndex)
+                    if referenceLocal >= 0 {
+                        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), referenceLocal)
+                    }
                     index += 2
                     continue
                 }
@@ -910,12 +1114,20 @@ class ColumnarConstructionPlanner {
                 if !SameObject(fieldOwnerType, fieldOwner.Builder) {
                     fieldHandle = TypeBuilder.GetField(fieldOwnerType, selectedField)
                 }
-                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
                 if !TryAppendObjectInitializerValue(nodes, source, valueNode, bindings, handles, plan, fragment, depth + 1, fieldType, out ownership, out legacyWholeSubtreePlanning) {
                     return false
                 }
+                fieldValueLocal := StoreIntoPlanLocal(plan, fieldType)
+                AppendObjectMemberReceiver(plan, valueLocal, referenceLocal)
+                if referenceLocal >= 0 {
+                    plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
+                }
+                plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), fieldValueLocal)
                 fieldIndex := plan.AddFieldWithSignature(fieldHandle, declaringType, fieldType, false)
                 plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), fieldIndex)
+                if referenceLocal >= 0 {
+                    plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), referenceLocal)
+                }
                 index += 2
                 continue
             }
@@ -937,12 +1149,20 @@ class ColumnarConstructionPlanner {
                     return false
                 }
                 runtimeFieldType := runtimeField.FieldType
-                AppendObjectMemberReceiver(plan, valueLocal)
                 if !TryAppendObjectInitializerValue(nodes, source, valueNode, bindings, handles, plan, fragment, depth + 1, runtimeFieldType, out ownership, out legacyWholeSubtreePlanning) {
                     return false
                 }
+                runtimeFieldValueLocal := StoreIntoPlanLocal(plan, runtimeFieldType)
+                AppendObjectMemberReceiver(plan, valueLocal, referenceLocal)
+                if referenceLocal >= 0 {
+                    plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
+                }
+                plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), runtimeFieldValueLocal)
                 runtimeFieldIndex := plan.AddFieldWithSignature(runtimeField, runtimeFieldDeclaringType, runtimeFieldType, false)
                 plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), runtimeFieldIndex)
+                if referenceLocal >= 0 {
+                    plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), referenceLocal)
+                }
                 index += 2
                 continue
             }
@@ -959,10 +1179,15 @@ class ColumnarConstructionPlanner {
             }
             requiresModifierRepair := !SetterSignatureSurvivesAMemberRef(setterCandidate)
             propertyType := selectedProperty.PropertyType
-            AppendObjectMemberReceiver(plan, valueLocal)
             if !TryAppendObjectInitializerValue(nodes, source, valueNode, bindings, handles, plan, fragment, depth + 1, propertyType, out ownership, out legacyWholeSubtreePlanning) {
                 return false
             }
+            propertyValueLocal := StoreIntoPlanLocal(plan, propertyType)
+            AppendObjectMemberReceiver(plan, valueLocal, referenceLocal)
+            if referenceLocal >= 0 {
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
+            }
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), propertyValueLocal)
             parameterTypes := Types1(propertyType)
             methodIndex := plan.AddMethodWithSignature(setter, setterDeclaringType, parameterTypes, ColumnarTypeOfPlanner.RequiredVoidType(), false, setter.IsAbstract)
             if requiresModifierRepair {
@@ -974,14 +1199,22 @@ class ColumnarConstructionPlanner {
                 setterOpCode = ColumnarCodePlanContract.Callvirt()
             }
             plan.AppendMethodInstruction(setterOpCode, methodIndex)
+            if referenceLocal >= 0 {
+                plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), referenceLocal)
+            }
             index += 2
+        }
+        if referenceLocal >= 0 {
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), referenceLocal)
         }
         return true
     }
 
-    static func AppendObjectMemberReceiver(plan: ColumnarCodePlan, valueLocal: int) {
+    static func AppendObjectMemberReceiver(plan: ColumnarCodePlan, valueLocal: int, referenceLocal: int) {
         if valueLocal >= 0 {
             plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), valueLocal)
+        } else if referenceLocal >= 0 {
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), referenceLocal)
         } else {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
         }
@@ -1434,7 +1667,7 @@ class ColumnarConstructionPlanner {
     // Emit the case directly against its declared union type. This is the construction owner used
     // by call arguments, constructor arguments, collection elements, and nested case payloads.
     static func TryAppendTargetTypedGenericUnionCase(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, expectedType: Type, expectedUnionBase: Type): bool {
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || depth > 200 || !CanAdoptGenericUnionCase(expectedUnionBase, expectedType) {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() || !CanAdoptGenericUnionCase(expectedUnionBase, expectedType) {
             return false
         }
 
@@ -2892,9 +3125,10 @@ class ColumnarConstructionPlanner {
         if TryResolveStringEnumDefault(nodes, expectedType, defaultText, bindings, out stringValue) {
             return new ColumnarParameterDefaultValue(ColumnarParameterDefaultValue.ConstantForm, expectedType, stringValue)
         }
-        intValue := 0
-        if TryResolveNumericEnumDefault(nodes, expectedType, defaultText, bindings, out intValue) {
-            return new ColumnarParameterDefaultValue(ColumnarParameterDefaultValue.ConstantForm, expectedType, intValue)
+        enumType := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(expectedType) ?? expectedType
+        enumValue: object? = null
+        if TryResolveNumericEnumDefault(nodes, enumType, defaultText, bindings, out enumValue) {
+            return new ColumnarParameterDefaultValue(ColumnarParameterDefaultValue.ConstantForm, expectedType, enumValue)
         }
         return null
     }
@@ -2944,8 +3178,9 @@ class ColumnarConstructionPlanner {
         return true
     }
 
-    static func TryResolveNumericEnumDefault(nodes: ColumnarNodeTable, expectedType: Type, defaultText: string, bindings: ColumnarFragmentBindings, out value: int): bool {
-        value = 0
+    static func TryResolveNumericEnumDefault(nodes: ColumnarNodeTable, expectedType: Type, defaultText: string, bindings: ColumnarFragmentBindings, out value: object?): bool {
+        value = null
+        sourceValue := 0
         ownerName := ""
         memberName := ""
         if !TrySplitDefaultMember(defaultText, out ownerName, out memberName) {
@@ -2953,7 +3188,8 @@ class ColumnarConstructionPlanner {
         }
 
         exactClaimed := false
-        if TryResolveDeclaredNumericEnumMember(expectedType, ownerName, memberName, bindings, out value, out exactClaimed) {
+        if TryResolveDeclaredNumericEnumMember(expectedType, ownerName, memberName, bindings, out sourceValue, out exactClaimed) {
+            value = sourceValue
             return true
         }
         if exactClaimed {
@@ -2969,7 +3205,8 @@ class ColumnarConstructionPlanner {
             return false
         }
         if resolvedByScope {
-            if TryResolveBoundNumericEnumMember(nodes, ownerName, ownerType, memberName, bindings, out value) {
+            if TryResolveBoundNumericEnumMember(nodes, ownerName, ownerType, memberName, bindings, out sourceValue) {
+                value = sourceValue
                 return true
             }
             return TryResolveRuntimeEnumMember(ownerType, memberName, out value)
@@ -3124,12 +3361,12 @@ class ColumnarConstructionPlanner {
         return !scope.TryResolveExactExplicitType(ownerName, emptyBindings, out typeWithoutCandidate, out claimedWithoutCandidate) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(typeWithoutCandidate, candidateType)
     }
 
-    static func TryResolveRuntimeEnumMember(enumType: Type, memberName: string, out value: int): bool {
-        value = 0
-        if enumType is TypeBuilder || enumType.GetType().FullName == "System.Reflection.Emit.EnumBuilder" || !enumType.IsEnum {
+    static func TryResolveRuntimeEnumMember(enumType: Type, memberName: string, out value: object?): bool {
+        value = null
+        if ColumnarAttributeBlobWriter.IsUnbakedBuilderType(enumType) {
             return false
         }
-        return TypeInfoIdentityFacts.TryGetInt32EnumMemberValue(enumType, memberName, out value)
+        return TypeInfoIdentityFacts.TryGetRuntimeEnumConstant(enumType, memberName, out value)
     }
 
     static func TrySplitDefaultMember(text: string, out ownerName: string, out memberName: string): bool {
@@ -3277,7 +3514,7 @@ class ColumnarConstructionPlanner {
             return true
         }
         syntaxAdmitted := false
-        if ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth) {
+        if ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth, bindings) {
             syntaxAdmitted = true
         } else if MayPlanRoot(nodes, node) {
             syntaxAdmitted = IsAdmittedConstructionValueSyntax(nodes, source, node, bindings, handles, depth)
@@ -3305,6 +3542,7 @@ class ColumnarConstructionPlanner {
         scratch.EnablePlanLocalMirror(bindings.PlanLocalMirrorTypes())
         scratch.EnableNestedValueFrame()
         scratch.PrepareV3()
+        scratch.IteratorTypeDiscovery = true
         resultType := typeof(int)
         if !ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, node, bindings, handles, scratch, -1, depth, out resultType) || resultType.FullName == "System.Void" {
             return false
@@ -3315,9 +3553,9 @@ class ColumnarConstructionPlanner {
     }
 
     // Sized arrays in this slice deliberately admit only an exact simple element spelling, with
-    // any number of surrounding array suffixes. Other type families still belong to the legacy
-    // whole-subtree planner because they may require target context or richer type
-    // binding. A malformed node in the admitted simple/repeated-array family remains terminal.
+    // nullable annotations and any number of surrounding array suffixes. Other type families still
+    // belong to the legacy whole-subtree planner because they may require target context or richer
+    // type binding. A malformed node in the admitted simple/repeated-array family remains terminal.
     //  1: admitted exact syntax, 0: excluded well-formed family, -1: malformed admitted family.
     static func ClassifyExactSizedArrayElementSyntax(nodes: ColumnarNodeTable, node: int, depth: int): int {
         if nodes == null || depth > 200 || node < 0 || node >= nodes.Kinds.Length {
@@ -3329,6 +3567,12 @@ class ColumnarConstructionPlanner {
             return nodes.ChildCount(node) == 0 ? 1 : -1
         }
         if kind == ColumnarExpressionNodeKind.CharLiteralExpression {
+            if nodes.ChildCount(node) != 1 {
+                return -1
+            }
+            return ClassifyExactSizedArrayElementSyntax(nodes, nodes.Child(node, 0), depth + 1)
+        }
+        if kind == ColumnarExpressionNodeKind.StringLiteralExpression {
             if nodes.ChildCount(node) != 1 {
                 return -1
             }

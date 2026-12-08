@@ -101,7 +101,7 @@ class ColumnarTypeOfPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -136,7 +136,7 @@ class ColumnarTypeOfPlanner {
         checkpoint := plan.CreateCheckpoint()
         try {
             selected := ColumnarSelectedTypeReference.Missing(bindings.StructuralTypeReferences)
-            if !TryResolveTarget(nodes, source, node, bindings, out selected) {
+            if !TryResolveTarget(nodes, source, node, bindings, out selected) || !IsSupportedTypeOfTarget(selected.RuntimeType) {
                 plan.Rollback(checkpoint)
                 return false
             }
@@ -155,7 +155,7 @@ class ColumnarTypeOfPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -229,6 +229,18 @@ class ColumnarTypeOfPlanner {
             name := nodes.Text(source, node)
             if childCount == 0 || name.Length == 0 {
                 return false
+            }
+            // THE UNBOUND GENERIC NAME (`List<>`, `Dictionary<,>`): the parser writes it only as the
+            // whole `typeof` operand, every argument an empty simple node. Its canonical is the C#
+            // spelling, which the explicit-type resolver reads as the generic DEFINITION.
+            if depth == 0 && IsUnboundArgumentList(nodes, source, node) {
+                unbound := new StringBuilder()
+                unbound.Append(name)
+                unbound.Append("<")
+                TypeReferenceFacts.AppendOmittedArgumentCommas(unbound, childCount)
+                unbound.Append(">")
+                canonical = unbound.ToString()
+                return true
             }
             builder := new StringBuilder()
             builder.Append(name)
@@ -315,10 +327,33 @@ class ColumnarTypeOfPlanner {
         return false
     }
 
+    static func IsUnboundArgumentList(nodes: ColumnarNodeTable, source: string, node: int): bool {
+        childCount := nodes.ChildCount(node)
+        i := 0
+        while i < childCount {
+            argument := nodes.Child(node, i)
+            if argument < 0 || nodes.Kind(argument) != ColumnarExpressionNodeKind.IntLiteralExpression || nodes.ChildCount(argument) != 0 || nodes.Text(source, argument).Length != 0 {
+                return false
+            }
+            i += 1
+        }
+        return childCount > 0
+    }
+
     static func TryResolveType(canonical: string, bindings: ColumnarFragmentBindings, out result: Type): bool {
         result = typeof(object)
         if canonical == null || canonical.Length == 0 || bindings == null {
             return false
+        }
+
+        // Generic parameters are bound symbols in this body, not names to rediscover through the
+        // runtime or source type catalog. This also lets delegate signatures close over the exact
+        // owner parameter used by an async lambda (`Func<Task<T>>`) before its state machine is
+        // emitted.
+        genericParameter: Type? = null
+        if bindings.TryGetTypeParameter(canonical, out genericParameter) && genericParameter != null {
+            result = genericParameter
+            return true
         }
 
         unionParts := SplitTopLevelPipes(canonical)
@@ -779,7 +814,7 @@ class ColumnarTypeOfPlanner {
         if hasReturn {
             parameterCount -= 1
             returnCanonical := parts[parameterCount]
-            if returnCanonical != "void" && (!TryResolveType(returnCanonical, bindings, out returnType) || IsAssemblyBuilderBacked(returnType)) {
+            if returnCanonical != "void" && (!TryResolveType(returnCanonical, bindings, out returnType) || !IsSupportedType(returnType)) {
                 return false
             }
         }
@@ -791,7 +826,7 @@ class ColumnarTypeOfPlanner {
         while i < parameterCount {
             parameterType := typeof(object)
             parameterCanonical := parts[i]
-            if parameterCanonical == "void" || !TryResolveType(parameterCanonical, bindings, out parameterType) || IsAssemblyBuilderBacked(parameterType) {
+            if parameterCanonical == "void" || !TryResolveType(parameterCanonical, bindings, out parameterType) || !IsSupportedType(parameterType) {
                 return false
             }
             parameters[i] = parameterType
@@ -1024,6 +1059,64 @@ class ColumnarTypeOfPlanner {
         return name == "List" || name == "Dictionary" || name == "SortedDictionary" || name == "HashSet" || name == "SortedSet" || name == "Stack"
     }
 
+    static func IsSupportedTypeOfTarget(targetType: Type): bool {
+        return IsWellFormedTypeOfTarget(targetType)
+    }
+
+    // THE TARGET OF A `typeof` IS A METADATA TOKEN, NOT A VALUE, so it is never asked the storable-value
+    // question `IsSupportedType` answers. It used to be: that head is a list of what a local, field or
+    // collection element may hold, and every type off it — a static class, an enum outside the core
+    // library, `void`, a generic DEFINITION — declined although `ldtoken` needs nothing from a type but
+    // that it exist. The rule is now the CLR's own, the one C# applies (§12.8.18): whatever the resolver
+    // bound is a target, including `System.Void`, a static (`abstract sealed`) class, an interface, a
+    // delegate, an enum, an open definition and any construction over them — EXCEPT a shape that is
+    // not a type at all:
+    //   * a by-ref (`&T`) is a parameter passing mode, not a type `typeof` can name;
+    //   * an array whose element is a by-ref or a by-ref-like struct (`Span<int>[]`) cannot load;
+    //   * a construction that passes a by-ref, or a by-ref-like struct to a parameter that does not say
+    //     `allows ref struct` (`List<Span<int>>`), cannot load either.
+    // Those are the shapes C# reports (CS0611, CS0306); the TypeLoadException they would raise at run
+    // time is the alternative this refuses. Nothing in the rule consults a NAME.
+    static func IsWellFormedTypeOfTarget(targetType: Type): bool {
+        if targetType == null || targetType.IsByRef {
+            return false
+        }
+
+        if targetType.HasElementType {
+            element := targetType.GetElementType()
+            if element == null || element.IsByRef || RuntimeTypeShapeFacts.IsByRefLike(element) {
+                return false
+            }
+            return IsWellFormedTypeOfTarget(element)
+        }
+
+        if !targetType.IsGenericType || targetType.IsGenericTypeDefinition {
+            return true
+        }
+
+        definition := targetType.GetGenericTypeDefinition()
+        parameters := definition.GetGenericArguments()
+        arguments := targetType.GetGenericArguments()
+        if parameters.Length != arguments.Length {
+            return false
+        }
+        i := 0
+        while i < arguments.Length {
+            argument := arguments[i]
+            if argument == null || argument.IsByRef {
+                return false
+            }
+            if !argument.IsGenericParameter && RuntimeTypeShapeFacts.IsByRefLike(argument) && !RuntimeTypeShapeFacts.AllowsByRefLikeArgument(parameters[i]) {
+                return false
+            }
+            if !IsWellFormedTypeOfTarget(argument) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
     // THE COMPILER'S TYPE-ADMISSIBILITY HEAD. Every param, local, field, return, array element,
     // collection argument and match subject the columnar backend admits passes through here.
     //
@@ -1036,16 +1129,6 @@ class ColumnarTypeOfPlanner {
     // generic type/method parameter; and a closed instantiation of a user generic definition.
     // Mixed arithmetic (implicit widening) is not modelled — an expression's operands must share
     // one type.
-    // The target of a `typeof` is a METADATA reference, not a value, so it admits one type the
-    // storable-value surface must keep refusing: `System.Void`. Everything else is the same rule,
-    // because everything else that can be named can also be held.
-    static func IsSupportedTypeOfTarget(targetType: Type): bool {
-        if targetType != null && targetType == RequiredVoidType() {
-            return true
-        }
-        return IsSupportedType(targetType)
-    }
-
     static func IsSupportedType(valueType: Type): bool {
         if valueType == null {
             return false
@@ -1285,12 +1368,17 @@ class ColumnarTypeOfPlanner {
         if IsClosedSourceGeneric(valueType) {
             return true
         }
-        // A small number of external structs have an explicit array-element contract. `Guid` is
-        // representable with the same element-handle opcodes as a source struct. The broader catalog
-        // value surface is not an array-element surface: DateTime and JSON value structs remain outside
-        // it, as do generic and by-ref-like structs.
+        // A CLOSED NON-GENERIC EXTERNAL STRUCT -- `decimal`, `Guid`, `DateTime`, `TimeSpan` -- is an
+        // element like a struct declared here: `newarr`, `ldelem <type>`, `stelem <type>` and
+        // `ldelema <type>` all take the element HANDLE, not a per-type opcode, so nothing in the
+        // lowering depends on which struct it is. `decimal` is not an IL primitive, but an array of it
+        // is an ordinary `System.Decimal[]` with exactly that handle. Two shapes stay out: a
+        // by-ref-like struct may not be an element of anything, and a constructed external generic
+        // value type (`Vector<int>[]`) is a documented limit of its own.
         if IsValueTypeSafely(valueType) {
-            return valueType == typeof(Guid) && IsSupportedCatalogType(valueType)
+            if RuntimeTypeShapeFacts.IsByRefLike(valueType) || valueType.IsGenericType {
+                return false
+            }
         }
         return IsSupportedCatalogType(valueType)
     }
@@ -1418,10 +1506,17 @@ class ColumnarTypeOfPlanner {
         if valueType == typeof(Task) || valueType == typeof(ValueTask) {
             return true
         }
-        if !valueType.IsGenericType || valueType.IsGenericTypeDefinition {
+        if !valueType.IsGenericType {
             return false
         }
-        name := valueType.GetGenericTypeDefinition().FullName ?? ""
+        definition := valueType.GetGenericTypeDefinition()
+        // A constructed Reflection.Emit instantiation over a GenericTypeParameterBuilder can
+        // report IsGenericTypeDefinition even though it is not the definition object itself.
+        // Such Task<T> signatures are valid fields on a state machine that closes over T.
+        if Object.ReferenceEquals(valueType, definition) {
+            return false
+        }
+        name := definition.FullName ?? ""
         return (name == "System.Threading.Tasks.Task`1" || name == "System.Threading.Tasks.ValueTask`1") && IsSupportedType(valueType.GetGenericArguments()[0])
     }
 
@@ -1832,7 +1927,7 @@ class ColumnarTypeOfPlanner {
                 continue
             }
             directSourceReference := argument is TypeBuilder && !RuntimeTypeShapeFacts.IsEnumBuilder(argument) && !argument.IsGenericTypeDefinition && !argument.IsValueType && !argument.IsInterface
-            if !directSourceReference && (RuntimeTypeShapeFacts.IsEnumType(argument) || IsClosedSourceGeneric(argument) || IsSupportedDelegateType(argument) || RuntimeTypeShapeFacts.ContainsBuilderBoundType(argument) || !IsSupportedType(argument)) {
+            if !argument.IsGenericParameter && !directSourceReference && (RuntimeTypeShapeFacts.IsEnumType(argument) || IsClosedSourceGeneric(argument) || IsSupportedDelegateType(argument) || RuntimeTypeShapeFacts.ContainsBuilderBoundType(argument) || !IsSupportedType(argument)) {
                 return false
             }
             i += 1

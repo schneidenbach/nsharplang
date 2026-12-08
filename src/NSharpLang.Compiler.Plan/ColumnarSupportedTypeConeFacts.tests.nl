@@ -288,10 +288,14 @@ test "the array element surface admits catalog references and jagged arrays and 
     assert ColumnarTypeOfPlanner.IsSupportedElementType(AdmissibilityQueueOfInt())
     assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(List<int>).GetGenericTypeDefinition())
 
-    // Supported VALUE types that are not array elements keep the two surfaces distinct.
+    // A closed non-generic external struct is an array element too (#322): `decimal[]` and
+    // `DateTime[]` are plain SZ arrays of a value the catalog already supports. A by-ref-like struct
+    // cannot be an array element at all, and a constructed generic struct stays out.
     assert ColumnarTypeOfPlanner.IsSupportedType(typeof(decimal))
-    assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(decimal))
-    assert !ColumnarTypeOfPlanner.IsSupportedElementType(AdmissibilityRuntimeType("System.DateTime"))
+    assert ColumnarTypeOfPlanner.IsSupportedElementType(typeof(decimal))
+    assert ColumnarTypeOfPlanner.IsSupportedElementType(AdmissibilityRuntimeType("System.DateTime"))
+    assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(Span<int>))
+    assert !ColumnarTypeOfPlanner.IsSupportedElementType(typeof(KeyValuePair<int, int>))
 }
 
 // The closed generic families are CLOSED LISTS. The ten collection heads are the ones with modelled

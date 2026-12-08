@@ -5,7 +5,7 @@ title: Pattern Matching
 
 # Pattern Matching in N#
 
-N# provides powerful pattern matching with compile-time exhaustiveness checking for discriminated unions.
+N# provides powerful pattern matching with compile-time exhaustiveness checking for every `match` — unions, enums, nullables, `bool`, integers and `char`.
 
 ## Table of Contents
 
@@ -161,6 +161,13 @@ canProcess := match item {
 }
 ```
 
+A type name with no binding name after it is a type test, not a catch-all binding: `string => ...`
+matches only strings. An arm with no name tests the type and binds nothing. A name that is not a type,
+such as `other => ...`, binds the value and matches anything.
+
+When the value is a nullable value type such as `int?`, `int x => ...` matches only when a value is
+present and binds it as a plain `int`.
+
 ### 4a. `is` Type Tests and Pattern Variables
 
 Outside a `match`, `is` asks the same type question as one arm of it: `value is Type` answers `true`
@@ -181,6 +188,27 @@ func Describe(value: object?): string {
     return "something else"
 }
 ```
+
+When the tested value is a plain local or parameter, a test with no name also **narrows** that name.
+Wherever the test has proved true, the name has the tested type. That covers the `if` branch, the
+right side of `&&`, the true arm of `?:`, and the code after a guard such as
+`if !(value is string) { return }`:
+
+```n#
+func Shout(value: object): string {
+    if value is string {
+        return value.ToUpperInvariant()    // `value` is a string here
+    }
+
+    return "?"
+}
+
+func LengthOrZero(value: object): int =>
+    (value is string) ? value.Length : 0
+```
+
+Put a `?:` condition in parentheses when it ends in a type, as in `(value is string) ? ...`.
+Otherwise `string ?` reads as the nullable type `string?`.
 
 Add a name after the type and the test also **binds** the value at that type, for use wherever the
 test has proved true:
@@ -394,6 +422,36 @@ value := match response {
     Response.Error { message: _ } => 0
 }
 ```
+
+### Exhaustiveness for scalar values
+
+The same rule holds for a `bool`, an integer type and a `char`: the unguarded arms have to cover
+every value the type can hold. Relational patterns that tile the range count, so no wildcard is
+needed here:
+
+```n#
+bracket := match age {
+    < 13 => "child",
+    < 20 => "teen",
+    < 65 => "adult",
+    >= 65 => "senior"
+}
+```
+
+A gap is a compile-time error that names a value no arm matches — `match n { < 0 => …, > 0 => … }`
+reports `missing: 0`. A `when` guard never counts toward coverage, and a `string`, `double` or
+class scrutinee needs a catch-all. See [NL501](./errors/NL501.md).
+
+`nlc check` applies the same test to a tuple of these, column by column, with literal and `_`
+positions: `(true, true)`, `(true, false)` and `(false, _)` cover every `(bool, bool)`. A nullable
+scrutinee is covered by a `null` arm plus arms that cover every present value — `match p { null =>
+…, (1, _) => … }` over `(int, int)?` reports the present values it misses.
+
+:::note
+The code generator does not emit `match` arms with positional tuple patterns yet: a program that
+uses one passes `nlc check` but `nlc build` declines it (NL103). Until it does, match the tuple's
+elements one at a time.
+:::
 
 ### Using Wildcard to Opt-Out
 
@@ -691,7 +749,7 @@ switch (value) {
 ```
 
 Use `match` for:
-- Discriminated unions (exhaustiveness checking)
+- Discriminated unions, enums and scalars (exhaustiveness checking)
 - Complex pattern matching
 - Expression-based flow
 

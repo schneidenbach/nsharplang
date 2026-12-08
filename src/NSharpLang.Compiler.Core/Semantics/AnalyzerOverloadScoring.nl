@@ -55,6 +55,42 @@ import NSharpLang.Compiler.Ast
 // is a question with an answer.
 class AnalyzerOverloadFacts {
 
+    // The applicability and better-member rules use the same argument direction for source methods,
+    // constructors, and reflected signatures. An omitted modifier can bind to `in`; an explicit
+    // modifier must be compatible with the selected parameter direction.
+    static func IsSyntheticArgumentModifierApplicable(parameterModifier: Ast.ParameterModifier, argumentModifier: ArgumentModifier): bool {
+        return RefKindCompatibilityFacts.IsApplicable(parameterModifier, argumentModifier)
+    }
+
+    static func SyntheticParameterModifier(functionType: FunctionTypeInfo, parameterIndex: int): Ast.ParameterModifier {
+        modifiers := functionType.ParameterModifiers
+        if modifiers == null || parameterIndex < 0 || parameterIndex >= modifiers.Count {
+            return Ast.ParameterModifier.None
+        }
+
+        return modifiers[parameterIndex]
+    }
+
+    // With no call-site modifier, a value parameter is preferred over an otherwise identical `in`
+    // parameter. With `ref`, the applicable `ref` and `in` candidates have the same effective ref
+    // kind under C# 12; neither receives a ref-kind preference, and the selected `in` candidate later
+    // reports CS9191-equivalent advice.
+    static func CompareInputParameterPreference(left: Ast.ParameterModifier, right: Ast.ParameterModifier, argument: ArgumentModifier): int {
+        if argument != ArgumentModifier.None {
+            return AnalyzerOverloadSpecificity.NeitherIsBetter
+        }
+
+        if left == Ast.ParameterModifier.In && right == Ast.ParameterModifier.None {
+            return AnalyzerOverloadSpecificity.RightIsBetter
+        }
+
+        if right == Ast.ParameterModifier.In && left == Ast.ParameterModifier.None {
+            return AnalyzerOverloadSpecificity.LeftIsBetter
+        }
+
+        return AnalyzerOverloadSpecificity.NeitherIsBetter
+    }
+
     // ------------------------------------------------------------------
     // The reflection world: applicability, generic inference and ranking.
     // ------------------------------------------------------------------
@@ -321,7 +357,7 @@ class AnalyzerOverloadFacts {
                 return false
             }
 
-            if argumentType.GetGenericTypeDefinition() != effectiveParameterType.GetGenericTypeDefinition() {
+            if !TypeInfoIdentityFacts.HaveSameReflectionTypeIdentity(argumentType.GetGenericTypeDefinition(), effectiveParameterType.GetGenericTypeDefinition()) {
                 return false
             }
         }
@@ -699,6 +735,15 @@ class AnalyzerOverloadFacts {
         }
 
         modifier := modifiers[parameterIndex]
+        if modifier == Ast.ParameterModifier.In {
+            alreadyByRef := parameterType as ByRefTypeInfo
+            if alreadyByRef != null {
+                return alreadyByRef.InnerType
+            }
+
+            return parameterType
+        }
+
         if modifier != Ast.ParameterModifier.Ref && modifier != Ast.ParameterModifier.Out {
             return parameterType
         }
@@ -709,6 +754,31 @@ class AnalyzerOverloadFacts {
         }
 
         return new ByRefTypeInfo(parameterType)
+    }
+
+    // Apply a written argument direction to its value type for the shared overload comparison. The
+    // syntax remains on the Argument for diagnostics and emission; the type shell exists only so
+    // ref/out candidates compare with their by-ref parameters. In arguments keep the value shape.
+    static func ApplySyntheticArgumentModifier(modifier: ArgumentModifier, argumentType: TypeInfo): TypeInfo {
+        if modifier == ArgumentModifier.In {
+            alreadyByRef := argumentType as ByRefTypeInfo
+            if alreadyByRef != null {
+                return alreadyByRef.InnerType
+            }
+
+            return argumentType
+        }
+
+        if modifier != ArgumentModifier.Ref && modifier != ArgumentModifier.Out {
+            return argumentType
+        }
+
+        alreadyByRef := argumentType as ByRefTypeInfo
+        if alreadyByRef != null {
+            return argumentType
+        }
+
+        return new ByRefTypeInfo(argumentType, modifier == ArgumentModifier.Out)
     }
 
     // Whether a generic name written in a parameter denotes the same type as one read from metadata,
@@ -915,23 +985,7 @@ class AnalyzerOverloadScoring {
         resolvedParam := declarationContext.ResolveDeclaredAlias(parameterType)
         resolvedArg := declarationContext.ResolveDeclaredAlias(argumentType)
 
-        if Object.ReferenceEquals(resolvedParam, resolvedArg) {
-            return 8
-        }
-
-        // EXACT TYPE IDENTITY IS THE BEST MATCH WHETHER OR NOT THE CLR HAS A NAME FOR IT. The CLR
-        // comparison below cannot see an N#-declared type -- a constructed source generic converts to
-        // nothing -- so a parameter of exactly the argument's own type used to score the same 4 as a
-        // plain `object` parameter, and `obj is Outcome<TOk, TErr> other && Equals(other)` reported an
-        // ambiguity between `Equals(Outcome<TOk, TErr>)` and `Equals(object?)` that C# resolves without
-        // hesitating.
-        if TypeInfoIdentityFacts.AreEqual(resolvedParam, resolvedArg) {
-            return 8
-        }
-
-        paramClr := clrTypeConversion.TryConvertTypeInfoToClrType(resolvedParam)
-        argClr := clrTypeConversion.TryConvertTypeInfoToClrType(resolvedArg)
-        if paramClr != null && argClr != null && paramClr == argClr {
+        if IsResolvedIdentity(resolvedParam, resolvedArg) {
             return 8
         }
 
@@ -944,6 +998,33 @@ class AnalyzerOverloadScoring {
         }
 
         return 2
+    }
+
+    // WHETHER AN ARGUMENT REACHES A PARAMETER BY IDENTITY, with declared aliases resolved first —
+    // the question `GetNSharpMatchScore` rates highest. The spellings differ more than the types do:
+    // a `new Object()` receiver and an `object` parameter are one type.
+    func IsIdentityConversion(parameterType: TypeInfo, argumentType: TypeInfo): bool {
+        return IsResolvedIdentity(declarationContext.ResolveDeclaredAlias(parameterType), declarationContext.ResolveDeclaredAlias(argumentType))
+    }
+
+    func IsResolvedIdentity(resolvedParam: TypeInfo, resolvedArg: TypeInfo): bool {
+        if Object.ReferenceEquals(resolvedParam, resolvedArg) {
+            return true
+        }
+
+        // EXACT TYPE IDENTITY IS THE BEST MATCH WHETHER OR NOT THE CLR HAS A NAME FOR IT. The CLR
+        // comparison below cannot see an N#-declared type -- a constructed source generic converts to
+        // nothing -- so a parameter of exactly the argument's own type used to score the same 4 as a
+        // plain `object` parameter, and `obj is Outcome<TOk, TErr> other && Equals(other)` reported an
+        // ambiguity between `Equals(Outcome<TOk, TErr>)` and `Equals(object?)` that C# resolves without
+        // hesitating.
+        if TypeInfoIdentityFacts.AreEqual(resolvedParam, resolvedArg) {
+            return true
+        }
+
+        paramClr := clrTypeConversion.TryConvertTypeInfoToClrType(resolvedParam)
+        argClr := clrTypeConversion.TryConvertTypeInfoToClrType(resolvedArg)
+        return paramClr != null && argClr != null && paramClr == argClr
     }
 
     // The final per-argument check a bound reflection call makes, with ONE relaxation over plain

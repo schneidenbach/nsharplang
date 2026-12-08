@@ -70,8 +70,7 @@ test "a value-type leaf occupies no slot inside a generic argument list" {
     assert NullableFlagsFor(typeof(Dictionary<int, string>), "Dictionary<int,string?>") == "1,2"
 }
 
-// A GENERIC value type still contributes its own zero, which is the asymmetry `csc` emits:
-// `KeyValuePair<string, object?>` is `[0, 1, 2]` while `int?` is `[0]` alone.
+// A constructed value type contributes its own zero when it has annotated type arguments.
 test "a generic value type contributes an oblivious flag and then its arguments" {
     assert NullableFlagsFor(typeof(KeyValuePair<string, object>), "KeyValuePair<string,object?>") == "0,1,2"
     assert NullableFlagsFor(typeof(KeyValuePair<int, int>), "KeyValuePair<int,int>") == "<none>"
@@ -94,7 +93,7 @@ test "a named tuple aligns its elements with the value tuple's arguments" {
     assert NullableFlagsFor(typeof(List<ValueTuple<int, string>>), "List<(X:int,Y:string?)>") == "1,0,2"
 }
 
-test "a nullable value type contributes no shell flag and forwards directly to its underlying type" {
+test "a nullable value type contributes only the flags of its underlying type" {
     assert NullableFlagsFor(typeof(int?), "int?") == "<none>"
     assert NullableFlagsFor(typeof(List<int?>), "List<int?>") == "1"
     assert NullableFlagsFor(typeof(Dictionary<int?, string>), "Dictionary<int?,string?>") == "1,2"

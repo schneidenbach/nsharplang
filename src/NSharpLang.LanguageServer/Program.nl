@@ -77,6 +77,13 @@ func workspaceRootOf(request: InitializeParams): string? {
 // of `main`. Naming the body captures nothing, and the registration order is the same statement
 // order the C# chain had.
 //
+// #468: lsflip-6 also no longer reproduces on the tip (re-tested at cfa0e36a0 through a BCL analog,
+// triage M-lsflip6-typed-delegate: an extension call on a member-access receiver at lambda depth 2
+// emits; the OmniSharp call itself was not compiled there). Once the pinned seed contains both
+// fixes this body can be collapsed back to the inline `options => { ... }` lambda, written with an
+// explicit delegate type: an untyped `:=` block lambda still declines (#364). Re-check the
+// `PublishDiagnostics` statement when collapsing.
+//
 // SEED: lsflip-1 ITSELF IS FIXED AT THE TIP (47a4eac1b) AND THIS STILL DOES NOT COLLAPSE YET.
 //
 // The root of lsflip-1 was the lambda PLACEMENT planner giving a static helper body an instance

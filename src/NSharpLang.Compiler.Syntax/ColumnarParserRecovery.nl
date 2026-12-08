@@ -2430,6 +2430,7 @@ class ColumnarParserRecovery {
     // null when any present sub-part declined. The SAME entry serves the top-level `func` declaration
     // (Parser.cs routes both through ParseFunctionDeclaration).
     func ParseMethodMember(modifiers: Modifiers, attributes: List<AttributeNode>, attrsOk: bool): NSharpLang.Compiler.Ast.FunctionDeclaration? {
+        errorCountBeforeSignature := Errors.Count
         line := Current().Line
         column := Current().Column
 
@@ -2560,6 +2561,8 @@ class ColumnarParserRecovery {
             declined = true
         }
 
+        signatureRecovered := Errors.Count != errorCountBeforeSignature
+
         // Body (Parser.cs :493): an expression body, a block body, or NOTHING (abstract / interface method).
         body: BlockStatement? = null
         expressionBody: Expression? = null
@@ -2587,6 +2590,7 @@ class ColumnarParserRecovery {
         functionNode.OperatorKeywordSpan = operatorKeywordSpan
         functionNode.OperatorSymbolSpan = operatorSymbolSpan
         functionNode.ReturnLifetime = returnLifetime
+        functionNode.SignatureRecovered = signatureRecovered
         functionNode.ParameterListEndLine = parameterListEndLine
         return functionNode
     }
@@ -3216,6 +3220,10 @@ class ColumnarParserRecovery {
         return types
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-null-list-argument); this spelling waits only
+    // on the pinned seed and can be collapsed to nullable-list local `props: List<string>? = null` passed to
+    // a constructor at the next reseed.
+    //
     // Parser.cs ParseUnionDeclaration body (:1179): the union-case loop. Each case is a bare name with an
     // optional `{ prop: type, … }` payload; the loop resets panic after EnsureProgress and reports the
     // union-specific missing-'}' (NL106) on the union diagnostic span. Assumes the '{' is next.
@@ -3883,6 +3891,9 @@ class ColumnarParserRecovery {
         rightParen := ConsumeToken(TokenType.RightParen, "Expected ')'", ")")
         // Parser.cs :1986
         tupleSpan := SpanFromTokensSingleLine(leftParen, rightParen)
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-set-index-prop-prop); this spelling waits
+        // only on the pinned seed and can be collapsed to `elements[0].Type.Span = s` at the next reseed.
+        //
         // Parser.cs :1988-1992: a single UNNAMED element unwraps to the inner type (its span reset to the
         // whole parenthesized extent), NOT a TupleTypeReference. The inner type is bound to a LOCAL before the
         // span set — the columnar backend declines a property assignment through a list-index + property chain
@@ -3940,6 +3951,56 @@ class ColumnarParserRecovery {
         // NL010 needs it to know which import supplies the type. See `FunctionTypeReference`.
         result.WrittenName = funcToken.Value
         result.Span = SpanFromTokensSingleLine(funcToken, greater)
+        return result
+    }
+
+    // THE UNBOUND GENERIC NAME, WHICH ONLY A `typeof` OPERAND MAY WRITE.
+    //
+    // `typeof(List<>)` and `typeof(Dictionary<,>)` name the generic type DEFINITION (C# §12.8.18). The
+    // whole operand must be the unbound name — a dotted name, `<`, zero or more commas, `>` and then the
+    // `)` that closes the `typeof` — so an omitted argument can never sit beside a written one, inside a
+    // nested generic, or under an array or nullable suffix; C# rejects every one of those, and here they
+    // simply fall through to the ordinary grammar, which reports the empty argument as it always has.
+    // Answers null and consumes nothing when the operand is not exactly that shape.
+    func TryParseUnboundGenericTypeOfOperand(): GenericTypeReference? {
+        if SplitGreaterDepth > 0 || !Check(TokenType.Identifier) {
+            return null
+        }
+
+        offset := 1
+        while LookAhead(offset).Type == TokenType.Dot && LookAhead(offset + 1).Type == TokenType.Identifier {
+            offset = offset + 2
+        }
+        if LookAhead(offset).Type != TokenType.Less {
+            return null
+        }
+        offset = offset + 1
+        while LookAhead(offset).Type == TokenType.Comma {
+            offset = offset + 1
+        }
+        if LookAhead(offset).Type != TokenType.Greater || LookAhead(offset + 1).Type != TokenType.RightParen {
+            return null
+        }
+
+        typeNameToken := Advance()
+        name := typeNameToken.Value
+        while Check(TokenType.Dot) {
+            Advance()
+            segment := Advance()
+            name = name + "." + segment.Value
+        }
+
+        lessToken := Advance()
+        arguments := new List<TypeReference>()
+        arguments.Add(new OmittedTypeArgumentReference(lessToken.Line, lessToken.Column + 1))
+        while Check(TokenType.Comma) {
+            comma := Advance()
+            arguments.Add(new OmittedTypeArgumentReference(comma.Line, comma.Column + 1))
+        }
+
+        greater := Advance()
+        result := new GenericTypeReference(name, arguments, typeNameToken.Line, typeNameToken.Column)
+        result.Span = SpanFromTokensSingleLine(typeNameToken, greater)
         return result
     }
 
@@ -5106,6 +5167,13 @@ class ColumnarParserRecovery {
         Advance()
         // consume 'if'
         condition := ParseRequiredExpressionAfter(ifToken, "a condition expression", "This if statement", null)
+        // An operator that cannot start a statement belongs to an invalid header here. Recover
+        // through its operand so the following body and else stay attached to this if.
+        while condition != null && ParserTokenFacts.IsOperator(Current().Type) && !ParserTokenFacts.IsExpressionStart(Current().Type) && !CheckInfixOperator(Current().Type) && ParserTokenFacts.IsExpressionStart(LookAhead(1).Type) {
+            ReportUnexpectedExpressionToken()
+            Advance()
+            ParseExprValue()
+        }
         thenStatement := ParseStatement(SpanFromToken(ifToken))
         // then-branch, with the missing-body owner span
         elseStatement: Statement? = null
@@ -5162,6 +5230,10 @@ class ColumnarParserRecovery {
             return new ForStatement(null, null, null, new ForeachStatement(loopVariable, collection, body, line, column), line, column)
         }
 
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-member-ceiling-heavy); this spelling waits
+        // only on the pinned seed and can be collapsed to add a member function to a class at the "per-class
+        // member ceiling" at the next reseed.
+        //
         // `for <name>: <Type> in <collection>` — the ANNOTATED loop variable. The decision is a pure
         // bounded lookahead (the same scan the cast disambiguation uses) rather than a commit on
         // `Identifier :`, so a C-style header whose initializer happens to be annotated still reaches
@@ -6977,6 +7049,24 @@ class ColumnarParserRecovery {
         if tokenType == TokenType.QuestionQuestionAssign {
             return AssignmentOperator.NullCoalesceAssign
         }
+        if tokenType == TokenType.PercentAssign {
+            return AssignmentOperator.ModuloAssign
+        }
+        if tokenType == TokenType.BitwiseAndAssign {
+            return AssignmentOperator.BitwiseAndAssign
+        }
+        if tokenType == TokenType.BitwiseOrAssign {
+            return AssignmentOperator.BitwiseOrAssign
+        }
+        if tokenType == TokenType.BitwiseXorAssign {
+            return AssignmentOperator.BitwiseXorAssign
+        }
+        if tokenType == TokenType.LeftShiftAssign {
+            return AssignmentOperator.LeftShiftAssign
+        }
+        if tokenType == TokenType.RightShiftAssign {
+            return AssignmentOperator.RightShiftAssign
+        }
         return AssignmentOperator.Assign
     }
 
@@ -7123,6 +7213,29 @@ class ColumnarParserRecovery {
         return multiLambdaResult
     }
 
+    // AN INFIX OPERATOR THAT OPENS A LINE OPENS A STATEMENT.
+    //
+    // Statements end at a line break, and the documented continuations are a line that ENDS in an
+    // operator wanting a right-hand side, or one that BEGINS with `.` or `?.` (functions.md,
+    // "Expression-Bodied Functions"). A line beginning with a binary operator is neither, so the
+    // expression on the line above ends there. Without this gate the token stream — which carries no
+    // line breaks of its own — read `print a` and a following line `-b` as `print a - b`, and printed
+    // a value nobody wrote. `-b` on its own line is now its own statement (NL313, it has no effect),
+    // and a leading operator that cannot begin an expression is a parse error: neither is silent.
+    //
+    // The line the operator is compared with is the line the left operand ENDS on (`TokenEndLine`), so
+    // an operator after a multi-line raw string on that string's closing line still continues it. An
+    // owed `>` from a split `>>` is the second half of a token already on this line.
+    func CheckInfixOperator(tokenType: TokenType): bool {
+        if !Check(tokenType) {
+            return false
+        }
+        if SplitGreaterDepth > 0 || Position == 0 {
+            return true
+        }
+        return Current().Line <= TokenEndLine(Previous())
+    }
+
     // ---- ternary (Parser.cs ParseTernaryExpression :4009) ----
     func ParseTernary(): ExprResult {
         expr := ParseNullCoalescing()
@@ -7182,7 +7295,7 @@ class ColumnarParserRecovery {
 
     func ParseNullCoalescing(): ExprResult {
         result := ParseLogicalOr()
-        while Check(TokenType.QuestionQuestion) {
+        while CheckInfixOperator(TokenType.QuestionQuestion) {
             opToken := Advance()
             // `x ?? throw e` — the FALLBACK may raise instead of producing a value, because the LEFT
             // side already decides what the expression is worth. `??` is the only operator that can
@@ -7201,7 +7314,7 @@ class ColumnarParserRecovery {
 
     func ParseLogicalOr(): ExprResult {
         result := ParseLogicalAnd()
-        while Check(TokenType.Or) {
+        while CheckInfixOperator(TokenType.Or) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7216,7 +7329,7 @@ class ColumnarParserRecovery {
 
     func ParseLogicalAnd(): ExprResult {
         result := ParseBitwiseOr()
-        while Check(TokenType.And) {
+        while CheckInfixOperator(TokenType.And) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7231,7 +7344,7 @@ class ColumnarParserRecovery {
 
     func ParseBitwiseOr(): ExprResult {
         result := ParseBitwiseXor()
-        while Check(TokenType.BitwiseOr) {
+        while CheckInfixOperator(TokenType.BitwiseOr) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7246,7 +7359,7 @@ class ColumnarParserRecovery {
 
     func ParseBitwiseXor(): ExprResult {
         result := ParseBitwiseAnd()
-        while Check(TokenType.BitwiseXor) {
+        while CheckInfixOperator(TokenType.BitwiseXor) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7261,7 +7374,7 @@ class ColumnarParserRecovery {
 
     func ParseBitwiseAnd(): ExprResult {
         result := ParseEquality()
-        while Check(TokenType.BitwiseAnd) {
+        while CheckInfixOperator(TokenType.BitwiseAnd) {
             opToken := Advance()
             leftNode := result.Node
             rightNode := BinaryRightOperandMissing(opToken, result.Span)
@@ -7276,7 +7389,7 @@ class ColumnarParserRecovery {
 
     func ParseEquality(): ExprResult {
         result := ParseRelational()
-        while Check(TokenType.Equal) || Check(TokenType.NotEqual) {
+        while CheckInfixOperator(TokenType.Equal) || CheckInfixOperator(TokenType.NotEqual) {
             opToken := Advance()
             // Parser.cs :4134: Equal token → Equal, else NotEqual.
             op := BinaryOperator.Equal
@@ -7304,7 +7417,7 @@ class ColumnarParserRecovery {
     // peeled off before it).
     func ParseRelational(): ExprResult {
         result := ParseShift()
-        while Check(TokenType.Less) || Check(TokenType.LessEqual) || Check(TokenType.Greater) || Check(TokenType.GreaterEqual) || Check(TokenType.Is) || Check(TokenType.As) {
+        while CheckInfixOperator(TokenType.Less) || CheckInfixOperator(TokenType.LessEqual) || CheckInfixOperator(TokenType.Greater) || CheckInfixOperator(TokenType.GreaterEqual) || CheckInfixOperator(TokenType.Is) || CheckInfixOperator(TokenType.As) {
             if Check(TokenType.Is) {
                 // `expr is Type [name]` (Parser.cs :4140). The optional trailing identifier is the pattern
                 // variable; consuming it reports nothing. An IsExpression is anchored on the `is` token, so its
@@ -7373,7 +7486,7 @@ class ColumnarParserRecovery {
 
     func ParseShift(): ExprResult {
         result := ParseAdditive()
-        while Check(TokenType.LeftShift) || Check(TokenType.RightShift) {
+        while CheckInfixOperator(TokenType.LeftShift) || CheckInfixOperator(TokenType.RightShift) {
             opToken := Advance()
             // Parser.cs :4222: LeftShift token → LeftShift, else RightShift.
             op := BinaryOperator.LeftShift
@@ -7393,7 +7506,7 @@ class ColumnarParserRecovery {
 
     func ParseAdditive(): ExprResult {
         result := ParseMultiplicative()
-        while Check(TokenType.Plus) || Check(TokenType.Minus) {
+        while CheckInfixOperator(TokenType.Plus) || CheckInfixOperator(TokenType.Minus) {
             opToken := Advance()
             // Parser.cs :4237: Plus token → Add, else Subtract.
             op := BinaryOperator.Add
@@ -7415,7 +7528,7 @@ class ColumnarParserRecovery {
     // unreachable dead arm (the switch handles Star/Slash/Percent, exactly what the guard admits).
     func ParseMultiplicative(): ExprResult {
         result := ParseRange()
-        while Check(TokenType.Star) || Check(TokenType.Slash) || Check(TokenType.Percent) {
+        while CheckInfixOperator(TokenType.Star) || CheckInfixOperator(TokenType.Slash) || CheckInfixOperator(TokenType.Percent) {
             opToken := Advance()
             // Parser.cs :4256-4262: Star → Multiply, Slash → Divide, Percent → Modulo.
             op := BinaryOperator.Multiply
@@ -7465,7 +7578,7 @@ class ColumnarParserRecovery {
         }
 
         expr := ParseUnary()
-        if Check(TokenType.DotDot) {
+        if CheckInfixOperator(TokenType.DotDot) {
             opToken := Advance()
             startNode := expr.Node
             endNode: Expression? = null
@@ -8449,7 +8562,10 @@ class ColumnarParserRecovery {
         if Check(TokenType.Typeof) {
             Advance()
             ConsumeToken(TokenType.LeftParen, "Expected '('", "(")
-            typeNode := ParseMaterializedTypeReference()
+            typeNode: TypeReference? = TryParseUnboundGenericTypeOfOperand()
+            if typeNode == null {
+                typeNode = ParseMaterializedTypeReference()
+            }
             ConsumeToken(TokenType.RightParen, "Expected ')'", ")")
             typeofResult := new ExprResult(new RecoverySpan(line, column, 1), false)
             // Stage N+1c tranche 9a: `new TypeOfExpression(type, line, column)` (Parser.cs :4717) when the
@@ -8644,8 +8760,7 @@ class ColumnarParserRecovery {
             return ParseReservedWordAsName()
         }
 
-        // Terminal: an unexpected token where an expression was required (Parser.cs :4813).
-        Report(ErrorCode.UnexpectedToken, "Unexpected token '" + Current().Value + "' in expression", line, column, "I was parsing an expression and found '" + Current().Value + "', which I don't know how to handle here.", "Expressions can be literals (numbers, strings), identifiers, or operators. Check your syntax.", null, Current().Value.Length)
+        ReportUnexpectedExpressionToken()
 
         if ShouldSkipUnexpectedExpressionToken() {
             Advance()
@@ -8657,6 +8772,17 @@ class ColumnarParserRecovery {
         terminalResult := new ExprResult(new RecoverySpan(line, column, 1), true)
         terminalResult.Node = new IdentifierExpression("<error>", line, column)
         return terminalResult
+    }
+
+    func ReportUnexpectedExpressionToken() {
+        // An unexpected operator at the start of a line often belongs at the end of the preceding
+        // line. Keep the normal expression hint for failures elsewhere.
+        unexpectedHint := "Expressions can be literals (numbers, strings), identifiers, or operators. Check your syntax."
+        if Position > 0 && ParserTokenFacts.IsOperator(Current().Type) && Current().Line > TokenEndLine(Previous()) {
+            unexpectedHint = "A line that starts with an operator begins a new statement. To continue the expression from the line above, end that line with the operator instead."
+        }
+        token := Current()
+        Report(ErrorCode.UnexpectedToken, "Unexpected token '" + token.Value + "' in expression", token.Line, token.Column, "I was parsing an expression and found '" + token.Value + "', which I don't know how to handle here.", unexpectedHint, null, token.Value.Length)
     }
 
     // Parser.cs ParseLeadingMemberAccessWithoutReceiver (:6407). Reports "Expected expression before '.'"
@@ -8930,12 +9056,20 @@ class ColumnarParserRecovery {
                     exprContent = exprContent.Substring(0, colonPos)
                 }
 
+                // Then the `,alignment` clause, which C# writes between the expression and the format.
+                alignmentClause: string? = null
+                commaPos := ParserLiteralFacts.FindAlignmentComma(exprContent)
+                if commaPos >= 0 {
+                    alignmentClause = exprContent.Substring(commaPos + 1).Trim()
+                    exprContent = exprContent.Substring(0, commaPos)
+                }
+
                 holeExpression := ParseHoleExpression(exprContent, exprStartLine, exprStartCol)
                 // `new InterpolatedStringHole(expr, formatClause, holeLine, holeCol)` (Parser.cs :5163).
                 if holeExpression == null {
                     holesDeclined = true
                 } else {
-                    parts.Add(new InterpolatedStringHole(holeExpression, formatClause, holeLine, holeCol))
+                    parts.Add(new InterpolatedStringHole(holeExpression, formatClause, holeLine, holeCol, alignmentClause))
                 }
 
                 // Consume the closing `}` (Parser.cs :5154).
@@ -9586,6 +9720,10 @@ class ColumnarParserRecovery {
     // than a tuple / parenthesized expression. N# has no first-class Func values, so Parser.cs's nested
     // scan closures are lowered to methods over two explicit scan-state fields (ScanPosition, ScanSplit).
     // No cursor mutation, no diagnostics.
+    //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-member-ceiling-heavy); this spelling waits
+    // only on the pinned seed and can be collapsed to add a member function to a class at the "per-class
+    // member ceiling" at the next reseed.
     //
     // THE CAST OPERAND MUST BEGIN ON THE CLOSING PAREN'S OWN LINE. N# has NO statement terminator
     // ("no semicolons" is a documented promise), so a newline between the `)` and the next token is a

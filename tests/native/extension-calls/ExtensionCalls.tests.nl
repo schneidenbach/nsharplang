@@ -226,6 +226,22 @@ func CleanupExtensionCompilation(compilation: ExtensionCallCompilation) {
     }
 }
 
+// This integration checks the runner's returned values. Metadata shape is covered by the emitter
+// contracts, so accept either the bootstrap compiler's field or the current compiler's property.
+func ExtensionCallResultMember(result: object, name: string): object? {
+    property := result.GetType().GetProperty(name)
+    if property != null {
+        return property.GetValue(result)
+    }
+
+    field := result.GetType().GetField(name)
+    if field != null {
+        return field.GetValue(result)
+    }
+
+    return null
+}
+
 func RunGenericCallProgram(outputPath: string, workingDirectory: string): ExtensionCallRunResult {
     runnerType := Type.GetType(
         "NSharpLang.Cli.DotnetRunner, NSharpLang.Compiler.Driver"
@@ -259,16 +275,10 @@ func RunGenericCallProgram(outputPath: string, workingDirectory: string): Extens
     if result == null {
         throw new InvalidOperationException("The production dotnet runner returned no result.")
     }
-    resultType := result.GetType()
-    exitCodeField := resultType.GetField("ExitCode")
-    stdoutField := resultType.GetField("Stdout")
-    if exitCodeField == null || stdoutField == null {
-        throw new InvalidOperationException("The production dotnet runner result contract was incomplete.")
-    }
-    exitCodeValue := exitCodeField.GetValue(result)
-    stdoutValue := stdoutField.GetValue(result)
+    exitCodeValue := ExtensionCallResultMember(result, "ExitCode")
+    stdoutValue := ExtensionCallResultMember(result, "Stdout")
     if exitCodeValue == null || stdoutValue == null {
-        throw new InvalidOperationException("The production dotnet runner result values were incomplete.")
+        throw new InvalidOperationException("The production dotnet runner result contract was incomplete.")
     }
     exitCodeText := exitCodeValue.ToString() ?? ""
     return new ExtensionCallRunResult(int.Parse(exitCodeText), stdoutValue.ToString() ?? "")
@@ -481,10 +491,11 @@ func main() {
     )
 }
 
-test "a contextual capture with a member-rooted structural write declines" {
-    compilation := CompileNamedExtensionCallFixture(
-        "StructuralCaptureWriteProject",
-        "exe",
+// A write THROUGH a captured reference (`cell.Value = 99`) changes the object, not the variable, so
+// the lambda still shares that object and reads the later value, as in C#.
+test "a contextual capture of a reference whose member is written afterwards reads the written value" {
+    AssertGenericCallProgram(
+        "ReferenceCaptureMemberWriteProject",
         """
 class Cell {
     Value: int = 1
@@ -496,13 +507,30 @@ func main() {
     cell.Value = 99
     print read()
 }
-"""
+""",
+        "99"
     )
-    try {
-        assert !compilation.Succeeded, compilation.Diagnostics
-    } finally {
-        CleanupExtensionCompilation(compilation)
-    }
+}
+
+// A write through a captured VALUE (`cell.Value = 99`) mutates the variable itself; #296 lifts
+// captured structs that are changed in place into a shared StrongBox<T>, so the lambda reads 99.
+test "a contextual capture with a member-rooted structural write through a value reads the written value" {
+    AssertGenericCallProgram(
+        "StructuralCaptureWriteProject",
+        """
+struct Cell {
+    Value: int
+}
+
+func main() {
+    cell := new Cell()
+    read: Func<int> = () => cell.Value
+    cell.Value = 99
+    print read()
+}
+""",
+        "99"
+    )
 }
 
 // Canonical reference-coercion integration assertions formerly lived in

@@ -3082,20 +3082,20 @@ matter; an entry that a later slice OVERTURNED keeps the overturn.
 
 ### 2.1 `lang` — shapes the N# toolchain rejects, and the spelling that works
 
-- Explicit `private` on fields is metadata-bearing even for lowercase/underscore names. Preserve it
+- **FIXED (verified at `cfa0e36a0`, #468 triage F-private-field).** Explicit `private` on fields is metadata-bearing even for lowercase/underscore names. Preserve it
   during formatting; casing-based export equivalence alone does not preserve field CLR visibility.
 
-- **Enumerator early-exit lowering (sibling constraints, 2026-09-06):** compiled `for` over the two concrete Lists and an `IEnumerable<ColumnarStructDef>` calls Dispose only after exhaustion, without a protected finally; early return skips it. Actual r4 IL is preserved under `/private/tmp/nsharp-sibling-constraint-ownership-20260906/proposed-owner.il`. The ownership move must use verified explicit enumerator/try/finally source. Correcting general loop lowering remains compiler debt; source `for` alone does not prove disposal parity.
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-for-early-return-dispose).** **Enumerator early-exit lowering (sibling constraints, 2026-09-06):** compiled `for` over the two concrete Lists and an `IEnumerable<ColumnarStructDef>` calls Dispose only after exhaustion, without a protected finally; early return skips it. Actual r4 IL is preserved under `/private/tmp/nsharp-sibling-constraint-ownership-20260906/proposed-owner.il`. The ownership move must use verified explicit enumerator/try/finally source. Correcting general loop lowering remains compiler debt; source `for` alone does not prove disposal parity.
 
-- **Pinned stage-0 fixture types (023/S2.1i):** typeof(void), IDisposable, IEnumerator, IEnumerable and IList<int> decline; use ExecutorVoidType or the existing runtime-Type helpers (generic definition plus MakeGenericType). typeof(Type[]) works. These operand declines did not prove the suspected custom-return limitation: direct typed Complete calls pass. Executed matrix (`2026-09-04-s21i-parity-proof.md`).
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-typeof-void, S-typeof-IDisposable, S-typeof-IEnumerator, S-typeof-IEnumerable, S-typeof-IList).** **Pinned stage-0 fixture types (023/S2.1i):** typeof(void), IDisposable, IEnumerator, IEnumerable and IList<int> decline; use ExecutorVoidType or the existing runtime-Type helpers (generic definition plus MakeGenericType). typeof(Type[]) works. These operand declines did not prove the suspected custom-return limitation: direct typed Complete calls pass. Executed matrix (`2026-09-04-s21i-parity-proof.md`).
 
-- A namespaced call to a global free helper can emit under stage-0 yet fail strict analysis with NL412. S2.1(h) moved the shared native-flag bodies onto the existing named `ColumnarFunctionInput`, deleted the global helpers and updated callers; keep strict-source comparison beside compiled tests.
+- **FIXED (verified at `cfa0e36a0`, #468 triage P-namespaced-call-global-helper).** A namespaced call to a global free helper can emit under stage-0 yet fail strict analysis with NL412. S2.1(h) moved the shared native-flag bodies onto the existing named `ColumnarFunctionInput`, deleted the global helpers and updated callers; keep strict-source comparison beside compiled tests.
 
 **Reserved words.** A reserved word used as a local, parameter or `out` name declines the WHOLE enclosing
 declaration and the position is reported at the CLASS or `test` header, naming nothing about the identifier.
 The full list is one function, `Lexer.KeywordTypeForText` (85 keywords):
 
-- `type` (017/1, the family's first; again 017/9, 20B, 45, 58; 020/41), `newtype` (017/4, 12B, 64),
+- **PARTLY FIXED (#468 triage S-rw-*, verified at `cfa0e36a0`):** `type`, `file`, `on` and `throws` are now usable names; `partial` and `explicit` give exactly one NL109 at the identifier (reserved by design, #460); every other word here still reports NL109 at the identifier buried under 6-20 cascade diagnostics (#432; ledger F.11). `type` (017/1, the family's first; again 017/9, 20B, 45, 58; 020/41), `newtype` (017/4, 12B, 64),
   `record` (017/5, 18, 53; 019/10; 020/37), `partial` (017/7, 17, 25; 020/11), `record` as an IDENTIFIER (a local named `record` declines the
   whole declaration — chips), `file` (017/9; 018/4;
   019/5, 14, 15, 21; 020/10, 43; 021/3 — a THIRD and FOURTH victim), `union` (017/10, 29, 48, 63; 019/18),
@@ -3114,13 +3114,25 @@ The full list is one function, `Lexer.KeywordTypeForText` (85 keywords):
   precise `NL109` with a useless `NL103 parse.function`/`parse.struct`, so bisect in a throwaway project
   (019/5; 021/3).
 
-**typeof / GetType surface.** `ColumnarTypeOfPlanner.IsSupportedType` is a CLOSED list; extending it is a
-kernel change.
+**typeof / GetType surface.** The bullets below record the original reproductions for issue #467.
+
+- **Issue #467 typeof operands.** `typeof(T)` uses `ldtoken T` and `Type.GetTypeFromHandle`.
+  The target predicate checks CLR type shape. The native tests cover static classes, enums, non-core
+  BCL types, `Nullable<T>`, `void`, delegates, interfaces, tuples, arrays, nested types and source
+  declarations. Unbound `List<>` and `Dictionary<,>` parse when the whole argument list is omitted
+  and produce generic type definitions, including in attributes. The analyzer resolves operand
+  names and reports NL201 for unknown types and NL207 for bad arity, ref-like array elements and
+  ref-like arguments to generic parameters that lack `allows ref struct`. Attribute operands also
+  credit their imports. `typeof(nint)` resolves to `IntPtr`.
+  Tests live in `census-emit-shapes`, `analyzer-error-handling` and `census-source-attributes`.
+  A lambda inside a generic method can still decline when its operand uses the method's type
+  parameter, and there is no syntax for `Dictionary<,>.KeyCollection`. The compiler's existing
+  runtime name lookups remain compatible with the pinned seed.
 
 - `typeof` of an OPEN generic does not PARSE and takes the enclosing class with it (019/2).
-- `typeof` of a STATIC class does not emit — `Console`, `Enumerable`, `Math` — it is the `abstract sealed`
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-typeof-Console).** `typeof` of a STATIC class does not emit — `Console`, `Enumerable`, `Math` — it is the `abstract sealed`
   SHAPE, not the assembly (019/2, 019/22-2, 017/23, 017/55).
-- `typeof` of a type outside the core library does not emit: `Uri`, `ConsoleColor`, `Guid`, `Regex`,
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-typeof-Uri and the rest of that list).** `typeof` of a type outside the core library does not emit: `Uri`, `ConsoleColor`, `Guid`, `Regex`,
   `HttpClient`, `JsonSerializer`, `Path`, `File`, `Environment`, `MemoryStream`, `Stream`, `FileStream`,
   `TextWriter`, `StreamWriter`, `StringBuilder` unless fully qualified, `StringComparison` and every enum type,
   `Nullable<T>`, `void`, `Delegate`/`MulticastDelegate`, `IEnumerable` (non-generic), `IAsyncEnumerable<T>`,
@@ -3134,20 +3146,20 @@ kernel change.
   (017/2, 3, 23, 36; 019/22-2 — proved reference-identical 9/9).
 - **OVERTURNED 2026-09-03 (022/2f matrix, 38 shapes through the branch CLI): `HashSet<int>` PASSES.**
 - **OVERTURNED 2026-09-03 (same matrix): `StringBuilder` PASSES, and needs no qualification.**
-- **OVERTURNED 2026-09-03 (same matrix): `Stream` PASSES** — `FileStream`, `MemoryStream` and `StreamWriter` still decline.
-- `typeof(X)` as a static-call ARGUMENT is narrower still: arrays, nullables and external enum/attribute
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-typeof-MemoryStream, S-typeof-FileStream, S-typeof-StreamWriter).** **OVERTURNED 2026-09-03 (same matrix): `Stream` PASSES** — `FileStream`, `MemoryStream` and `StreamWriter` still decline.
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-typeof-arg-array, S-typeof-arg-nullable, S-typeof-arg-ext-enum, S-typeof-arg-attribute).** `typeof(X)` as a static-call ARGUMENT is narrower still: arrays, nullables and external enum/attribute
   types decline at `emit.call.static-user-argument` while primitives and `typeof(Type)`/`typeof(object)`
   bind (017/13, 64). **The decline SITE moves with the position and does not identify the cause**: the same
   refused `typeof` reads `emit.call.static-user-argument` inline and `emit.local.initializer` once bound to
   a local, so "it declines as an argument" is a wrong diagnosis to draw from the site alone — bind it to a
   local and re-read before concluding, or route the type through `Type.GetType` (022/3a).
-- `GetType()` on a TYPED receiver declines at `emit.statement.block-child` (node kind 48) and the error
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-gettype-typed-receiver).** `GetType()` on a TYPED receiver declines at `emit.statement.block-child` (node kind 48) and the error
   names the ENCLOSING METHOD; cast the receiver to `object` first (019/11; 016 N+1c/10). It IS spellable
   when the receiver arrives as `object?` out of an `IList` indexer (020/33).
 - `SymbolType.IsSZArray` is TRUE for a POINTER and for a BY-REF on BOTH `RuntimeTypeBuilder` and
   `TypeBuilderImpl` — the landmine at the centre of the type-admissibility family. Guard
   `!IsPointer && !IsByRef` FIRST, in the HEAD, not the arm (015-A6).
-- `System.Type`'s boolean properties do not read as properties anywhere — `IsEnum`, `IsClass`,
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-type-bool-properties).** `System.Type`'s boolean properties do not read as properties anywhere — `IsEnum`, `IsClass`,
   `IsValueType`, `IsGenericType`, `IsAbstract`, `IsArray`, `IsInterface`, `IsGenericParameter`,
   `GenericTypeArguments` — the ACCESSOR spelling `get_IsEnum()` binds (019/6, 13; 017/18, 36, 41, 55, 56,
   60; 020/41). The same holds for every reflection property: `get_Name()`, `get_Assembly()`,
@@ -3155,34 +3167,43 @@ kernel change.
 
 **Receivers and chaining.** Every instance call needs a NAMED receiver.
 
-- A chained call on a CALL RESULT, on a member-access, or on an ARRAY/LIST INDEX declines
+- **Partial, issue #467 member calls.** The regular emitter can use the analyzer's reflected method
+  binding to select and type calls including expanded parameters, defaults, runtime generics and
+  reduced extensions. It preserves addressable struct receivers and evaluates field receivers once.
+  The async and iterator planner can infer generic arguments from parameterless expression lambdas.
+  State-machine calls still have their own selection path. Expression-tree arguments such as
+  EF Core's `HasKey(p => p.Id)` and constructor arguments such as `new Timer(_ => ..., ...)` still
+  decline. The regression tests cover `Parallel.For` (#410), PLINQ chains, a referenced record's
+  `with` expression as an argument (#277), and capturing a reference whose member is written (#285).
+
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-chain-member-access, S-chain-index, S-chain-three-deep).** A chained call on a CALL RESULT, on a member-access, or on an ARRAY/LIST INDEX declines
   (`emit.call.instance-member-unmodeled` / `emit.return.expression`); bind the receiver to a local
   (017/5, 6, 20B, 26, 56; 019/2, 6). A three-deep chain `type.get_Assembly().GetName().Name` declines on
   SHAPE, not on member (019/2). SCOPE CORRECTED 2026-09-02 (task 023 slice 1 probes at `94ff758b5`): a chained
   call on a CALL RESULT of an external member now PASSES and runs, as does an instance call on an external
   STRUCT receiver (`OpCodes.Ret.get_Name()`) and an external struct in a plain local — re-measure before
   binding a receiver to a local; the member-access, index and three-deep shapes were not re-probed.
-- `.Length` read off a CALL RESULT declines at `emit.statement.block-child`, while `.Count` off a call
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-length-of-call).** `.Length` read off a CALL RESULT declines at `emit.statement.block-child`, while `.Count` off a call
   result and `.DiagnosticId` off a static call both emit — it is `.Length` specifically (020/13).
-- A property READ chained onto a call result must be bound first (`Only(sink).Severity`, 018/4; 017/16).
-- Assignment targets are receivers too: a property SET whose receiver is a FIELD declines where the same
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-prop-of-call).** A property READ chained onto a call result must be bound first (`Only(sink).Severity`, 018/4; 017/16).
+- **PARTLY FIXED (#468).** The four index/chain shapes were verified at `cfa0e36a0` (triage S-set-list-index-field, S-set-peek-index, S-set-index-prop-prop). A property SET through a FIELD works on a local or parameter root (`10bf708f0`, S-set-through-field), on a bare or `this.`-qualified field root, a struct field by address, a static field and a nested call result (`17208a654`). An explicit `this.state.N = v` used to store into a same-named LOCAL; `17208a654` fixed that. It STILL declines through a field whose type is a generic parameter (`state: T` where `T: State`; ledger F.R2-generic-field-root). Assignment targets are receivers too: a property SET whose receiver is a FIELD declines where the same
   write through a local compiles (019/19); `list[i].Field = value` (019/10), `state.Depth = state.Depth+1`
   (019/12), `harness.Scopes.Peek().Types[k] = v` (017/63) and `elements[0].Type.Span = …` (016 N+1c/5) all
   decline; a chained property assignment declines where the same chained READ emits (018/1).
-- A two-hop instance PROPERTY chain on an admitted external type declines (`element.Name.LocalName`),
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-two-hop-external-prop).** A two-hop instance PROPERTY chain on an admitted external type declines (`element.Name.LocalName`),
   because `ColumnarInstanceMemberPlanner.TryGetComposedReceiverType` routes a member-access receiver
   through the STATIC member planner (019/22-1). Method chains are not subject to it —
   `root.GetProperty("a").GetProperty("b").GetInt32()` in one expression emits (020/10-2).
-- A `??`-coalesced receiver declines; `(owner ?? "").GetType()` fails where `owner.GetType()` on a
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-coalesce-receiver).** A `??`-coalesced receiver declines; `(owner ?? "").GetType()` fails where `owner.GetType()` on a
   non-null `object` parameter compiles (020/41).
 - `(p).V` parses as `MemberAccess[Parenthesized[Identifier]]`, not `Parenthesized[MemberAccess]`: a
   parenthesised RECEIVER is claimed, a parenthesised ROOT is not (015-B14).
 - `this.count` / `this.Count` are kind-6 IDENTIFIERS, not member accesses — the columnar parser flattens
   them, and `ColumnarExpressionSyntaxFacts`'s own header says so (015-B14).
-- A call chained straight off a `new` declines (017/57); `new X().Method(...)` declines in
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-chain-off-new).** A call chained straight off a `new` declines (017/57); `new X().Method(...)` declines in
   expression-statement position while the same expression inside an `assert` is fine (017/8).
 
-**Interpolation.** An interpolation hole containing a string literal or a call declines at
+**FIXED (verified at `cfa0e36a0`, #468 triage S-interp-literal-hole, S-interp-call-hole, S-interp-raw-colon).** **Interpolation.** An interpolation hole containing a string literal or a call declines at
 `emit.interpolation.split`, and the decline names the ENCLOSING FUNCTION, not the hole (019/7, 10; the
 probe-project gotcha in the toolset-republish procedure). Bind the value to a local and interpolate the
 local, or concatenate. `$"…{expr}…"` is ONE literal to a scanner, a defect that recurred in three freshly
@@ -3191,55 +3212,55 @@ SWALLOWS the next brace group into the literal text run instead of opening a hol
 measured; ruled a defect and fixed on a concurrent branch — see §5).
 
 **Generics, tuples, spans.**
-- A GENERIC METHOD on a class declines at `parse.struct` naming the class header — a missing language
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-generic-method-on-class).** A GENERIC METHOD on a class declines at `parse.struct` naming the class header — a missing language
   construct, not a catalog gap, so NO repin (019/9). Explicit type arguments at a CALL site parse as a
   comparison (`G.Echo<int>(…)` → NL202 + NL411) (019/9).
-- ~~Classes do not take `where` (016 slice 6)~~ **OVERTURNED (chips 2a/2d/2d-ii)**: `where` parses,
+- **PARTLY FIXED (#468).** A BCL-interface constraint emits on the class and function paths (`c7d7947da`, triage S-bcl-interface-constraint, S-generic-func-constraint), and constraint calls inside async and iterator bodies load (`395168e23`). `List<List<T>>` was verified at `cfa0e36a0` (S-nested-generic-shift). STILL declining: a constraint call inside a lambda in a generic body, on an indexed element (`items[i].CompareTo`), on an inherited interface member, through `IDisposable`, and through a SOURCE interface constraint inside an iterator (ledger F.R2-constraint-*). ~~Classes do not take `where` (016 slice 6)~~ **OVERTURNED (chips 2a/2d/2d-ii)**: `where` parses,
   formats, reaches `nlc query ast` and reaches CLR metadata on `class`, `struct`, `record`,
   `interface` and `union`. A union is TWO owners — base and every case — and the CLR refuses a case
   less constrained than its base. A BCL-interface constraint still declines at
   `emit.type.generic-constraint` (`ColumnarTypeOfPlanner.IsSupportedType` is a closed list), and the
   FUNCTION path declines it identically. Nested-generic `List<List<T>>` trips the `>>` tokenizer —
   write `List<List<T> >` with a space; it emits the identical closed type (016 N+1c/3).
-- A generic static member access does not parse: `ArrayPool<byte>.Shared`, `Result<T,E>.Ok(v)` are NL102 —
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-generic-static-member, N-generic-static-member-call).** A generic static member access does not parse: `ArrayPool<byte>.Shared`, `Result<T,E>.Ok(v)` are NL102 —
   use a closed-generic type alias, and the Result factories are the bare `Ok(...)`/`Err(...)`
   (018/6, 018/8; 015-B7).
-- A closed `Func<...>` over an EMITTED type is off the parameter surface (`Func<Type,TypeInfo>?` declines,
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-func-over-emitted-type).** A closed `Func<...>` over an EMITTED type is off the parameter surface (`Func<Type,TypeInfo>?` declines,
   `Func<Type,object>?` binds) — it is the type ARGUMENT that is refused (017/12B).
-- An EMITTED type cannot KEY a dictionary (`Dictionary<TypeInfo,…>` declines as field and as parameter;
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-emitted-type-dict-key, S-tuple-hashset).** An EMITTED type cannot KEY a dictionary (`Dictionary<TypeInfo,…>` declines as field and as parameter;
   `Dictionary<Type,TypeInfo>` is fine) (017/12C). A tuple-keyed `HashSet` is off the surface while a
   tuple-keyed `Dictionary` is on it (017/10).
-- A tuple-typed local needs `let`, a `(`-led type annotation does not parse in local position (tuple type
+- **FIXED (#468: the local annotation and nested named tuple were verified at `cfa0e36a0`, triage S-tuple-local-annotation, S-tuple-nested-named; a `null` element worked only in a local initializer there and works as a call ARGUMENT and store value since `fb74867a4`, S-tuple-null-element).** A tuple-typed local needs `let`, a `(`-led type annotation does not parse in local position (tuple type
   references parse only as parameter or return types), a NESTED named tuple is not emittable, and a `null`
   ELEMENT inside a tuple literal declines at `emit.expression.unhandled-kind` (017/51; 020/5, 11).
-- Reading a NAMED TUPLE ELEMENT off a walked dictionary entry declines at `emit.if.condition` while the
+- **PARTLY FIXED (#468, triage S-tuple-dict-entry-element).** Verified at `cfa0e36a0` over a dictionary declared in SOURCE. Over a dictionary property of a REFERENCED assembly (`PerformanceFactStore.All`), `entry.Key.Line` STILL declines at `emit.if.condition`, while `entry.Key.Item2` emits (ledger F.R2-dep-tuple-names). Reading a NAMED TUPLE ELEMENT off a walked dictionary entry declines at `emit.if.condition` while the
   walk itself emits (020/5).
 - TWO span heads, not one: `ReadOnlySpan<T>` and `Span<T>` must stay separate — a folded head differs on
   588 of 20,164 ordered span pairs, including `ReadOnlySpan<int> → Span<int>`, for which no CLR conversion
   exists (015-A3+A4).
 
 **Literals and widening.**
-- An UNSUFFIXED integer literal always types as `int` and never widens by magnitude: `let x: long =
+- **PARTLY FIXED (#468, verified at `cfa0e36a0`):** the `long` literal, `ulong == 255` and `long[]` element shapes work (triage S-long-literal-widen, S-ulong-compare-literal, S-long-array-int-literal); the implicit `uint → ulong` widening still declines (S-uint-to-ulong, #363). An UNSUFFIXED integer literal always types as `int` and never widens by magnitude: `let x: long =
   3000000000` declines while `3000000000L` emits, and `someUlong == 255` is NL202 at EVERY magnitude while
   `255UL` passes (020/11; 017/18 `ulong != 0`). An `int` literal into a `long[]` element needs `0L`
   (021/9). An implicit `uint → ulong` widening declines at emit even though the ANALYSER admits it (020/11).
-- Enum → int is `Convert.ToInt32(enumValue)` and nothing else: `x as int`, `int(x)`, `TokenType(78)`,
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-enum-cast-paren, S-enum-getnames-indexof, S-enum-hasflag):** `(int)c`, `(Color)2`, `Array.IndexOf(Enum.GetNames(…))` and `HasFlag` run; `int(x)`, `Color(78)` and `enum == 78` are not N# (one NL415/NL202 with a hint). Enum → int is `Convert.ToInt32(enumValue)` and nothing else: `x as int`, `int(x)`, `TokenType(78)`,
   `enum == 78` and `Array.IndexOf(Enum.GetNames(typeof(T)), …)` all decline or fail analysis — verified by
   RUNNING the probe (021/2). `Modifiers.HasFlag` does not emit; the route is
   `Convert.ToInt32(a) & Convert.ToInt32(b)` (020/12; 019/13; 016 N+1c/4).
-- An enum-flag `|` in a typed-local initializer declines (017/18); a bitwise OR over two enum operands
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-enum-flag-typed-local).** An enum-flag `|` in a typed-local initializer declines (017/18); a bitwise OR over two enum operands
   declined UNIFORMLY until 017/14 fixed it N#-side through `ColumnarNumericFacts.IsBitwiseEnum` — and an
   enum is NOT another promotable row, the result must keep the ENUM type.
-- Assigning an `int` to an `int?` FIELD declines; route through an `int?` local. Comparing an `int?`
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-int-to-nullable-field, S-nullable-compare-assert).** Assigning an `int` to an `int?` FIELD declines; route through an `int?` local. Comparing an `int?`
   against a literal is NL202 inside an `assert` (017/12C, 18; 019/1; 020/43; 021/6).
 - Every literal AST node carries its value as a `string`: `new IntLiteralExpression("1", …)`; the type is
   `IntLiteralExpression`, not `IntegerLiteralExpression` (017/30; 019/16; 020/24).
-- An N# raw string literal keeps its own indentation — C#'s closing-delimiter indent-stripping rule does
+- **FIXED (#468):** a `"`/`\` in a test description now works (verified at `cfa0e36a0`, triage T-test-desc-backslash). Preserving whitespace in raw strings is covered by the parser contract and documented in the language tour (S-raw-string-indent). An N# raw string literal keeps its own indentation — C#'s closing-delimiter indent-stripping rule does
   NOT apply (020/20). A raw `"` or `\` inside a hand-written test DESCRIPTION terminates the literal and
   turns the rest of the file into garbage reported as one `parse.declaration-scan` at `1:1` (020/20).
-- `= []` is not an empty array literal; the estate spells it `new X[](0)`, and array creation is
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-empty-array-literal, S-array-size-ctor).** `= []` is not an empty array literal; the estate spells it `new X[](0)`, and array creation is
   `new T[](count)`, not `new T[count]` (017/53, 57).
-- `uint.MaxValue`/`long.MaxValue` are not spelled anywhere in the repository — write `4294967295UL` /
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-maxvalue).** `uint.MaxValue`/`long.MaxValue` are not spelled anywhere in the repository — write `4294967295UL` /
   `9223372036854775807UL`; `2147483647` stands in for `int.MaxValue` (017/8, 49).
 
 **Statements and declarations.**
@@ -3250,16 +3271,16 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
 - `match` arms are COMMA-separated with no `case` keyword, the guard keyword is `when`, and a
   bare-identifier guard parses as a LAMBDA (`n when n => "x"` reads as `n when (n => "x")`); the type
   pattern is `TypeName binding`, not `binding: TypeName` (017/27, 39, 59).
-- `catch` binds with a type annotation — `catch ex: Exception {`, not `catch ex {` — and the toolset takes
+- **PARTLY FIXED (verified at `cfa0e36a0`, #468 triage S-catch-two-clauses, S-bare-rethrow):** two typed `catch` clauses and a bare `throw` work; `catch ex: T` remains the syntax. `catch` binds with a type annotation — `catch ex: Exception {`, not `catch ex {` — and the toolset takes
   ONE `catch` clause per `try`; a bare `throw` is not a language form, so a non-matching arm must rethrow
   `ex` and resets the stack trace (017/3, 43, 65; 019/22-2).
-- A `return` inside a `try` with a `finally` is NOT a returning path (NL305 at the member's signature
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-return-in-try-finally).** A `return` inside a `try` with a `finally` is NOT a returning path (NL305 at the member's signature
   line); assign to a local and return after the handler (017/10; 020/36).
-- `while true` whose only exit is a `return` inside the loop declines at `emit.body`; the working shape is
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-while-true-return, S-throw-first-in-block).** `while true` whose only exit is a `return` inside the loop declines at `emit.body`; the working shape is
   a `searching := true` flag (017/32; 018/1). A `throw` as the FIRST statement of a block makes the rest
   unreachable and declines the whole ASSEMBLY at `emit.statement.unreachable-after-transfer` — which is
   also why an inserted `return 1` is not a valid mutation (017/21; 020/9, 16).
-- `using` is `using name := expr { … }`; the EXPRESSION form is unreachable when the resource starts with
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-using-new-expression).** `using` is `using name := expr { … }`; the EXPRESSION form is unreachable when the resource starts with
   an identifier, and `using new MemoryStream() { … }` parses the `{` as an object initializer (017/37, 41).
 - `for i in 0..n` is NL202 (the collection is a `Range`) — use `while` (020/43). `await foreach x in e`,
   never `await for` (which parses as an `await` expression plus a plain `for` and SILENTLY reaches the
@@ -3268,37 +3289,37 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
   (018/1; 020/29). A local declaration with an annotation and no initializer needs `let` (017/31).
 - The operator-overload spelling is `static func operator +(…)`; the short form parses as a FIELD
   declaration and reports NL109 about the wrong construct (017/46).
-- No block-bodied properties; a lazy C# property becomes a METHOD (017/3). A SET-only property declines at
+- **PARTLY FIXED (#468, verified at `cfa0e36a0`):** block-bodied getters, class-level `const` and mutable static fields work (triage C-getter-expression-property, S-class-const, S-mutable-static-field); a SET-only property still declines at `parse.struct` (S-set-only-property, ledger F.5). No block-bodied properties; a lazy C# property becomes a METHOD (017/3). A SET-only property declines at
   parse (019/2). No class-level `const` and no `null!` — a shared constant is a `static func` (017/25).
   ANY mutable static FIELD declines at columnar emit (020/39; 017/37).
 - The postfix null-forgiving `!` is not an N# shape and declines the whole class (017/57).
-- Free functions do NOT overload, not within a file and not across files, and a free function's name must
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-free-func-overload, P-same-free-func-two-files, P-same-type-name-two-namespaces).** Free functions do NOT overload, not within a file and not across files, and a free function's name must
   be unique ASSEMBLY-WIDE: a `.tests.nl` helper named `One`/`Names` made an UNRELATED production file
   decline at a site naming something else (017/8, 20B; 018/7, 8; 019/16; 020/8). A NEW N# TYPE NAME must
   also be unique assembly-wide — `class DiagnosticSpan` collided with a dead `struct DiagnosticSpan` and
   the backend declined at `emit.declaration.method-return` on an unrelated member. The arc's costliest
   gotcha; grep the name first (017/16).
-- A free function declared AFTER a `class` in the same file cannot be called at all (019/4); a file with no
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-free-func-after-class).** A free function declared AFTER a `class` in the same file cannot be called at all (019/4); a file with no
   namespace emits its free functions onto a class called `Program` (019/9).
-- A class with OVERLOADED methods declines wholesale at `parse.struct` naming the CLASS (017/27).
-- Omitting a DEFAULTED parameter declines — on free functions, on instance methods and on STATIC methods
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-class-overloaded-methods).** A class with OVERLOADED methods declines wholesale at `parse.struct` naming the CLASS (017/27).
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-omit-default-free-instance-static, S-omit-default-ctor-local).** Omitting a DEFAULTED parameter declines — on free functions, on instance methods and on STATIC methods
   (re-learned 2026-09-02 as a build failure at `ColumnarParserKernels.nl:8517`, `emit.local.initializer`); pass every
   defaulted argument explicitly there. SCOPE CORRECTED 2026-09-02 (measured at `7af97ac86`, three call positions): a
   CONSTRUCTOR with a defaulted trailing parameter DOES accept an N# caller that omits it, so a defaulted trailing
   constructor parameter is the right way to widen an AST node without moving its hand-built contracts. The decline was recorded by 017/5, 55, 57, 66; 019/1, 10, 20;
   020/6, 9, 18. The converse is fine: an N#-emitted optional parameter IS optional to C# (019/20).
-- A local of an INTERFACE type declines at `emit.local.unsupported-type` (`IDisposable`, `IEnumerable`,
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-interface-local, S-readonly-interface-local).** A local of an INTERFACE type declines at `emit.local.unsupported-type` (`IDisposable`, `IEnumerable`,
   `IDictionary`, `Array`); a TYPED local of a read-only interface declines at
   `emit.typed-local.unsupported-type` (`IReadOnlyList`, `IReadOnlyDictionary`) — two site names for two
   spellings of one wall (019/15-2; 020/23, 26, 27). `as IList` is the estate's established idiom.
-- NULL NARROWING survives `return` and `||` but NOT `continue`, NOT a repairing assignment, NOT `out`, NOT
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-narrow-continue, S-narrow-repair-assign, S-narrow-out, S-narrow-isnullorempty, S-narrow-assert, S-narrow-or-guard).** NULL NARROWING survives `return` and `||` but NOT `continue`, NOT a repairing assignment, NOT `out`, NOT
   `IsNullOrEmpty`, NOT `assert x != null`, and NOT a `||`-joined guard; only the POSITIVE `if x != null`
   narrows, and only `nlc check` says so (017/17, 20A, 29, 30, 31, 43, 53, 58, 64, 65, 66; 018/5; 019/10,
   14, 20). `.Value` on a nullable is NL907; `.Value` on a nullable-ANNOTATED receiver is read as the
   language's nullable unwrap and SHADOWS a real `.Value` member (019/22-2).
 - `object.ToString()` is typed `string?`, and the columnar backend accepts the un-narrowed form SILENTLY —
   only the analyzer finds it (017/18).
-- `decimal` is EXCLUDED from the primitive relational domain and still compares, because the OVERLOAD is
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-ref-decimal).** `decimal` is EXCLUDED from the primitive relational domain and still compares, because the OVERLOAD is
   consulted FIRST and `System.Decimal` declares `op_GreaterThanOrEqual`; `bool < bool` is the shape really
   refused (017/53). Separately, the door's `ByRefParameter` claim class carries a recorded `ref decimal`
   DECLINE, kept as a measured limitation rather than widened — the ledger states it only as 015-B6's C10
@@ -3306,41 +3327,41 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
   shape's exact site is not written down anywhere in the archive.
 
 **Collections and BCL types.**
-- Iterate a dictionary DIRECTLY (`for entry in dict` with `.Key`/`.Value`); `dict.Keys`, `dict.Values` and
+- **PARTLY FIXED (#468, verified at `cfa0e36a0`):** `dict.Keys` and `dict.Values` work as values (triage S-dict-keys-values); a `Dictionary<K,V>.KeyCollection` annotation still does not parse (S-keycollection-type, #350). Iterate a dictionary DIRECTLY (`for entry in dict` with `.Key`/`.Value`); `dict.Keys`, `dict.Values` and
   `Dictionary<K,V>.KeyCollection` all decline as values (017/55; 018/5; 019/4, 6, 22-2; 020/10-2). The
   `for kvp in dict` blocker recorded by 019/4 was REFUTED by execution and had the shape backwards.
-- `Dictionary<K,V>` does NOT widen to `IReadOnlyDictionary<K,V>` in any position while `List<T>` widens to
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-dict-to-readonly-dict).** `Dictionary<K,V>` does NOT widen to `IReadOnlyDictionary<K,V>` in any position while `List<T>` widens to
   `IReadOnlyList<T>` in all of them: a read-only dictionary can be RECEIVED by N# and never CREATED by it.
   That asymmetry is what kept `ProjectSnapshot` out of reach of `.tests.nl` (019/21). Root-caused in
   020/10-1: the missing half was a GATE ABOVE an already-published row —
   `TypeInfoIdentityFacts.HasKnownRuntimeGenericDefinition` listed fifteen ONE-argument heads and no
   two-argument one; the wall had been CONTRACT-PINNED as a wall.
-- `IReadOnlyDictionary`/`IReadOnlySet`'s `.Count` still reports NL303 (019/15-2; 020/10-1).
-- An INTERFACE RECEIVER sees only its own members: `IList<T>.get_Item` binds, `get_Count` does not
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-ireadonlyset-count).** `IReadOnlyDictionary`/`IReadOnlySet`'s `.Count` still reports NL303 (019/15-2; 020/10-1).
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-ilist-count-foreach, S-interface-to-interface-cast).** An INTERFACE RECEIVER sees only its own members: `IList<T>.get_Item` binds, `get_Count` does not
   (declared on `ICollection<T>`), `foreach` over `IList<T>` declines, and interface-to-interface casts
   decline — route through `object` then the non-generic `IList` (017/12A, 13). Interface member lookup
   ignores BASE INTERFACES on both the analyzer and `ColumnarOrdinaryRuntimeDirectCallResolver` (017/12A).
-- A derived value does not widen into a base-typed slot: array element stores, `List<Base>.Add` inside a
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-derived-into-base-slot).** A derived value does not widen into a base-typed slot: array element stores, `List<Base>.Add` inside a
   call's argument, and `:=` inference all need an explicitly BASE-typed local first (017/11, 14, 36, 58,
   59). A heterogeneous or constructed-element array literal declines at `emit.local.initializer`; the
   estate builds object arrays with `new T[](n)` plus index assignment, an idiom that is LOAD-BEARING, not
   stylistic (020/4; 019/16).
-- Constructing any type that lives in a REFERENCED assembly declines at `emit.local.initializer` — the
+- **FIXED (verified at `cfa0e36a0`, #468 triage P-new-referenced-type).** Constructing any type that lives in a REFERENCED assembly declines at `emit.local.initializer` — the
   reason every native project reaches production types by reflection (020/10-1, 23). A type on the TYPE
   surface is not automatically CONSTRUCTIBLE: `new` is a separate hard-coded C# name table in the emitter;
   use the reflected constructor with an `object?[]` argument array (017/12A).
-- A boxed value cannot be UNBOXED by cast, `as` or `is` — compare with `Equals` against a boxed constant
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-unbox-cast, S-tostring-user-class).** A boxed value cannot be UNBOXED by cast, `as` or `is` — compare with `Equals` against a boxed constant
   (017/12A). `.ToString()` on a user N# class or a `TypeInfo`-typed receiver declines; the idiom is
   `boxed := x as object` then `boxed.ToString()`, now in six owners (017/4, 11, 13, 31, 34, 56, 64;
   019/14). An enum's `ToString()` is not in the catalog — write the mapping out (017/47, 64).
-- `Object.ReferenceEquals` (capital O) is the reference-identity route and `object.ReferenceEquals` is not
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-reference-equals, S-assembly-version-eq).** `Object.ReferenceEquals` (capital O) is the reference-identity route and `object.ReferenceEquals` is not
   bound; both operands must be `object`-typed locals, and over a USER type or with a static-property
   argument it declines anyway (017/7, 11, 27, 31, 55, 67; 019/12; 020/12, 45). `==` between two
   differently-typed `TypeInfo` expressions, two `Assembly` references or two `Version` references declines
   (017/4; 020/15; 021/9b).
-- `System.Xml.Linq` is a TOTAL wall at the DECLARATION boundary — `XElement` cannot even be a parameter
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-xelement-param).** `System.Xml.Linq` is a TOTAL wall at the DECLARATION boundary — `XElement` cannot even be a parameter
   type — so the tempting "C# loads, N# traverses" split does not exist (019/6). Published in 019/22-1.
-- Not modeled at emit: `File.AppendAllText`, `Console.SetOut` (so a `.tests.nl` can CALL a command's
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-bcl-* and the `MetadataLoadContext.CoreAssembly` probe using the cached DLL).** Not modeled at emit: `File.AppendAllText`, `Console.SetOut` (so a `.tests.nl` can CALL a command's
   `Execute` and never SEE what it printed), `CultureInfo` in both directions except
   `CultureInfo.InvariantCulture`, `Regex` construction and static `IsMatch` (only `Escape` compiles),
   `Activator.CreateInstance`, `Task.Run`, `Stopwatch`, `Environment.TickCount64`, `Double.Epsilon`,
@@ -3365,7 +3386,7 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
   `String.Compare(a, b, StringComparison.Ordinal)`, `StartsWith`/`EndsWith` with an explicit
   `StringComparison`, and `Double`/`Decimal.TryParse(text, CultureInfo.InvariantCulture, out v)`
   (locale chip; 018/70.4).
-- A `\uXXXX` escape in a `.nl` string literal is NOT decoded anywhere in the pipeline — it stays six
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-unicode-escape).** A `\uXXXX` escape in a `.nl` string literal is NOT decoded anywhere in the pipeline — it stays six
   literal characters. Write the character, or avoid needing it (locale chip).
 - `NL103 reports only the FIRST decline in an assembly`, so an early decline MASKS every later one and
   each gotcha costs one build (017/12C, 14, 26; 020/3). The bare `nlc build` decline sentence carries no
@@ -3373,7 +3394,7 @@ measured; ruled a defect and fixed on a concurrent branch — see §5).
   Where a decline names a whole function or a bare node kind, check the CALLEE's arity first — a
   nonexistent constructor overload declines at the enclosing statement (017/24, 28, 35, 47).
 
-**Toolset-pinned limits (these lift at an SDK repack, not by editing `.nl`).** `BootstrapServices` is
+**The PER-CLASS MEMBER-FUNCTION CEILING below is FIXED (verified at `cfa0e36a0`, #468 triage S-member-ceiling-1500, S-member-ceiling-heavy).** **Toolset-pinned limits (these lift at an SDK repack, not by editing `.nl`).** `BootstrapServices` is
 `<Project Sdk="NSharpLang.Sdk" />` and compiles under the PACKAGED SDK from `~/.nuget/local-feed`, so a
 widened allowlist, catalog row or opcode name is INERT inside it until the coordinator repacks — that is
 the two-stage boundary, and a probe against the branch's freshly built CLI answers the wrong question
@@ -3385,7 +3406,7 @@ has a PER-CLASS MEMBER-FUNCTION CEILING: at the ceiling, adding ANY member funct
 class at `parse.struct` regardless of name or body — inline the helper; fields do not count (016 N+1c/10,
 11). Raising it is a kernel change, i.e. the two-stage wall.
 
-- **There is NO process-wide slot in N#**: a mutable static FIELD declines the whole assembly at emit (re-probed 2026-09-02) and
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-mutable-static-field, S-static-anchor-appdomain).** **There is NO process-wide slot in N#**: a mutable static FIELD declines the whole assembly at emit (re-probed 2026-09-02) and
   `AppDomain` is `emit.local.unsupported-type`, so any per-process memo must hang off a long-lived INSTANCE — `ProjectSnapshot`
   is the only one the LSP and the daemon both hold. Found by chips A/B/C (§4.10).
 - **Four recorded receiver walls are SUPERSEDED for these shapes (023/1, measured and RUN):** an instance
@@ -3393,14 +3414,14 @@ class at `parse.struct` regardless of name or body — inline the helper; fields
   local, a struct returned by value from a CALL into a local, and a CHAINED call on a call result
   (`typeof(int).get_Name().ToUpperInvariant()`) all emit. The 2026-09-01 "no plan can describe a VALUE
   receiver" verdict does not hold for them.
-- **A fully-qualified STATIC RECEIVER does not bind at all**: `System.Reflection.Metadata.Ecma335.MetadataTokens.X`
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-fq-static-receiver).** **A fully-qualified STATIC RECEIVER does not bind at all**: `System.Reflection.Metadata.Ecma335.MetadataTokens.X`
   is `Variable 'System' not found`, while a fully-qualified `new` and a fully-qualified PARAMETER type both
   reach emit. An import is mandatory for any static call, so an unscanned assembly cannot be reached by
   qualifying around it (023/1).
-- **No user-defined implicit conversion is ever applied** -- not at a typed local (`i: Index = 3`) and not
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-implicit-conversion-user).** **No user-defined implicit conversion is ever applied** -- not at a typed local (`i: Index = 3`) and not
   at an argument (`Take(3)` where `Take(i: Index)`); the argument form is `NL402` naming the one overload.
   Handle-style APIs must be spelled through an exact overload (023/1).
-- **The literal `0` does not convert to an external enum** and an in-range int literal does not STORE into a
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-zero-to-ext-enum, S-byte-array-int-literal).** **The literal `0` does not convert to an external enum** and an in-range int literal does not STORE into a
   `byte[]` element (`b[0] = 65` declines at `emit.statement.block-child`), though `v: byte = 65`,
   `Convert.ToByte(65)` and an int literal passed to a `byte` PARAMETER all work. Two different C# rules
   (ECMA-334 §10.2.4 and §10.2.11); both FILED with probes, neither landed (023/1).
@@ -3410,9 +3431,9 @@ class at `parse.struct` regardless of name or body — inline the helper; fields
   `MethodAttributes`/`CallingConventions` member recorded above as declining now emit.
 - **`partial` is reserved as a LOCAL name**, and the failure surfaces only through `nlc format --check`
   ("Unexpected token 'partial' in expression") — the estate compiles it into something else. Found by D4 (§4.10).
-- **`this` as a VALUE declines at `parse.struct`** on the emit-only columnar path (re-confirmed
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-this-as-value).** **`this` as a VALUE declines at `parse.struct`** on the emit-only columnar path (re-confirmed
   2026-09-19 during the reseed). Filed in `census-briefs/FOLLOWUPS.md`.
-- **A CALL EXPRESSION as the receiver of an extension call still declines** —
+- **FIXED (verified at `cfa0e36a0`, #468 triage S-call-receiver-extension).** **A CALL EXPRESSION as the receiver of an extension call still declines** —
   `MakeList().OfType<T>()` (re-confirmed 2026-09-19). `b73d55d41` fixed the receiver relation for a
   non-generic extension SLOT, which is a different thing; do not read it as covering this. Filed in
   `census-briefs/FOLLOWUPS.md`.

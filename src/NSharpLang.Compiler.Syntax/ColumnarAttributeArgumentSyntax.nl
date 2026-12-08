@@ -24,6 +24,7 @@ enum ColumnarAttributeArgumentKind {
     NullLiteral,
     TypeOf,
     MemberPath,
+    MetadataConstant,
     ArrayLiteral,
     Negate,
     BitwiseNot,
@@ -33,19 +34,21 @@ enum ColumnarAttributeArgumentKind {
     BitwiseXor
 }
 
-// ONE NODE. `Text` carries the only thing the kind needs — a literal's decoded value, a dotted
-// member path, a `typeof` operand's written type — and `Children` the operands of the operators and
-// the elements of an array literal. Nothing else is carried, because nothing else survives into a
-// blob.
+// Written arguments carry their decoded text or child expressions. Metadata defaults carry
+// their boxed value and declared type so the blob writer can preserve the original encoding.
 class ColumnarAttributeArgumentNode {
     Kind: ColumnarAttributeArgumentKind
     Text: string
     Children: List<ColumnarAttributeArgumentNode>
+    ConstantValue: object?
+    ConstantType: Type?
 
     constructor(kind: ColumnarAttributeArgumentKind, text: string) {
         Kind = kind
         Text = text
         Children = new List<ColumnarAttributeArgumentNode>()
+        ConstantValue = null
+        ConstantType = null
     }
 
     static func Unary(kind: ColumnarAttributeArgumentKind, operand: ColumnarAttributeArgumentNode): ColumnarAttributeArgumentNode {

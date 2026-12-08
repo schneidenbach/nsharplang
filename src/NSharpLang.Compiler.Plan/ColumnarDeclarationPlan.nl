@@ -395,6 +395,41 @@ class ColumnarMethodOverrideCompletion {
     }
 
     func ApplyCore(owner: TypeBuilder, body: MethodBuilder, expectedTable: ColumnarStructuralTypeReferenceTable?) {
+        validatedTargets := ValidatedTargets(owner, body, expectedTable)
+        index := 0
+        while index < validatedTargets.Length {
+            owner.DefineMethodOverride(body, validatedTargets[index])
+            index = index + 1
+        }
+    }
+
+    // An EXPLICIT interface implementation's rows: applied at once, and every slot they fill is
+    // claimed so an implicit member of the same signature cannot write a second row for it.
+    func ApplyClaiming(owner: TypeBuilder, body: MethodBuilder, expectedTable: ColumnarStructuralTypeReferenceTable, claims: ColumnarExplicitInterfaceSlotClaims, parameterTypes: Type[]) {
+        validatedTargets := ValidatedTargets(owner, body, expectedTable)
+        index := 0
+        while index < validatedTargets.Length {
+            owner.DefineMethodOverride(body, validatedTargets[index])
+            claims.Claim(validatedTargets[index], parameterTypes)
+            index = index + 1
+        }
+    }
+
+    // An IMPLICIT member's rows once every explicit member of the type has claimed its slots: a slot
+    // an explicit implementation fills is skipped, which is C#'s rule that the explicit
+    // implementation is the one the interface dispatches to.
+    func ApplyUnclaimed(owner: TypeBuilder, body: MethodBuilder, expectedTable: ColumnarStructuralTypeReferenceTable, claims: ColumnarExplicitInterfaceSlotClaims, parameterTypes: Type[]) {
+        validatedTargets := ValidatedTargets(owner, body, expectedTable)
+        index := 0
+        while index < validatedTargets.Length {
+            if !claims.IsClaimed(validatedTargets[index], parameterTypes) {
+                owner.DefineMethodOverride(body, validatedTargets[index])
+            }
+            index = index + 1
+        }
+    }
+
+    func ValidatedTargets(owner: TypeBuilder, body: MethodBuilder, expectedTable: ColumnarStructuralTypeReferenceTable?): MethodInfo[] {
         if !IsValid || owner == null || body == null {
             throw new InvalidOperationException("Only a valid method-override completion can be applied.")
         }
@@ -406,12 +441,7 @@ class ColumnarMethodOverrideCompletion {
             validatedTargets[index] = target.ValidatedTarget(expectedTable)
             index = index + 1
         }
-
-        index = 0
-        while index < validatedTargets.Length {
-            owner.DefineMethodOverride(body, validatedTargets[index])
-            index = index + 1
-        }
+        return validatedTargets
     }
 
     func CopyTargets(): ColumnarResolvedMethodOverride[] {
@@ -460,6 +490,20 @@ class ColumnarMethodOverrideDeclaration {
 
     SourceTargetCount: int => sourceTargets.Count
     ExternalTargetCount: int => externalTargets.Count
+
+    func SourceTargetAt(index: int): MethodInfo {
+        if index < 0 || index >= sourceTargets.Count {
+            throw new InvalidOperationException("A source-interface target index is out of range.")
+        }
+        return sourceTargets[index]
+    }
+
+    func ExternalTargetAt(index: int): MethodInfo {
+        if index < 0 || index >= externalTargets.Count {
+            throw new InvalidOperationException("An external-interface target index is out of range.")
+        }
+        return externalTargets[index]
+    }
 
     constructor(baseMethodAttributes: int, requestsBaseOverride: bool, declineOwnerName: string, memberName: string, returnCanonical: string, parameterCanonicals: string[]) {
         if declineOwnerName == null || memberName == null || returnCanonical == null || parameterCanonicals == null {
@@ -539,6 +583,17 @@ class ColumnarMethodOverrideDeclaration {
         parameterTypes: Type[],
         table: ColumnarStructuralTypeReferenceTable
     ): bool {
+        return TryAddSourceInterfaceTarget(interfaceDefinition, memberName, returnType, parameterTypes, table, null)
+    }
+
+    func TryAddSourceInterfaceTarget(
+        interfaceDefinition: ColumnarStructDef,
+        memberName: string,
+        returnType: Type,
+        parameterTypes: Type[],
+        table: ColumnarStructuralTypeReferenceTable,
+        excludedTargets: HashSet<MethodInfo>?
+    ): bool {
         binding: ColumnarSourceInterfaceMethodBinding? = null
         if !ColumnarSourceInterfaceMethodResolver.TryFind(
             interfaceDefinition,
@@ -548,6 +603,9 @@ class ColumnarMethodOverrideDeclaration {
             table,
             out binding
         ) || binding == null {
+            return false
+        }
+        if excludedTargets != null && excludedTargets.Contains(binding.Target) {
             return false
         }
         AddSourceTarget(binding)
@@ -562,6 +620,18 @@ class ColumnarMethodOverrideDeclaration {
         parameterTypes: Type[],
         table: ColumnarStructuralTypeReferenceTable
     ): bool {
+        return TryAddClosedSourceInterfaceTarget(closedInterfaceType, mappingOpenDefinition, memberName, returnType, parameterTypes, table, null)
+    }
+
+    func TryAddClosedSourceInterfaceTarget(
+        closedInterfaceType: Type,
+        mappingOpenDefinition: ColumnarStructDef,
+        memberName: string,
+        returnType: Type,
+        parameterTypes: Type[],
+        table: ColumnarStructuralTypeReferenceTable,
+        excludedTargets: HashSet<MethodInfo>?
+    ): bool {
         binding: ColumnarClosedSourceInterfaceMethodBinding? = null
         if !ColumnarClosedGenericMemberResolver.TryFindSourceInterfaceMethod(
             closedInterfaceType,
@@ -572,6 +642,9 @@ class ColumnarMethodOverrideDeclaration {
             table,
             out binding
         ) || binding == null {
+            return false
+        }
+        if excludedTargets != null && excludedTargets.Contains(binding.Target) {
             return false
         }
         AddSourceTarget(binding)
@@ -1008,29 +1081,7 @@ class ColumnarDeclarationPlanner {
                 // The native branch exists only in the static-method walk. Do not admit a bodyless
                 // instance method here or impose a new restriction on generic declaring types.
                 if method.IsStatic && method.IsBodylessNativeImport {
-                    valid := IsValidPInvoke(method)
-                    declineCode := ""
-                    declineMessage := ""
-                    if !valid {
-                        declineCode = "emit.declaration.native-import"
-                        declineMessage = "native import metadata was invalid for '" + owner.Name + "." + method.Name + "'"
-                    }
-                    // MethodAttributes.PinvokeImpl=8192; CallingConventions.Standard=1;
-                    // CallingConvention.Cdecl=2; CharSet.Ansi=2; MethodImplAttributes.PreserveSig=128.
-                    declarations[member] = new ColumnarPInvokeDeclaration(
-                        valid,
-                        declineCode,
-                        declineMessage,
-                        owner.Name,
-                        method.Name,
-                        method.NativeImportLibraryName,
-                        method.NativeImportEntryPoint,
-                        methodRows.StructMethodAttributeWords[index][member] | 8192,
-                        1,
-                        2,
-                        2,
-                        128
-                    )
+                    declarations[member] = BuildPInvoke(method, owner.Name, methodRows.StructMethodAttributeWords[index][member])
                 }
                 member = member + 1
             }
@@ -1038,6 +1089,13 @@ class ColumnarDeclarationPlanner {
             index = index + 1
         }
         return new ColumnarPInvokeRows(rows)
+    }
+
+    static func BuildPInvoke(method: ColumnarFunctionInput, ownerName: string, methodAttributes: int): ColumnarPInvokeDeclaration {
+        valid := IsValidPInvoke(method)
+        declineCode := valid ? "" : "emit.declaration.native-import"
+        declineMessage := valid ? "" : "native import metadata was invalid for '" + ownerName + "." + method.Name + "'"
+        return new ColumnarPInvokeDeclaration(valid, declineCode, declineMessage, ownerName, method.Name, method.NativeImportLibraryName, method.NativeImportEntryPoint, methodAttributes | 8192, 1, 2, 2, 128)
     }
 
     static func BuildCustomAttributes(program: ColumnarProgramInput): ColumnarCustomAttributeRows {
@@ -1170,6 +1228,9 @@ class ColumnarDeclarationPlanner {
         if !isReference || isSealed {
             bits = bits | SealedTypeAttribute()
         }
+        if !isReference {
+            bits = bits | (int)TypeAttributes.SequentialLayout
+        }
 
         // `abstract class C` is `Abstract` in metadata, which is the bit `newobj` consults. A value
         // type can never carry it — `abstract struct` is not a shape the language admits — so the
@@ -1295,7 +1356,9 @@ class ColumnarDeclarationPlanner {
                 } else if ExplicitInterfaceMemberFacts.IsExplicitMemberName(property.Name) {
                     propertyWords[member] = ExplicitInterfaceAccessorAttributes()
                 } else {
-                    propertyWords[member] = MethodVisibilityAttributes(property.Name, property.VisibilityModifierFlags) | HideBySigMethodAttribute() | SpecialNameMethodAttribute()
+                    // A dispatched property's accessors take the slot attributes its inheritance word
+                    // means — the same word an auto-property's accessors take.
+                    propertyWords[member] = ColumnarAutoPropertyEmitter.AccessorAttributeWord(PublicFieldAttribute(), false, property.InheritanceKind, true, false)
                 }
                 propertyGetters[member] = PropertyGetterName(property.Name)
                 propertySetters[member] = PropertySetterName(property.Name)

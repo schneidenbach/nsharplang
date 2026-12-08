@@ -79,6 +79,7 @@ class ConstructionState {
     HasHeadError: bool
     SelectedSourceConstructor: DeclaredMemberInfo?
     SelectedReflectedConstructor: ConstructorInfo?
+    SelectedConstructorSignature: FunctionTypeInfo?
     ArgIndex: int
     PropIndex: int
     PropertyStarted: bool
@@ -108,6 +109,7 @@ class ConstructionState {
         HasHeadError = false
         SelectedSourceConstructor = null
         SelectedReflectedConstructor = null
+        SelectedConstructorSignature = null
         ArgIndex = 0
         PropIndex = 0
         PropertyStarted = false
@@ -118,6 +120,123 @@ class ConstructionState {
         PendingTargetKind = "array"
         IsAnonymousObject = false
         AnonymousProperties = new List<AnonymousObjectPropertyInfo>()
+    }
+}
+
+// The playground is an interpreter, so it cannot rediscover a reflected constructor by testing
+// boxed runtime arguments. Retain the constructor the ordinary analyzer overload resolver selected
+// and let the interpreter map that exact metadata member to its runtime handle.
+class AnalyzerConstructionArgumentBinding {
+    ArgumentIndex: int
+    ParameterIndex: int
+    Kind: int
+    ParameterType: TypeInfo
+    ConversionType: TypeInfo
+    DefaultValue: object?
+
+    constructor(argumentIndex: int, parameterIndex: int, kind: int, parameterType: TypeInfo, conversionType: TypeInfo, defaultValue: object?) {
+        ArgumentIndex = argumentIndex
+        ParameterIndex = parameterIndex
+        Kind = kind
+        ParameterType = parameterType
+        ConversionType = conversionType
+        DefaultValue = defaultValue
+    }
+}
+
+class AnalyzerInterfaceSlotImplementation {
+    SlotDeclaration: Declaration?
+    RuntimeSlot: MethodInfo?
+    SlotOwnerType: TypeInfo
+    Implementation: Declaration
+
+    constructor(slotDeclaration: Declaration?, runtimeSlot: MethodInfo?, slotOwnerType: TypeInfo, implementation: Declaration) {
+        SlotDeclaration = slotDeclaration
+        RuntimeSlot = runtimeSlot
+        SlotOwnerType = slotOwnerType
+        Implementation = implementation
+    }
+}
+
+class AnalyzerConstructionBinding {
+    ReflectedConstructor: ConstructorInfo?
+    SourceConstructor: Declaration?
+    ConstructedType: TypeInfo
+    ParameterCount: int
+    ArgumentBindings: List<AnalyzerConstructionArgumentBinding>
+    InterfaceImplementations: List<AnalyzerInterfaceSlotImplementation>
+    VirtualImplementations: List<AnalyzerInterfaceSlotImplementation>
+
+    constructor(reflectedConstructor: ConstructorInfo?, sourceConstructor: Declaration?, constructedType: TypeInfo, parameterCount: int, argumentBindings: List<AnalyzerConstructionArgumentBinding>, interfaceImplementations: List<AnalyzerInterfaceSlotImplementation>, virtualImplementations: List<AnalyzerInterfaceSlotImplementation>) {
+        ReflectedConstructor = reflectedConstructor
+        SourceConstructor = sourceConstructor
+        ConstructedType = constructedType
+        ParameterCount = parameterCount
+        ArgumentBindings = argumentBindings
+        InterfaceImplementations = interfaceImplementations
+        VirtualImplementations = virtualImplementations
+    }
+
+    func FindInterfaceImplementation(slotDeclaration: Declaration?, runtimeSlot: MethodInfo?, slotOwnerType: TypeInfo?): Declaration? {
+        if slotDeclaration == null && runtimeSlot == null {
+            return null
+        }
+        for mapping in InterfaceImplementations {
+            if slotDeclaration != null && Object.ReferenceEquals(mapping.SlotDeclaration, slotDeclaration) && slotOwnerType != null && TypeInfoIdentityFacts.AreEqual(mapping.SlotOwnerType, slotOwnerType) {
+                return mapping.Implementation
+            }
+            // Compare the closed metadata slot identity. Reflection can materialize equivalent
+            // MethodInfo wrappers through different interface-closure paths, so object equality
+            // alone is not a reliable key.
+            if runtimeSlot != null && mapping.RuntimeSlot != null && RuntimeInterfaceSlotsMatch(mapping.RuntimeSlot, runtimeSlot) {
+                return mapping.Implementation
+            }
+        }
+        return null
+    }
+
+    func FindVirtualImplementation(slotDeclaration: Declaration?): Declaration? {
+        if slotDeclaration == null {
+            return null
+        }
+        for mapping in VirtualImplementations {
+            if Object.ReferenceEquals(mapping.SlotDeclaration, slotDeclaration) {
+                return mapping.Implementation
+            }
+        }
+        return null
+    }
+
+    static func RuntimeInterfaceSlotsMatch(left: MethodInfo, right: MethodInfo): bool {
+        if left == null || right == null {
+            return false
+        }
+        if left.Equals(right) {
+            return true
+        }
+        leftOwner := left.DeclaringType
+        rightOwner := right.DeclaringType
+        if leftOwner == null || rightOwner == null || !TypeInfoIdentityFacts.HaveSameRuntimeAndReferenceTypeIdentity(leftOwner, rightOwner) || left.Name != right.Name || left.IsStatic != right.IsStatic || left.IsGenericMethod != right.IsGenericMethod {
+            return false
+        }
+        leftGenericCount := left.GetGenericArguments().Length
+        rightGenericCount := right.GetGenericArguments().Length
+        if leftGenericCount != rightGenericCount {
+            return false
+        }
+        leftParameters := left.GetParameters()
+        rightParameters := right.GetParameters()
+        if leftParameters.Length != rightParameters.Length || !TypeInfoIdentityFacts.HaveSameRuntimeAndReferenceTypeIdentity(left.ReturnType, right.ReturnType) {
+            return false
+        }
+        index := 0
+        while index < leftParameters.Length {
+            if leftParameters[index].IsOut != rightParameters[index].IsOut || leftParameters[index].IsIn != rightParameters[index].IsIn || !TypeInfoIdentityFacts.HaveSameRuntimeAndReferenceTypeIdentity(leftParameters[index].ParameterType, rightParameters[index].ParameterType) {
+                return false
+            }
+            index += 1
+        }
+        return true
     }
 }
 
@@ -194,6 +313,28 @@ class AnalyzerConstruction {
         writeTargetsValue = writeTargets
         functionTypeFactoryValue = functionTypeFactory
         syntheticCallWalkValue = syntheticCallWalk
+    }
+
+    // Construction expressions are visited in source order, while a duck-interface slot can be
+    // selected by a later function body. Complete each source object's dispatch facts after the
+    // declaration walk, when all analyzer-selected slots are available.
+    func FinalizeDuckInterfaceImplementationMaps(semanticModel: SemanticModel) {
+        if semanticModel == null {
+            return
+        }
+        for binding in semanticModel.ConstructionBindings.Values {
+            if binding == null {
+                continue
+            }
+            sourceDefinition := declarationContextValue.ResolveDeclaredAlias(binding.ConstructedType)
+            constructedSource := sourceDefinition as GenericTypeInfo
+            if constructedSource != null && constructedSource.GenericDefinition != null {
+                sourceDefinition = constructedSource.GenericDefinition
+            }
+            if sourceDefinition as ClassTypeInfo != null || sourceDefinition as StructTypeInfo != null || sourceDefinition as RecordTypeInfo != null {
+                AwaitablePatternBinder.AddSelectedSourceDuckInterfaceImplementations(binding.ConstructedType, declarationContextValue, semanticModel, binding.InterfaceImplementations)
+            }
+        }
     }
 
     // THE `new` DOOR.
@@ -316,6 +457,113 @@ class AnalyzerConstruction {
         return state.ResultType
     }
 
+    // Freeze the constructor decision and its argument conversions while the analyzer still owns
+    // the selected overload. The playground consumes this result directly; it does not repeat
+    // parameter-name, params-tail, default-value, or conversion-target matching at runtime.
+    func CreateSemanticBinding(state: ConstructionState, semanticModel: SemanticModel): AnalyzerConstructionBinding? {
+        if state == null || state.New == null || semanticModel == null {
+            return null
+        }
+        signature := state.SelectedConstructorSignature
+        constructorNode := state.New
+        argumentBindings := new List<AnalyzerConstructionArgumentBinding>()
+        parameterCount := 0
+        if signature != null && signature.ParameterTypes != null {
+            parameterCount = signature.ParameterTypes.Count
+            call := ConstructorCall(constructorNode)
+            placements := AnalyzerSyntheticCallFacts.BindFunctionArguments(signature, ".ctor", call, 0)
+            comparisons := syntheticCallWalkValue.GetCallArgumentComparisons(signature, call, state.ConstructorArgumentTypes, null)
+            paramsIndex := AnalyzerOverloadFacts.GetSyntheticParamsParameterIndex(signature, parameterCount)
+            selectedConstructor := state.SelectedReflectedConstructor
+            if paramsIndex < 0 && selectedConstructor != null {
+                reflectedParameters := selectedConstructor.GetParameters()
+                if reflectedParameters.Length == parameterCount && parameterCount > 0 && AnalyzerOverloadFacts.IsParamsParameter(reflectedParameters[parameterCount - 1]) {
+                    paramsIndex = parameterCount - 1
+                }
+            }
+            assigned := new bool[](parameterCount)
+            argumentIndex := 0
+            while argumentIndex < constructorNode.ConstructorArguments.Count {
+                parameterIndex := placements.ParameterIndexByArgument[argumentIndex]
+                comparison := comparisons[argumentIndex]
+                if parameterIndex < 0 || parameterIndex >= parameterCount || comparison == null {
+                    return null
+                }
+                parameterType := signature.ParameterTypes[parameterIndex]
+                conversionType := comparison.ExpectedType
+                if conversionType == null {
+                    conversionType = parameterType
+                }
+                kind := 0
+                if parameterIndex == paramsIndex && !TypeInfoIdentityFacts.AreEqual(conversionType, parameterType) {
+                    kind = 1
+                }
+                argumentBindings.Add(new AnalyzerConstructionArgumentBinding(argumentIndex, parameterIndex, kind, parameterType, conversionType, null))
+                assigned[parameterIndex] = true
+                argumentIndex += 1
+            }
+
+            if selectedConstructor != null {
+                reflectedParameters := selectedConstructor.GetParameters()
+                parameterIndex := 0
+                while parameterIndex < parameterCount && parameterIndex < reflectedParameters.Length {
+                    if !assigned[parameterIndex] {
+                        parameterType := signature.ParameterTypes[parameterIndex]
+                        if parameterIndex == paramsIndex {
+                            elementType := ConstructionParamsElementType(parameterType)
+                            if elementType == null {
+                                return null
+                            }
+                            argumentBindings.Add(new AnalyzerConstructionArgumentBinding(-1, parameterIndex, 1, parameterType, elementType, null))
+                        } else if reflectedParameters[parameterIndex].IsOptional {
+                            argumentBindings.Add(new AnalyzerConstructionArgumentBinding(-1, parameterIndex, 2, parameterType, parameterType, reflectedParameters[parameterIndex].RawDefaultValue))
+                        } else {
+                            return null
+                        }
+                    }
+                    parameterIndex += 1
+                }
+            }
+        }
+
+        sourceConstructor := state.SelectedSourceConstructor == null ? null : state.SelectedSourceConstructor.SourceConstructor
+        interfaceMap := new List<AnalyzerInterfaceSlotImplementation>()
+        virtualMap := new List<AnalyzerInterfaceSlotImplementation>()
+        sourceDefinition := declarationContextValue.ResolveDeclaredAlias(state.ConstructedType)
+        constructedSource := sourceDefinition as GenericTypeInfo
+        if constructedSource != null && constructedSource.GenericDefinition != null {
+            sourceDefinition = constructedSource.GenericDefinition
+        }
+        if sourceDefinition as ClassTypeInfo != null || sourceDefinition as StructTypeInfo != null || sourceDefinition as RecordTypeInfo != null {
+            interfaceMap = AwaitablePatternBinder.BuildSourceInterfaceImplementationMap(state.ConstructedType, declarationContextValue, semanticModel)
+            virtualMap = AwaitablePatternBinder.BuildSourceVirtualImplementationMap(state.ConstructedType, declarationContextValue, semanticModel)
+        }
+        return new AnalyzerConstructionBinding(state.SelectedReflectedConstructor, sourceConstructor, state.ConstructedType, parameterCount, argumentBindings, interfaceMap, virtualMap)
+    }
+
+    static func ConstructionParamsElementType(parameterType: TypeInfo): TypeInfo? {
+        oblivious := parameterType as ObliviousTypeInfo
+        if oblivious != null {
+            return ConstructionParamsElementType(oblivious.InnerType)
+        }
+        nullable := parameterType as NullableTypeInfo
+        if nullable != null {
+            return ConstructionParamsElementType(nullable.InnerType)
+        }
+        array := parameterType as ArrayTypeInfo
+        if array != null {
+            return array.ElementType
+        }
+        reflection := parameterType as ReflectionTypeInfo
+        if reflection != null && reflection.Type.IsArray {
+            element := reflection.Type.GetElementType()
+            if element != null {
+                return new ReflectionTypeInfo(element)
+            }
+        }
+        return null
+    }
+
     // ------------------------------------------------------------------------------------------
     // THE `new` HEAD: WHAT TYPE IS BEING CONSTRUCTED.
     // ------------------------------------------------------------------------------------------
@@ -350,6 +598,7 @@ class AnalyzerConstruction {
             state.ConstructedType = typeResolverValue.ResolveDeclaredType(node.Type)
             ReportBareGenericConstructionIfNeeded(state, node)
             ReportAbstractInstantiationIfNeeded(state, node)
+            ReportTypeParameterConstructionIfNeeded(state, node)
             ReportConstructionConstraintViolationsIfNeeded(state, node)
             ResolveUnionCaseConstruction(state, node)
         }
@@ -385,7 +634,27 @@ class AnalyzerConstruction {
 
         state.ConstructorSelectionDone = true
         SelectConstructor(state, node)
+        ReportRefArgumentToInConstructorWarnings(state, node)
         ReportMissingRequiredMembersIfNeeded(state, node)
+    }
+
+    func ReportRefArgumentToInConstructorWarnings(state: ConstructionState, node: NewExpression) {
+        signature := state.SelectedConstructorSignature
+        if signature == null || signature.ParameterTypes == null {
+            return
+        }
+
+        call := ConstructorCall(node)
+        placement := AnalyzerSyntheticCallFacts.BindFunctionArguments(signature, ".ctor", call, 0)
+        index := 0
+        while index < node.ConstructorArguments.Count {
+            parameterIndex := placement.ParameterIndexByArgument[index]
+            if parameterIndex >= 0 && parameterIndex < signature.ParameterTypes.Count {
+                parameterModifier := AnalyzerOverloadFacts.SyntheticParameterModifier(signature, parameterIndex)
+                AnalyzerRefKindWarningReporter.ReportIfNeeded(diagnosticsValue, spansValue, parameterModifier, node.ConstructorArguments[index], index)
+            }
+            index += 1
+        }
     }
 
     func ReportMissingRequiredMembersIfNeeded(state: ConstructionState, node: NewExpression) {
@@ -460,6 +729,11 @@ class AnalyzerConstruction {
             return
         }
 
+        if IsDelegateCreation(state.ConstructedType) {
+            ValidateDelegateCreation(state, node)
+            return
+        }
+
         // An earlier expression diagnostic owns an unknown argument. Every overload remains
         // provisionally applicable to it, so asking the ordinary binder to choose would manufacture
         // NL414 from missing evidence. Keep the constructor unset: required-member checking then
@@ -507,6 +781,7 @@ class AnalyzerConstruction {
                 while index < sourceConstructors.Count {
                     if Object.ReferenceEquals(signatures[index], selected) {
                         state.SelectedSourceConstructor = sourceConstructors[index]
+                        state.SelectedConstructorSignature = selected
                         return
                     }
                     index = index + 1
@@ -553,6 +828,7 @@ class AnalyzerConstruction {
         while reflectedIndex < reflectedSignatures.Count {
             if Object.ReferenceEquals(reflectedSignatures[reflectedIndex], reflectedSelected) {
                 state.SelectedReflectedConstructor = reflectedCandidates[reflectedIndex]
+                state.SelectedConstructorSignature = reflectedSelected
                 return
             }
             reflectedIndex = reflectedIndex + 1
@@ -604,6 +880,24 @@ class AnalyzerConstruction {
     func ReportConstructorArgumentMismatch(node: NewExpression, constructedType: TypeInfo) {
         span := CreationTypeNameDiagnosticSpan(node)
         diagnosticsValue.Report(ErrorCode.NoMatchingOverload, "No constructor of '" + TypeText(constructedType) + "' accepts " + ArgumentWord(node.ConstructorArguments.Count) + " with these types", span.Line, span.Column, "Check the constructor parameter types on '" + TypeText(constructedType) + "'.", span.Length)
+    }
+
+    func ValidateDelegateCreation(state: ConstructionState, node: NewExpression) {
+        target := state.ConstructedType
+        if state.ConstructorArgumentTypes.Count != 1 {
+            span := CreationTypeNameDiagnosticSpan(node)
+            diagnosticsValue.Report(ErrorCode.ConstructorError, "Creating a '" + TypeText(target) + "' delegate takes one argument", span.Line, span.Column, "Supply a lambda or method group that matches the delegate's signature.", span.Length)
+            return
+        }
+
+        actual := state.ConstructorArgumentTypes[0]
+        if BuiltInTypes.IsUnknown(actual) || assignabilityValue.IsAssignable(target, actual) {
+            return
+        }
+
+        argument := node.ConstructorArguments[0].Value
+        span := spansValue.GetExpressionDiagnosticSpan(argument)
+        diagnosticsValue.Report(ErrorCode.TypeMismatch, "Cannot create a '" + TypeText(target) + "' delegate from '" + TypeText(actual) + "'", span.Line, span.Column, "Supply a lambda or method group that matches the delegate's signature.", span.Length)
     }
 
     static func ReflectionConstructorTypeOverrides(constructedType: TypeInfo, reflectedOwner: Type): Dictionary<Type, TypeInfo>? {
@@ -778,6 +1072,15 @@ class AnalyzerConstruction {
         }
 
         argumentCount := node.ConstructorArguments.Count
+
+        // A DELEGATE CREATION EXPRESSION CONVERTS ITS ONE ARGUMENT TO THE DELEGATE BEING CREATED
+        // (ECMA-334 §12.8.17.6). `new Predicate<int>(x => x < 0)` and `new Func<int>(MakeInt)` have no
+        // constructor to read a position from — a delegate's metadata constructor is the runtime's
+        // `(object, IntPtr)` pair — so the constructed delegate type itself is the argument's target.
+        if argumentCount == 1 && index == 0 && IsDelegateCreation(state.ConstructedType) {
+            return state.ConstructedType
+        }
+
         agreed: TypeInfo? = null
         found := false
 
@@ -865,6 +1168,14 @@ class AnalyzerConstruction {
         }
 
         return agreed
+    }
+
+    static func IsDelegateCreation(constructedType: TypeInfo?): bool {
+        if constructedType == null || AnalyzerCallableReferenceFacts.IsMethodGroupReferenceType(constructedType) {
+            return false
+        }
+
+        return AnalyzerCallableReferenceFacts.IsInvocableMemberType(constructedType)
     }
 
     // THE INSTANTIATION'S VOCABULARY FOR A SOURCE GENERIC. `Box<T>`'s constructors are written in
@@ -1104,6 +1415,31 @@ class AnalyzerConstruction {
         }
 
         diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot create an instance of " + kind + " '" + writtenName + "'", line, column, UninstantiableSuggestion(kind, writtenName), length)
+    }
+
+    // `new T()` OVER A TYPE PARAMETER. Only a `new()` or `struct` constraint promises `T` a public
+    // parameterless constructor, so any other `T` cannot be constructed (C# CS0304); and that promise
+    // covers exactly the parameterless constructor, so no arguments may be written (C# CS0417).
+    func ReportTypeParameterConstructionIfNeeded(state: ConstructionState, node: NewExpression) {
+        if node.ArrayLengthExpression != null {
+            return
+        }
+
+        simpleReference := node.Type as SimpleTypeReference
+        typeParameter := state.ConstructedType as SimpleTypeInfo
+        if simpleReference == null || typeParameter == null || typeParameter.Name != simpleReference.Name || !scopesValue.IsTypeParameterInScope(simpleReference.Name) {
+            return
+        }
+
+        name := simpleReference.Name
+        if !scopesValue.IsConstructibleTypeParameter(name) {
+            diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot create an instance of type parameter '" + name + "' because it does not have the `new()` constraint", simpleReference.Line, simpleReference.Column, "Add `where " + name + " : new()` to the declaration that introduces '" + name + "'", MaxSpanLength(name))
+            return
+        }
+
+        if node.ConstructorArguments != null && node.ConstructorArguments.Count > 0 {
+            diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot pass arguments when creating an instance of type parameter '" + name + "': the `new()` constraint promises only a parameterless constructor", simpleReference.Line, simpleReference.Column, "Write `new " + name + "()` and set the value afterwards, or take a factory such as `Func<" + name + ">`", MaxSpanLength(name))
+        }
     }
 
     // WHICH UNINSTANTIABLE SHAPE THIS IS, or "" for every type that may have a direct instance.

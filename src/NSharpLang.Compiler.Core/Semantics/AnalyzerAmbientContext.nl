@@ -27,6 +27,7 @@ class AmbientContextFrame {
     MemberIsStatic: bool
     CatchHandlerDepth: int
     RethrowTargetFinallyDepth: int
+    FunctionIsGeneric: bool
 
     constructor(returnType: TypeInfo?, declaration: FunctionDeclaration?, returnTypeWasOmitted: bool, isAsync: bool, inLoop: bool, finallyDepth: int, breakTargetFinallyDepth: int, continueTargetFinallyDepth: int, inConstructor: bool, memberIsStatic: bool, catchHandlerDepth: int, rethrowTargetFinallyDepth: int) {
         ReturnType = returnType
@@ -45,6 +46,9 @@ class AmbientContextFrame {
 }
 
 // ONE NESTED BODY'S RETURN-TYPE INFERENCE, SAVED WHILE ANOTHER ONE RUNS INSIDE IT.
+//
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-ctor-13-params); this spelling waits only on the
+// pinned seed and can be collapsed to constructor with 13 parameters at the next reseed.
 //
 // It is its own value rather than two more slots on `AmbientContextFrame` because the STAGE-0
 // compiler that builds this project declines a constructor of more than twelve parameters, and that
@@ -205,6 +209,7 @@ class AnalyzerAmbientContext {
 
     currentReturnTypeValue: TypeInfo?
     currentFunctionValue: FunctionDeclaration?
+    currentFunctionIsGenericValue: bool
     returnTypeWasOmittedValue: bool
     isAsyncValue: bool
     inLoopValue: bool
@@ -242,6 +247,7 @@ class AnalyzerAmbientContext {
     currentClassValue: ClassDeclaration?
     currentConstructorDeclaringClassValue: ClassDeclaration?
     currentTypeMembersValue: List<Declaration>?
+    currentTypeIsGenericValue: bool
     currentTypeNameValue: string?
     inConstructorValue: bool
     memberIsStaticValue: bool
@@ -262,6 +268,11 @@ class AnalyzerAmbientContext {
     // The enclosing function's DECLARATION, or `null` inside a lambda's block body (a lambda has no
     // declaration to name, so a diagnostic about it says "this function").
     CurrentFunction: FunctionDeclaration? => currentFunctionValue
+
+    // Whether the active function declaration owns method type parameters. Lambdas have no
+    // declaration of their own and inherit this fact from their enclosing function; local
+    // declarations use it when resolving the type parameters that their state machines capture.
+    CurrentFunctionIsGeneric: bool => currentFunctionIsGenericValue
 
     // Whether the enclosing function's return type was OMITTED rather than written. Every
     // return-value diagnostic changes both its wording and its SPAN on this — an omitted return type
@@ -300,7 +311,7 @@ class AnalyzerAmbientContext {
     // generator-element walk asks the declaration.
     CurrentFunctionDeclaresAsync: bool => HasModifier(currentFunctionValue, Modifiers.Async)
 
-    // Whether a loop body is currently open. `break` and `continue` are legal only here.
+    // Whether a loop body is currently open. `continue` is legal only here.
     InLoop: bool => inLoopValue
 
     // How many `finally` blocks enclose the walk. Depth, not immediate parent: a `return` inside a
@@ -309,7 +320,7 @@ class AnalyzerAmbientContext {
 
     // The finally depth at which the innermost `break` target — a loop, or a `switch` — was entered.
     // A `break` written deeper than this would have to leave a handler to reach it.
-    BreakTargetFinallyDepth: int => breakTargetFinallyDepthValue
+    BreakTargetFinallyDepth: int => Math.Max(0, breakTargetFinallyDepthValue)
 
     // The same for `continue`, whose target is always a LOOP: a `switch` moves the break target and
     // leaves this one alone.
@@ -354,6 +365,8 @@ class AnalyzerAmbientContext {
     // neither moves this slot; it is paired with `CurrentTypeName`, which every form already sets, so
     // the two always describe the SAME declaration.
     CurrentTypeMembers: List<Declaration>? => currentTypeMembersValue
+
+    CurrentTypeIsGeneric: bool => currentTypeIsGenericValue
 
     // THE NAME OF THE TYPE THE WALK IS INSIDE, or `null` at top level. This is what makes a member
     // declaration a MEMBER: the function walk records its function under it, the field walk records
@@ -451,6 +464,7 @@ class AnalyzerAmbientContext {
         declarationContextValue = declarationContext
         currentReturnTypeValue = null
         currentFunctionValue = null
+        currentFunctionIsGenericValue = false
         returnTypeWasOmittedValue = false
         isAsyncValue = false
         inLoopValue = false
@@ -461,7 +475,7 @@ class AnalyzerAmbientContext {
         lastInferredReturnTypeValue = null
         returnInferenceStackValue = new List<AmbientReturnInferenceFrame>()
         yieldForbiddenPlacementsValue = new List<string>()
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -470,6 +484,7 @@ class AnalyzerAmbientContext {
         currentClassValue = null
         currentConstructorDeclaringClassValue = null
         currentTypeMembersValue = null
+        currentTypeIsGenericValue = false
         currentTypeNameValue = null
         inConstructorValue = false
         memberIsStaticValue = false
@@ -493,6 +508,7 @@ class AnalyzerAmbientContext {
     func BeginAnalysis() {
         currentReturnTypeValue = null
         currentFunctionValue = null
+        currentFunctionIsGenericValue = false
         returnTypeWasOmittedValue = false
         isAsyncValue = false
         inLoopValue = false
@@ -502,7 +518,7 @@ class AnalyzerAmbientContext {
         lastInferredReturnTypeValue = null
         returnInferenceStackValue.Clear()
         yieldForbiddenPlacementsValue.Clear()
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -634,7 +650,9 @@ class AnalyzerAmbientContext {
     // matching `Exit` restores exactly the subset ITS boundary is responsible for, and the doc on
     // each pair names that subset.
     func Snapshot(): AmbientContextFrame {
-        return new AmbientContextFrame(currentReturnTypeValue, currentFunctionValue, returnTypeWasOmittedValue, isAsyncValue, inLoopValue, finallyDepthValue, breakTargetFinallyDepthValue, continueTargetFinallyDepthValue, inConstructorValue, memberIsStaticValue, catchHandlerDepthValue, rethrowTargetFinallyDepthValue)
+        frame := new AmbientContextFrame(currentReturnTypeValue, currentFunctionValue, returnTypeWasOmittedValue, isAsyncValue, inLoopValue, finallyDepthValue, breakTargetFinallyDepthValue, continueTargetFinallyDepthValue, inConstructorValue, memberIsStaticValue, catchHandlerDepthValue, rethrowTargetFinallyDepthValue)
+        frame.FunctionIsGeneric = currentFunctionIsGenericValue
+        return frame
     }
 
     // A TOP-LEVEL FUNCTION DECLARATION'S BODY. Sets the whole function family and leaves the
@@ -644,6 +662,7 @@ class AnalyzerAmbientContext {
         saved := Snapshot()
         currentReturnTypeValue = returnType
         currentFunctionValue = declaration
+        currentFunctionIsGenericValue = declaration.TypeParameters != null && declaration.TypeParameters.Count > 0
         returnTypeWasOmittedValue = declaration.ReturnType == null
         isAsyncValue = HasModifier(declaration, Modifiers.Async)
         memberIsStaticValue = HasModifier(declaration, Modifiers.Static)
@@ -657,6 +676,7 @@ class AnalyzerAmbientContext {
     func ExitFunctionDeclaration(saved: AmbientContextFrame) {
         currentReturnTypeValue = null
         currentFunctionValue = saved.Function
+        currentFunctionIsGenericValue = saved.FunctionIsGeneric
         returnTypeWasOmittedValue = saved.ReturnTypeWasOmitted
         isAsyncValue = saved.IsAsync
         memberIsStaticValue = saved.MemberIsStatic
@@ -778,6 +798,16 @@ class AnalyzerAmbientContext {
         currentTypeMembersValue = saved
     }
 
+    func EnterTypeGenericity(isGeneric: bool): bool {
+        saved := currentTypeIsGenericValue
+        currentTypeIsGenericValue = isGeneric
+        return saved
+    }
+
+    func ExitTypeGenericity(saved: bool) {
+        currentTypeIsGenericValue = saved
+    }
+
     func EnterTypeName(name: string?): string? {
         saved := currentTypeNameValue
         currentTypeNameValue = name
@@ -807,14 +837,21 @@ class AnalyzerAmbientContext {
     // for the lambda's own return type. A LOCAL FUNCTION never infers: its return type is written or
     // it is `void`.
     func EnterNestedBody(declaration: FunctionDeclaration?, returnType: TypeInfo?): AmbientContextFrame {
+        return EnterNestedBody(declaration, returnType, false)
+    }
+
+    func EnterNestedBody(declaration: FunctionDeclaration?, returnType: TypeInfo?, asyncBody: bool): AmbientContextFrame {
         saved := Snapshot()
         currentReturnTypeValue = returnType
         currentFunctionValue = declaration
+        if declaration != null {
+            currentFunctionIsGenericValue = currentFunctionIsGenericValue || (declaration.TypeParameters != null && declaration.TypeParameters.Count > 0)
+        }
         returnTypeWasOmittedValue = DeclaresOmittedReturnType(declaration)
-        isAsyncValue = HasModifier(declaration, Modifiers.Async)
+        isAsyncValue = HasModifier(declaration, Modifiers.Async) || asyncBody
         inLoopValue = false
         finallyDepthValue = 0
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -838,6 +875,7 @@ class AnalyzerAmbientContext {
 
         currentReturnTypeValue = saved.ReturnType
         currentFunctionValue = saved.Function
+        currentFunctionIsGenericValue = saved.FunctionIsGeneric
         returnTypeWasOmittedValue = saved.ReturnTypeWasOmitted
         isAsyncValue = saved.IsAsync
         inLoopValue = saved.InLoop
@@ -1023,6 +1061,10 @@ class AnalyzerAmbientContext {
             diagnosticsValue.Report(ErrorCode.AwaitInCatchFilter, "A catch filter cannot contain 'await'", line, column, "Keep the `when` expression synchronous. Put awaited work in the selected `catch` body.", 5)
             return
         }
+        if !isAsyncValue {
+            diagnosticsValue.Report(ErrorCode.AwaitOutsideAsync, "'await' can only be used inside an async function or lambda", line, column, "Add `async` to the enclosing function or lambda, or remove `await` and return the task directly.", 5)
+            return
+        }
         if lockDepthValue > 0 {
             diagnosticsValue.Report(ErrorCode.SuspensionInLock, "An 'await' cannot appear inside a 'lock' statement", line, column, "Move the awaited operation before the lock, then lock only the synchronous work that uses its result.", 5)
         }
@@ -1099,11 +1141,10 @@ class AnalyzerAmbientContext {
         currentExpectedTypeValue = saved
     }
 
-    // `break`: illegal outside a loop, and illegal when it would leave a `finally` to reach one.
-    // The two are exclusive — a `break` with no loop at all is told THAT, not told about handlers.
+    // A depth of -1 means this body has no loop or switch to break out of.
     func ReportBreakIfNeeded(line: int, column: int) {
-        if !inLoopValue {
-            diagnosticsValue.Report(ErrorCode.InvalidSyntax, "'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here", line, column, "Move this `break` inside a loop, or remove it if there is no loop to exit.", 5)
+        if breakTargetFinallyDepthValue < 0 {
+            diagnosticsValue.Report(ErrorCode.InvalidSyntax, "'break' can only be used inside a loop or switch — there's no target to break out of here", line, column, "Move this `break` inside a loop or switch, or remove it.", 5)
             return
         }
 
@@ -1320,15 +1361,17 @@ class AnalyzerAmbientContext {
             // The classification is read from the STATE's oracle, which is the only place this owner
             // can reach one, and handed down rather than looked up again inside the report.
             conversion := state.Assignability.ClassifyUserDefinedConversion(expected, returnedType)
+            errorsBefore := diagnosticsValue.ErrorCount
             ReportReturnValueMismatch(state.Statement, returnedType, expected, conversion)
+            diagnosticsValue.MarkReturnConversionFailuresSince(errorsBefore)
         }
     }
 
     // A BARE `return` IN A FUNCTION THAT OWES A VALUE. Silent for `void`, and silent for an `async`
     // function whose return type is a UNIT task-like (`Task`/`ValueTask`), which owes nothing either.
-    // The span is the `return` keyword — six characters — in both shapes.
+    // A generator's bare return ends the sequence. The diagnostic span is the `return` keyword.
     func ReportMissingReturnValueIfNeeded(statement: ReturnStatement, returnType: TypeInfo) {
-        if BuiltInTypes.Is(returnType, BuiltInTypes.Void) {
+        if CurrentFunctionDeclaresGenerator || BuiltInTypes.Is(returnType, BuiltInTypes.Void) {
             return
         }
 
@@ -1479,6 +1522,10 @@ class AnalyzerAmbientContext {
         return "this function"
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-tostring-on-user-ref); this spelling waits
+    // only on the pinned seed and can be collapsed to `$"{t}"` / `t.ToString()` on a user type at the next
+    // reseed.
+    //
     // A TYPE'S RENDERED TEXT, TAKEN THROUGH `object`. `Analyzer.cs` wrote `$"{type}"` and
     // `type.ToString()`; the columnar backend declines a virtual `ToString` called directly on a
     // `TypeInfo`, so the estate's spelling is to box first. Same helper, same reason, as

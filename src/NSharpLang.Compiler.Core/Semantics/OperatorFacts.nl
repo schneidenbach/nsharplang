@@ -117,6 +117,24 @@ class OperatorFacts {
         if op == AssignmentOperator.NullCoalesceAssign {
             return "??="
         }
+        if op == AssignmentOperator.ModuloAssign {
+            return "%="
+        }
+        if op == AssignmentOperator.BitwiseAndAssign {
+            return "&="
+        }
+        if op == AssignmentOperator.BitwiseOrAssign {
+            return "|="
+        }
+        if op == AssignmentOperator.BitwiseXorAssign {
+            return "^="
+        }
+        if op == AssignmentOperator.LeftShiftAssign {
+            return "<<="
+        }
+        if op == AssignmentOperator.RightShiftAssign {
+            return ">>="
+        }
 
         return "operator"
     }
@@ -394,6 +412,36 @@ class OperatorFacts {
 
         if op == AssignmentOperator.DivideAssign {
             binaryOperator = BinaryOperator.Divide
+            return true
+        }
+
+        if op == AssignmentOperator.ModuloAssign {
+            binaryOperator = BinaryOperator.Modulo
+            return true
+        }
+
+        if op == AssignmentOperator.BitwiseAndAssign {
+            binaryOperator = BinaryOperator.BitwiseAnd
+            return true
+        }
+
+        if op == AssignmentOperator.BitwiseOrAssign {
+            binaryOperator = BinaryOperator.BitwiseOr
+            return true
+        }
+
+        if op == AssignmentOperator.BitwiseXorAssign {
+            binaryOperator = BinaryOperator.BitwiseXor
+            return true
+        }
+
+        if op == AssignmentOperator.LeftShiftAssign {
+            binaryOperator = BinaryOperator.LeftShift
+            return true
+        }
+
+        if op == AssignmentOperator.RightShiftAssign {
+            binaryOperator = BinaryOperator.RightShift
             return true
         }
 

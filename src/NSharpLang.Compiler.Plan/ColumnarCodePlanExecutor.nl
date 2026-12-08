@@ -185,8 +185,8 @@ class ColumnarCodePlanExecutor {
         // slot the body never uses and break that identity silently. Every scratch that arms a mirror is
         // validated-or-inspected and thrown away, so this bar costs nothing and closes the one way a
         // typing convenience could reach emitted IL.
-        if plan.HasPlanLocalMirror() {
-            throw new InvalidOperationException("A code plan that mirrors plan locals is a type-discovery scratch and cannot be executed.")
+        if plan.HasPlanLocalMirror() || plan.HasTypedStandIn() {
+            throw new InvalidOperationException("A code plan that mirrors plan locals or holds a typed stand-in is a type-discovery scratch and cannot be executed.")
         }
 
         if plan.SchemaVersion == ColumnarCodePlanContract.CurrentSchemaVersion() {
@@ -419,6 +419,10 @@ class ColumnarCodePlanExecutor {
                 il.Emit(OpCodes.Initobj, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Ldobj() {
                 il.Emit(OpCodes.Ldobj, operandType)
+            } else if opCodeValue == ColumnarCodePlanContract.Stobj() {
+                il.Emit(OpCodes.Stobj, operandType)
+            } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+                il.Emit(OpCodes.Ldelema, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Newarr() {
                 il.Emit(OpCodes.Newarr, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -577,6 +581,8 @@ class ColumnarCodePlanExecutor {
             il.Emit(OpCodes.Conv_U4)
         } else if opCodeValue == ColumnarCodePlanContract.ConvU8() {
             il.Emit(OpCodes.Conv_U8)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            il.Emit(OpCodes.Conv_R_Un)
         } else if opCodeValue == ColumnarCodePlanContract.Ldlen() {
             il.Emit(OpCodes.Ldlen)
         } else if opCodeValue == ColumnarCodePlanContract.LdelemU1() {
@@ -1001,10 +1007,13 @@ class ColumnarCodePlanExecutor {
             if opCodeValue == ColumnarCodePlanContract.Ldobj() {
                 return 0
             }
+            if opCodeValue == ColumnarCodePlanContract.Stobj() {
+                return -2
+            }
             if opCodeValue == ColumnarCodePlanContract.Initobj() {
                 return -1
             }
-            if opCodeValue == ColumnarCodePlanContract.Ldelem() {
+            if opCodeValue == ColumnarCodePlanContract.Ldelem() || opCodeValue == ColumnarCodePlanContract.Ldelema() {
                 return -1
             }
             if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -1533,6 +1542,11 @@ class ColumnarCodePlanExecutor {
     // storage half of the split and this half keeps the rest of it (a by-ref type still names no
     // metadata a token can carry).
     //
+    // The same split admits a GENERIC TYPE DEFINITION. `typeof(List<>)` and `typeof(Dictionary<,>)`
+    // are the C# unbound generic names (§12.8.18), and their lowering is `ldtoken` of the definition's
+    // own TypeDef/TypeRef token. A baked definition stays refused in every storage row below, where it
+    // would mean a plan that lost its type arguments; as a token operand it is exactly what was written.
+    //
     // A row is metadata-only when NO argument slot, plan local or non-`ldtoken` instruction references
     // it; a row shared by a `ldtoken` and a `newarr` stays storable, so the relaxation can never widen
     // beyond the token itself.
@@ -1567,13 +1581,10 @@ class ColumnarCodePlanExecutor {
         if valueType.IsByRef {
             throw new InvalidOperationException(schemaName + " " + role + " types cannot be null, void, or by-reference.")
         }
-        if valueType.IsGenericTypeDefinition && !(valueType is TypeBuilder) {
-            throw new InvalidOperationException(schemaName + " " + role + " types cannot be generic type definitions.")
-        }
     }
 
     static func ValidateStorableType(valueType: Type, role: string, schemaName: string) {
-        if valueType.FullName == "System.Void" {
+        if IsVoidType(valueType) {
             throw new InvalidOperationException(schemaName + " " + role + " types cannot be void.")
         }
         if valueType.IsByRef {
@@ -1598,11 +1609,21 @@ class ColumnarCodePlanExecutor {
             }
             return
         }
+        if valueType.IsByRef {
+            elementType := valueType.GetElementType()
+            if elementType == null || elementType.IsByRef || elementType.IsPointer {
+                throw new InvalidOperationException(schemaName + " method ref returns must address a supported storage type.")
+            }
+            ValidateStorableType(elementType, "method ref-return element", schemaName)
+            return
+        }
         ValidateStorableType(valueType, "method return", schemaName)
     }
 
+    // `void` is never a constructed generic, and a constructed generic over a source type builds its
+    // whole name on every `FullName` read, so that shape is answered before the name is asked for.
     static func IsVoidType(valueType: Type): bool {
-        return valueType.FullName == "System.Void"
+        return !valueType.IsConstructedGenericType && valueType.FullName == "System.Void"
     }
 
     static func ValidateAllUsed(used: bool[], poolName: string, schemaName: string) {
@@ -1916,6 +1937,13 @@ class ColumnarCodePlanExecutor {
         opCodeValue := plan.OpCodeValues[operationIndex]
         operandIndex := plan.OperandIndices[operationIndex]
 
+        if opCodeValue == ColumnarCodePlanContract.Constrained() {
+            nextIndex := operationIndex + 1
+            if nextIndex >= plan.OperationCount || plan.OperationKinds[nextIndex] != ColumnarCodePlanContract.EmitInstructionOperation() || plan.OpCodeValues[nextIndex] != ColumnarCodePlanContract.Callvirt() || plan.OperandKinds[nextIndex] != ColumnarCodePlanContract.MethodOperand() {
+                throw new InvalidOperationException(schemaName + " constrained prefix must immediately precede callvirt.")
+            }
+        }
+
         if opCodeValue >= ColumnarCodePlanContract.LdcI4_M1() && opCodeValue <= ColumnarCodePlanContract.LdcI4_8() {
             literalValue := -1
             if opCodeValue != ColumnarCodePlanContract.LdcI4_M1() {
@@ -2003,6 +2031,20 @@ class ColumnarCodePlanExecutor {
             if address.ValueKind == ColumnarCodePlanStackValueKind.UnassignedPlanLocalAddress() {
                 state.MarkPlanLocalAssigned(localIndex)
             }
+        } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+            // The address of a VALUE-TYPE element of an exact single-dimension array, typed by the
+            // element so the struct call or field address that consumes it is checked against it.
+            elementType := plan.Types[operandIndex]
+            indexValue := state.Pop()
+            if indexValue.IsAddress || !IsArrayIndex(indexValue.ValueType, indexValue.ValueKind, indexValue.LiteralKnown) {
+                throw new InvalidOperationException(schemaName + " ldelema requires an exact Int32 or literal I4 index.")
+            }
+            arrayValue := state.Pop()
+            arrayElementType := RequireSzArray(arrayValue.ValueType, arrayValue.IsAddress, schemaName)
+            if !elementType.IsValueType || elementType.IsGenericParameter || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(elementType, arrayElementType) {
+                throw new InvalidOperationException(schemaName + " ldelema type operands must be the array's exact value-type element type.")
+            }
+            state.Push(elementType, true, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Ldobj() {
             targetType := plan.Types[operandIndex]
             address := state.Pop()
@@ -2010,6 +2052,13 @@ class ColumnarCodePlanExecutor {
                 throw new InvalidOperationException(schemaName + " ldobj requires an exact managed address to its value type.")
             }
             state.Push(targetType, false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
+        } else if opCodeValue == ColumnarCodePlanContract.Stobj() {
+            targetType := plan.Types[operandIndex]
+            value := state.Pop()
+            address := state.Pop()
+            if targetType.IsByRef || targetType.FullName == "System.Void" || targetType.IsGenericTypeDefinition || value.IsAddress || !IsStackCompatible(targetType, value.ValueType, value.ValueKind, value.LiteralKnown, value.LiteralValue) || !address.IsAddress || address.ValueKind != ColumnarCodePlanStackValueKind.Exact() || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(targetType, address.ValueType) {
+                throw new InvalidOperationException(schemaName + " stobj requires a compatible value and an exact managed address to its storage type.")
+            }
         } else if opCodeValue == ColumnarCodePlanContract.Br() {
             return
         } else if opCodeValue == ColumnarCodePlanContract.Brfalse() {
@@ -2039,13 +2088,20 @@ class ColumnarCodePlanExecutor {
             } else if IsExactPrimitiveAddOperand(left, typeof(double)) && IsExactPrimitiveAddOperand(right, typeof(double)) {
                 resultType = typeof(double)
             } else {
-                throw new InvalidOperationException(schemaName + " add requires an Int32-promotable pair or exact matching " + "Int64, UInt32, UInt64, Single, or Double operands.")
+                enumSum := EnumArithmeticResultType(left, right, true, 0)
+                if enumSum == null {
+                    throw new InvalidOperationException(schemaName + " add requires an Int32-promotable pair or exact matching " + "Int64, UInt32, UInt64, Single, or Double operands.")
+                }
+                resultType = enumSum
             }
             state.Push(resultType, false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Sub() || opCodeValue == ColumnarCodePlanContract.Mul() {
             right := state.Pop()
             left := state.Pop()
             resultType := BinaryArithmeticResultType(left, right)
+            if resultType == null && opCodeValue == ColumnarCodePlanContract.Sub() {
+                resultType = EnumArithmeticResultType(left, right, false, 0)
+            }
             if resultType == null {
                 throw new InvalidOperationException(schemaName + " sub/mul requires an Int32-promotable pair or exact matching " + "Int64, UInt32, UInt64, Single, or Double operands.")
             }
@@ -2111,6 +2167,9 @@ class ColumnarCodePlanExecutor {
             right := state.Pop()
             left := state.Pop()
             resultType := BinarySignedOverflowResultType(left, right)
+            if resultType == null && opCodeValue != ColumnarCodePlanContract.MulOvf() {
+                resultType = EnumArithmeticResultType(left, right, opCodeValue == ColumnarCodePlanContract.AddOvf(), 1)
+            }
             if resultType == null {
                 throw new InvalidOperationException(schemaName + " checked signed arithmetic requires an Int32-promotable pair or an " + "exact matching Int64 pair.")
             }
@@ -2119,6 +2178,9 @@ class ColumnarCodePlanExecutor {
             right := state.Pop()
             left := state.Pop()
             resultType := BinaryUnsignedOverflowResultType(left, right)
+            if resultType == null && opCodeValue != ColumnarCodePlanContract.MulOvfUn() {
+                resultType = EnumArithmeticResultType(left, right, opCodeValue == ColumnarCodePlanContract.AddOvfUn(), 2)
+            }
             if resultType == null {
                 throw new InvalidOperationException(schemaName + " checked unsigned arithmetic requires an exact matching UInt32 or " + "UInt64 pair.")
             }
@@ -2157,7 +2219,7 @@ class ColumnarCodePlanExecutor {
             left := state.Pop()
             boolZero := !left.IsAddress && !right.IsAddress && left.ValueKind == ColumnarCodePlanStackValueKind.Exact() && left.ValueType == typeof(bool) && right.ValueKind == ColumnarCodePlanStackValueKind.LiteralI4() && right.LiteralKnown && right.LiteralValue == 0
             if !boolZero && !IsEqualityComparablePair(left, right) {
-                throw new InvalidOperationException(schemaName + " ceq requires exact Boolean and literal zero operands or an " + "Int32-promotable, Int64, UInt32, UInt64, Single, or Double pair.")
+                throw new InvalidOperationException(schemaName + " ceq requires exact Boolean and literal zero operands, an " + "Int32-promotable, Int64, UInt32, UInt64, Single, or Double pair, or an exact enum pair.")
             }
             state.Push(typeof(bool), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.LdindRef() {
@@ -2188,6 +2250,14 @@ class ColumnarCodePlanExecutor {
                 throw new InvalidOperationException(schemaName + " conv.r4 requires an exact int-promotable or Int64 scalar.")
             }
             state.Push(typeof(float), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            // conv.r.un reads only an integer slot, and only the unsigned ones mean anything else
+            // under it: a signed source would change value, so the schema admits uint and ulong.
+            value := state.Pop()
+            if value.IsAddress || value.ValueKind != ColumnarCodePlanStackValueKind.Exact() || (value.ValueType != typeof(uint) && value.ValueType != typeof(ulong)) {
+                throw new InvalidOperationException(schemaName + " conv.r.un requires an exact UInt32 or UInt64 scalar.")
+            }
+            state.Push(typeof(double), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.ConvR8() {
             value := state.Pop()
             if value.IsAddress || !CanWidenToR8(value.ValueType, value.ValueKind) {
@@ -2326,6 +2396,10 @@ class ColumnarCodePlanExecutor {
             throw new InvalidOperationException(schemaName + " call cannot target an abstract method.")
         }
         receiver: ColumnarCodePlanStackNode? = null
+        constrainedReceiverType: Type? = null
+        if operationIndex > 0 && plan.OperationKinds[operationIndex - 1] == ColumnarCodePlanContract.EmitInstructionOperation() && plan.OpCodeValues[operationIndex - 1] == ColumnarCodePlanContract.Constrained() && plan.OperandKinds[operationIndex - 1] == ColumnarCodePlanContract.TypeOperand() {
+            constrainedReceiverType = plan.Types[plan.OperandIndices[operationIndex - 1]]
+        }
 
         if usesDeclaredSignature {
             parameters := plan.MethodParameterTypes[methodIndex]
@@ -2340,7 +2414,11 @@ class ColumnarCodePlanExecutor {
             if !isStatic {
                 selectedReceiver := state.Pop()
                 receiver = selectedReceiver
-                ValidateReceiver(declaringType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, schemaName)
+                if constrainedReceiverType != null {
+                    ValidateConstrainedReceiver(plan, declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
+                } else {
+                    ValidateReceiver(declaringType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, schemaName)
+                }
             }
             declaredReturnType := plan.MethodReturnTypes[methodIndex]
             ApplyMethodReturn(plan, operationIndex, declaredReturnType, isStatic, method.Name, parameters.Length, method.IsSpecialName, receiver, state, schemaName)
@@ -2363,7 +2441,11 @@ class ColumnarCodePlanExecutor {
         if !isStatic {
             selectedReceiver := state.Pop()
             receiver = selectedReceiver
-            ValidateReceiver(declaringType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, schemaName)
+            if constrainedReceiverType != null {
+                ValidateConstrainedReceiver(plan, declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
+            } else {
+                ValidateReceiver(declaringType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, schemaName)
+            }
         }
         returnType := ResolveMemberSignatureType(signatureMethod.ReturnType, declaringArguments, methodParameterDefinitions, genericArguments, schemaName)
         ApplyMethodReturn(plan, operationIndex, returnType, isStatic, method.Name, parameters.Length, method.IsSpecialName, receiver, state, schemaName)
@@ -2427,6 +2509,14 @@ class ColumnarCodePlanExecutor {
             if ownerFragment != 0 || !IsVoidType(plan.FragmentResultTypes[ownerFragment]) {
                 throw new InvalidOperationException(schemaName + " void calls must be the root result or preserve an enclosing value.")
             }
+            return
+        }
+        if returnType.IsByRef {
+            elementType := returnType.GetElementType()
+            if elementType == null || elementType.IsByRef || elementType.IsPointer {
+                throw new InvalidOperationException(schemaName + " method ref return must address a supported storage type.")
+            }
+            state.Push(elementType, true, ColumnarCodePlanStackValueKind.Exact(), false, 0)
             return
         }
         state.Push(returnType, false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
@@ -2684,6 +2774,36 @@ class ColumnarCodePlanExecutor {
         } else if isAddress || !IsStackCompatible(expectedType, actualType, actualKind, false, 0) {
             throw new InvalidOperationException(schemaName + " reference receiver for '" + memberName + "' does not match its declaring type.")
         }
+    }
+
+    // constrained. callvirt receives the address of the exact type named by the prefix. The
+    // declaring type remains the selected method's owner (for example System.Object), while the
+    // generic receiver's constraints prove that the selected owner is available on that type.
+    static func ValidateConstrainedReceiver(plan: ColumnarCodePlan, expectedType: Type, constrainedType: Type, actualType: Type, isAddress: bool, actualKind: int, memberName: string, opCodeValue: short, schemaName: string) {
+        ownerAvailable := expectedType == typeof(object) || ReferenceAssignableFrom(expectedType, constrainedType) || DeclaredConstraintProvides(plan, constrainedType, expectedType)
+        if opCodeValue != ColumnarCodePlanContract.Callvirt() || actualKind != ColumnarCodePlanStackValueKind.Exact() || !isAddress || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(constrainedType, actualType) || !ownerAvailable {
+            throw new InvalidOperationException(schemaName + " constrained receiver for '" + memberName + "' must be an exact managed address whose constraints provide the method's declaring type.")
+        }
+    }
+
+    // While the generic parameter is still a builder, reflection cannot walk its constraints, so the
+    // owner check uses the declared constraints the planner recorded for it: the method's declaring
+    // type must be one of them, or a type that one of them converts to.
+    static func DeclaredConstraintProvides(plan: ColumnarCodePlan, constrainedType: Type, expectedType: Type): bool {
+        if !constrainedType.IsGenericParameter {
+            return false
+        }
+        index := 0
+        while index < plan.ConstraintProofCount {
+            if Object.ReferenceEquals(plan.ConstraintProofParameters[index], constrainedType) {
+                constraint := plan.ConstraintProofConstraints[index]
+                if ReferenceAssignableFrom(expectedType, constraint) || ColumnarReferenceConversionFacts.RuntimeInterfaceEqualsOrExtends(constraint, expectedType) {
+                    return true
+                }
+            }
+            index += 1
+        }
+        return false
     }
 
     static func ApplyArrayElementLoad(opCodeValue: short, requestedType: Type, hasRequestedType: bool, state: ColumnarCodePlanStackState, schemaName: string) {
@@ -3008,6 +3128,68 @@ class ColumnarCodePlanExecutor {
         return ColumnarNumericFacts.IsBitwiseEnum(left.ValueType)
     }
 
+    // C#'S ENUM ADDITION AND SUBTRACTION, AS STACK SHAPES: `E + U` and `U + E` leave an E, `E - U`
+    // leaves an E, and `E - E` leaves U. The CLR carries an enum as its underlying value, so the
+    // instruction is the underlying type's own and only the RESULT type reads through the enum. Only
+    // the 32- and 64-bit underlying types are shapes: a narrower one must be brought back to its own
+    // width after the instruction, which a plan cannot express while keeping the enum type, so the
+    // primitive binary planner never selects it. `sign` is 1 when the instruction is a checked SIGNED
+    // one and 2 when it is a checked UNSIGNED one, and the underlying type must agree; 0 admits both.
+    static func EnumArithmeticResultType(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode, isAdd: bool, sign: int): Type? {
+        leftUnderlying := StackEnumUnderlyingType(left)
+        rightUnderlying := StackEnumUnderlyingType(right)
+        underlying := leftUnderlying
+        if underlying == null {
+            underlying = rightUnderlying
+        }
+        if underlying == null {
+            return null
+        }
+        unsigned := underlying == typeof(uint) || underlying == typeof(ulong)
+        if (sign == 1 && unsigned) || (sign == 2 && !unsigned) {
+            return null
+        }
+        if leftUnderlying != null && rightUnderlying != null {
+            if isAdd || !IsExactBitwiseEnumPair(left, right) {
+                return null
+            }
+            return underlying
+        }
+        if leftUnderlying != null {
+            if !IsEnumStackOperand(right, underlying) {
+                return null
+            }
+            return left.ValueType
+        }
+        if !isAdd || !IsEnumStackOperand(left, underlying) {
+            return null
+        }
+        return right.ValueType
+    }
+
+    // An exact enum value whose underlying type is one the planner computes enum arithmetic in.
+    static func StackEnumUnderlyingType(value: ColumnarCodePlanStackNode): Type? {
+        if value.IsAddress || value.ValueKind != ColumnarCodePlanStackValueKind.Exact() {
+            return null
+        }
+        underlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(value.ValueType)
+        if underlying == typeof(int) || underlying == typeof(uint) || underlying == typeof(long) || underlying == typeof(ulong) {
+            return underlying
+        }
+        return null
+    }
+
+    // The integral side of enum arithmetic, already in the enum's stack form.
+    static func IsEnumStackOperand(value: ColumnarCodePlanStackNode, underlying: Type): bool {
+        if value.IsAddress {
+            return false
+        }
+        if underlying == typeof(int) || underlying == typeof(uint) {
+            return IsIntPromotableAddOperand(value) || IsExactPrimitiveAddOperand(value, typeof(uint))
+        }
+        return (value.ValueType == typeof(long) || value.ValueType == typeof(ulong)) && (value.ValueKind == ColumnarCodePlanStackValueKind.Exact() || value.ValueKind == ColumnarCodePlanStackValueKind.I8Slot())
+    }
+
     // Checked signed add/sub/mul overflow admit an Int32-promotable pair or an exact Int64 pair.
     static func BinarySignedOverflowResultType(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode): Type? {
         if IsIntPromotablePair(left, right) {
@@ -3051,23 +3233,48 @@ class ColumnarCodePlanExecutor {
 
     // Signed cgt/clt admit an Int32-promotable pair or an exact long/float/double pair.
     static func IsSignedComparablePair(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode): bool {
-        return IsIntPromotablePair(left, right) || IsExactPrimitivePair(left, right, typeof(long)) || IsExactPrimitivePair(left, right, typeof(float)) || IsExactPrimitivePair(left, right, typeof(double))
+        return IsIntPromotablePair(left, right) || IsExactPrimitivePair(left, right, typeof(long)) || IsExactPrimitivePair(left, right, typeof(float)) || IsExactPrimitivePair(left, right, typeof(double)) || IsExactOrderedEnumPair(left, right, false)
     }
 
-    // Unsigned cgt.un/clt.un admit only an exact matching UInt32 or UInt64 pair.
+    // Unsigned cgt.un/clt.un admit only an exact matching UInt32 or UInt64 pair, or one enum whose
+    // underlying type is one of those two.
     static func IsUnsignedComparablePair(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode): bool {
-        return IsExactPrimitivePair(left, right, typeof(uint)) || IsExactPrimitivePair(left, right, typeof(ulong))
+        return IsExactPrimitivePair(left, right, typeof(uint)) || IsExactPrimitivePair(left, right, typeof(ulong)) || IsExactOrderedEnumPair(left, right, true)
     }
 
-    // ceq admits an Int32-promotable pair, an exact matching long/uint/ulong/float/double pair, or
-    // an exact Boolean pair (`a == b` over two Booleans compares their shared Int32 slot), in
-    // addition to the retained exact-Boolean-versus-literal-zero form.
+    // One enum on both sides, ordered by the instruction its UNDERLYING type orders with: the
+    // primitive binary planner selects cgt/clt for a signed underlying type and cgt.un/clt.un for
+    // `uint`/`ulong`, and this is the stack-shape half of that same choice.
+    static func IsExactOrderedEnumPair(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode, unsigned: bool): bool {
+        if !IsExactBitwiseEnumPair(left, right) {
+            return false
+        }
+        underlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(left.ValueType)
+        unsignedUnderlying := underlying == typeof(uint) || underlying == typeof(ulong)
+        return unsignedUnderlying == unsigned
+    }
+
+    // ceq admits an Int32-promotable pair, an exact matching long/uint/ulong/float/double pair, an
+    // exact enum pair, or an exact Boolean pair (`a == b` over two Booleans compares their shared
+    // Int32 slot), in addition to exact reference pairs, which include a target-typed null comparison.
     static func IsEqualityComparablePair(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode): bool {
-        return IsIntPromotablePair(left, right) || IsExactPrimitivePair(left, right, typeof(long)) || IsExactPrimitivePair(left, right, typeof(uint)) || IsExactPrimitivePair(left, right, typeof(ulong)) || IsExactPrimitivePair(left, right, typeof(float)) || IsExactPrimitivePair(left, right, typeof(double)) || IsExactPrimitivePair(left, right, typeof(bool))
+        referencePair := !left.IsAddress && !right.IsAddress && left.ValueKind == ColumnarCodePlanStackValueKind.Exact() && right.ValueKind == ColumnarCodePlanStackValueKind.Exact() && !left.ValueType.IsValueType && !right.ValueType.IsValueType && left.ValueType != typeof(string) && right.ValueType != typeof(string) && !left.ValueType.IsGenericParameter && !right.ValueType.IsGenericParameter && RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(left.ValueType, right.ValueType)
+        return referencePair || IsIntPromotablePair(left, right) || IsExactPrimitivePair(left, right, typeof(long)) || IsExactPrimitivePair(left, right, typeof(uint)) || IsExactPrimitivePair(left, right, typeof(ulong)) || IsExactPrimitivePair(left, right, typeof(float)) || IsExactPrimitivePair(left, right, typeof(double)) || IsExactPrimitivePair(left, right, typeof(bool)) || IsExactEnumPair(left, right)
     }
 
+    static func IsExactEnumPair(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode): bool {
+        return !left.IsAddress && !right.IsAddress && left.ValueKind == ColumnarCodePlanStackValueKind.Exact() && right.ValueKind == ColumnarCodePlanStackValueKind.Exact() && RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(left.ValueType, right.ValueType) && RuntimeTypeShapeFacts.IsEnumType(left.ValueType)
+    }
+
+    // An Int64 slot's signedness is decided by where it lands: a `long`, a `ulong`, or an enum backed
+    // by one of them, which the CLR carries as exactly that slot (`IOControlCode.AbsorbRouterAlert` is
+    // an `ldc.i8`), just as a literal I4 lands in an `int`-backed enum.
     static func IsI8Destination(expectedType: Type): bool {
-        return expectedType == typeof(long) || expectedType == typeof(ulong)
+        if ColumnarAttributeBlobWriter.IsUnbakedBuilderType(expectedType) {
+            return false
+        }
+        storage := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(expectedType) ?? expectedType
+        return storage.FullName == "System.Int64" || storage.FullName == "System.UInt64"
     }
 
     // Reflection.Emit creates fresh SymbolType and TypeBuilderInstantiation wrappers

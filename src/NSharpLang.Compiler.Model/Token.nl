@@ -159,8 +159,15 @@ enum TokenType {
     Allow,
     Stackalloc,
     Unsafe,
-    Scoped
+    Scoped,
+    PercentAssign,
+    BitwiseAndAssign,
+    BitwiseOrAssign,
+    BitwiseXorAssign,
+    LeftShiftAssign,
+    RightShiftAssign
 }
+// The remaining compound assignments, appended so every earlier token keeps its ordinal.
 
 class Token {
     typeValue: TokenType

@@ -3,7 +3,9 @@ namespace NSharpLang.Compiler.Columnar
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Runtime.ExceptionServices
 import System.Threading
+import NSharpLang.Compiler
 
 
 // Materializes the parser kernels' flat output columns into the durable program-input model used by
@@ -414,7 +416,9 @@ sealed class ColumnarProgramInputBuilder {
             ColumnarDeclineTrace.Append(outcome.Declines)
             failure := outcome.Failure
             if failure != null {
-                throw failure
+                // Only a fatal or cancellation exception is carried out of a worker; it is rethrown
+                // with the worker's own stack.
+                ExceptionDispatchInfo.Capture(failure).Throw()
             }
             built := outcome.Program
             if !outcome.Built || built == null {
@@ -458,10 +462,9 @@ sealed class ColumnarProgramInputBuilder {
             ColumnarDeclineTrace.SetSourceFileId(sourceFileId)
             try {
                 fileProgram: ColumnarProgramInput = null
-                if !TryBuild(sources[i], out fileProgram) {
+                if !TryBuildFile(sources[i], sourceFileId, out fileProgram) {
                     return false
                 }
-                ColumnarProgramInput.AssignSourceFileId(fileProgram, sourceFileId)
                 programs[i] = fileProgram
             } finally {
                 ColumnarDeclineTrace.ClearSourceFileId()
@@ -506,7 +509,9 @@ sealed class ColumnarProgramInputBuilder {
             ColumnarDeclineTrace.Append(outcome.Declines)
             failure := outcome.Failure
             if failure != null {
-                throw failure
+                // Only a fatal or cancellation exception is carried out of a worker; it is rethrown
+                // with the worker's own stack.
+                ExceptionDispatchInfo.Capture(failure).Throw()
             }
             built := outcome.Program
             if !outcome.Built || built == null {
@@ -517,6 +522,64 @@ sealed class ColumnarProgramInputBuilder {
         }
 
         return true
+    }
+
+    // THE PARSE STAGE'S FAULT BOUNDARY: one file's columnar parse. A shape the kernels cannot model
+    // DECLINES inside `TryBuild`; an EXCEPTION out of it is a bug in the parser, and is recorded as an
+    // internal compiler error of the parse stage (`CompilerFault`) with its type and whole stack, so the
+    // report names the stage that failed rather than the code generator the emission thread's own
+    // boundary would have blamed. Fatal and cancellation exceptions are not converted.
+    private static func TryBuildFile(source: string, sourceFileId: int, out program: ColumnarProgramInput): bool {
+        program = null
+        ColumnarDeclineTrace.LeaveParseDeclaration(null)
+        ColumnarDeclineTrace.TakeFaultedParseDeclaration()
+        try {
+            built: ColumnarProgramInput = null
+            if !TryBuild(source, out built) {
+                return false
+            }
+            ColumnarProgramInput.AssignSourceFileId(built, sourceFileId)
+            program = built
+            return true
+        } catch ex: Exception {
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            spanStart := -1
+            spanLength := 0
+            memberName := ""
+            declaration := ColumnarDeclineTrace.TakeFaultedParseDeclaration()
+            if declaration != null {
+                spanStart = declaration.Start
+                spanLength = declaration.Length
+                memberName = declaration.Name
+            }
+            ColumnarDeclineTrace.RecordFault(CompilerFault.FromException(CompilerFault.ParseStage, memberName, ex), spanStart, spanLength)
+            return false
+        } finally {
+            ColumnarDeclineTrace.LeaveParseDeclaration(null)
+        }
+    }
+
+    // Track the declaration's source name and start while the parser is working in it.
+    private static func EnterOwnedParseDeclaration(cs: int[], cv: int[], n: int, index: int, ownerName: string): ColumnarParseDeclaration? {
+        if index < 0 || index >= n {
+            return ColumnarDeclineTrace.EnterParseDeclaration(-1, 0, ownerName)
+        }
+        return ColumnarDeclineTrace.EnterParseDeclaration(cs[index], cv[index], ownerName)
+    }
+
+    // The test seam (`CompilerFaultInjection`) at every declaration parse scope, keyed by the scope's
+    // name; it throws from inside the scope, as a real parser fault there would.
+    private static func ThrowInjectedParseFault(): void {
+        declaration := ColumnarDeclineTrace.CurrentParseDeclaration()
+        if declaration == null {
+            return
+        }
+        injected := CompilerFaultInjection.Fault(CompilerFault.ParseStage, declaration.Name)
+        if injected != null {
+            throw injected
+        }
     }
 
     // `workers` threads on wide stacks, each taking queued file indices until the queue is empty.
@@ -548,13 +611,14 @@ sealed class ColumnarProgramInputBuilder {
             ColumnarDeclineTrace.SetSourceFileId(sourceFileId)
             try {
                 fileProgram: ColumnarProgramInput = null
-                if TryBuild(work.Sources[next], out fileProgram) {
-                    ColumnarProgramInput.AssignSourceFileId(fileProgram, sourceFileId)
+                if TryBuildFile(work.Sources[next], sourceFileId, out fileProgram) {
                     work.Outcomes[next] = new ColumnarFileBuildOutcome(true, fileProgram, ColumnarDeclineTrace.Snapshot(), null, false)
                 } else {
                     work.Outcomes[next] = new ColumnarFileBuildOutcome(false, null, ColumnarDeclineTrace.Snapshot(), null, false)
                 }
             } catch ex: Exception {
+                // Only a fatal or cancellation exception reaches here (`TryBuildFile` records every
+                // other one as a parse fault); the merging thread rethrows it with its stack intact.
                 work.Outcomes[next] = new ColumnarFileBuildOutcome(false, null, ColumnarDeclineTrace.Snapshot(), ex, false)
             } finally {
                 ColumnarDeclineTrace.ClearSourceFileId()
@@ -718,7 +782,30 @@ sealed class ColumnarProgramInputBuilder {
         return ColumnarSourceAttributes.Read(source, ck, cs, cv, entry[0])
     }
 
+    // The declaration's parse scope (`ColumnarDeclineTrace.EnterParseDeclaration`), so a parse-stage
+    // fault inside it names the declaration and its position.
     private static func TryParseColumnarTestAt(ck: int[], cs: int[], cv: int[], n: int, testIndex: int, source: string, out input: ColumnarTestInput): bool {
+        name := "test"
+        if testIndex >= 0 && testIndex + 1 < n {
+            descriptionStart := cs[testIndex + 1]
+            descriptionLength := cv[testIndex + 1]
+            if descriptionStart >= 0 && descriptionLength > 1 && descriptionStart + descriptionLength <= source.Length && source[descriptionStart] == '"' {
+                name = "test " + StringLiteralDecoder.Decode(source.Substring(descriptionStart, descriptionLength), false)
+            }
+        }
+        previous := EnterOwnedParseDeclaration(cs, cv, n, testIndex, name)
+        try {
+            ThrowInjectedParseFault()
+            return TryParseColumnarTestAtCore(ck, cs, cv, n, testIndex, source, out input)
+        } catch {
+            ColumnarDeclineTrace.NoteParseFault()
+            throw
+        } finally {
+            ColumnarDeclineTrace.LeaveParseDeclaration(previous)
+        }
+    }
+
+    private static func TryParseColumnarTestAtCore(ck: int[], cs: int[], cv: int[], n: int, testIndex: int, source: string, out input: ColumnarTestInput): bool {
         input = null
         cap := ColumnarTestDeclarationScratchCapacity(source, ck, cs, cv, n, testIndex)
         bk := new int[](cap)
@@ -758,9 +845,10 @@ sealed class ColumnarProgramInputBuilder {
 
         description := ColumnarTestCaseLabel(source, result)
         bodyNodes := BuildTrimmedNodeTable(bk, bvs, bvl, bcs, bcc, bci, bss, bsl, bodyNodeCount)
+        asyncTestBody := ColumnarTestBodyHasSuspension(bodyNodes, bodyRoot)
         body := new ColumnarFunctionInput(
             "test " + description,
-            "void",
+            asyncTestBody ? "Task" : "void",
             System.Array.Empty<string>(),
             System.Array.Empty<string>(),
             bodyNodes,
@@ -773,7 +861,7 @@ sealed class ColumnarProgramInputBuilder {
             null,
             null,
             null,
-            false,
+            asyncTestBody,
             0,
             0,
             false,
@@ -782,6 +870,29 @@ sealed class ColumnarProgramInputBuilder {
         )
         input = new ColumnarTestInput(description, body, ColumnarTestSourceAttributes(ck, cs, cv, n, testIndex, source))
         return true
+    }
+
+    // A test block is async only when its own body has a suspension construct. That keeps the
+    // established void test method shape for ordinary tests, while `await`, `await using`, and
+    // `await foreach` use the same Task state-machine path as async functions.
+    private static func ColumnarTestBodyHasSuspension(nodes: ColumnarNodeTable, node: int): bool {
+        kind := nodes.Kind(node)
+        if kind == ColumnarExpressionNodeKind.AwaitExpression || kind == ColumnarStatementNodeKind.AwaitForeachStatement || kind == ColumnarStatementNodeKind.AwaitUsingStatement {
+            return true
+        }
+        // A nested lambda or local function owns its own state machine. Its awaits do not make the
+        // containing test method asynchronous unless the test body itself awaits the callable.
+        if ColumnarLambdaNodeFacts.IsLambda(kind) || kind == ColumnarStatementNodeKind.LocalFunctionDeclaration {
+            return false
+        }
+        child := 0
+        while child < nodes.ChildCount(node) {
+            if ColumnarTestBodyHasSuspension(nodes, nodes.Child(node, child)) {
+                return true
+            }
+            child += 1
+        }
+        return false
     }
 
     private static func TryTokenizeColumnarSource(source: string, out tokens: ColumnarTokenizedSource): bool {
@@ -828,23 +939,29 @@ sealed class ColumnarProgramInputBuilder {
         cs := tokens.Starts
         cv := tokens.ValueLengths
         n := tokens.Count
+        declarationTokens := new ParserDeclarationTokenTable(ck, cs, cv)
         fi := 0
         while fi < funcIndexCount {
             modifierFlags := ColumnarFunctionModifierFlagsForGenerator(funcGeneratorFlags[fi])
+            funcIndex := funcIndices[fi]
+            nativeImport := ColumnarHasNativeImportAttribute(source, declarationTokens, funcIndex)
+            if nativeImport {
+                modifierFlags = modifierFlags | ColumnarFunctionModifierFlags.NativeImportModifierFlag()
+            }
             input: ColumnarFunctionInput = null
             if !TryParseColumnarFunctionAt(
                 ck,
                 cs,
                 cv,
                 n,
-                funcIndices[fi],
+                funcIndex,
                 source,
                 out input,
-                false,
+                nativeImport,
                 funcAsyncFlags[fi] == 1,
                 false,
                 modifierFlags,
-                false,
+                nativeImport,
                 false
             ) {
                 return DeclineAtToken(ColumnarParseDeclines.FunctionDeclaration, cs, cv, funcIndices[fi], "")
@@ -1091,6 +1208,7 @@ sealed class ColumnarProgramInputBuilder {
                         structName
                     )
                 }
+                methodInput.SourceDeclarationStart = cs[outMethodFuncIndices[m]]
                 methods.Add(methodInput)
                 m = m + 1
             }
@@ -1100,7 +1218,7 @@ sealed class ColumnarProgramInputBuilder {
             c := 0
             while c < ctorCount {
                 ctorInput: ColumnarConstructorInput = null
-                if !TryParseColumnarConstructorAt(ck, cs, cv, n, outCtorIndices[c], source, out ctorInput) {
+                if !TryParseColumnarConstructorAt(ck, cs, cv, n, outCtorIndices[c], source, structName, out ctorInput) {
                     return DeclineAtToken(
                         ColumnarParseDeclines.StructConstructor,
                         cs,
@@ -1140,6 +1258,14 @@ sealed class ColumnarProgramInputBuilder {
                         structName
                     )
                 }
+                propInput.SourceDeclarationStart = cs[outPropIndices[pr]]
+                propertyFlags := outPropStaticFlags[pr]
+                propInput.InheritanceKind = ColumnarAutoPropertyEmitter.InheritanceKindOf(
+                    ColumnarStructPropertyFlagIsVirtual(propertyFlags),
+                    ColumnarStructPropertyFlagIsAbstract(propertyFlags),
+                    ColumnarStructPropertyFlagIsOverride(propertyFlags),
+                    ColumnarStructPropertyFlagIsSealed(propertyFlags)
+                )
                 properties.Add(propInput)
                 pr = pr + 1
             }
@@ -1331,7 +1457,29 @@ sealed class ColumnarProgramInputBuilder {
         return true
     }
 
+    // The declaration's parse scope (`ColumnarDeclineTrace.EnterParseDeclaration`), so a parse-stage
+    // fault inside it names the declaration and its position.
     private static func TryParseColumnarFunctionAt(ck: int[], cs: int[], cv: int[], n: int, funcIndex: int, source: string, out input: ColumnarFunctionInput, isStatic: bool = false, isAsync: bool = false, isLocalFunction: bool = false, modifierFlags: int = 0, isBodylessNativeImport: bool = false, isBodylessAbstract: bool = false): bool {
+        namePrefix := ""
+        enclosing := ColumnarDeclineTrace.CurrentParseDeclaration()
+        if isLocalFunction && enclosing != null && enclosing.Name.Length > 0 {
+            namePrefix = enclosing.Name + "."
+        }
+        tokens := new ColumnarStructTokenTable(ck, cs, cv, n)
+        name := ColumnarStructMethodMemberNameText(source, tokens, funcIndex)
+        previous := EnterOwnedParseDeclaration(cs, cv, n, funcIndex, namePrefix + name)
+        try {
+            ThrowInjectedParseFault()
+            return TryParseColumnarFunctionAtCore(ck, cs, cv, n, funcIndex, source, out input, isStatic, isAsync, isLocalFunction, modifierFlags, isBodylessNativeImport, isBodylessAbstract)
+        } catch {
+            ColumnarDeclineTrace.NoteParseFault()
+            throw
+        } finally {
+            ColumnarDeclineTrace.LeaveParseDeclaration(previous)
+        }
+    }
+
+    private static func TryParseColumnarFunctionAtCore(ck: int[], cs: int[], cv: int[], n: int, funcIndex: int, source: string, out input: ColumnarFunctionInput, isStatic: bool, isAsync: bool, isLocalFunction: bool, modifierFlags: int, isBodylessNativeImport: bool, isBodylessAbstract: bool): bool {
         input = null
         cap := ColumnarDeclarationScratchCapacity(ck, n, funcIndex)
         // The two bodyless member shapes read the SAME way: parse the signature, and never look for
@@ -1623,6 +1771,7 @@ sealed class ColumnarProgramInputBuilder {
         )
         parsedInput.SourceAttributes = ColumnarSourceAttributes.Read(source, ck, cs, cv, funcIndex)
         parsedInput.ParameterSourceAttributes = ColumnarSourceAttributes.ReadParameters(source, ck, cs, cv, funcIndex, paramNames.Length)
+        parsedInput.IsExtensionMethod = HasExtensionReceiverParameter(source, ck, cs, cv, n, funcIndex)
         input = parsedInput
 
         localFunctionCount := result[8]
@@ -1638,9 +1787,8 @@ sealed class ColumnarProgramInputBuilder {
         lf := 0
         while lf < localFunctionCount {
             localFn: ColumnarFunctionInput = null
-            // `async func` before the local function's own `func` keyword (token kind 68). The body
-            // planner does not host an async local function, and recording the word is what lets the
-            // emitter decline by NAME instead of reporting the unwrapped return type it produces.
+            // `async func` before the local function's own `func` keyword (token kind 68). This
+            // preserves the modifier for async-local state-machine realization and diagnostics.
             localFunctionIsAsync := localFunctionTokenIndices[lf] > 0 && ck[localFunctionTokenIndices[lf] - 1] == 68
             if !TryParseColumnarFunctionAt(
                 ck,
@@ -1674,7 +1822,38 @@ sealed class ColumnarProgramInputBuilder {
         return true
     }
 
-    private static func TryParseColumnarConstructorAt(ck: int[], cs: int[], cv: int[], n: int, ctorIndex: int, source: string, out input: ColumnarConstructorInput): bool {
+    // Signature projection carries parameter types and modifiers; the CLR emitter also needs to
+    // know whether parameter zero is the extension receiver. Read the marker from the same token
+    // stream after the declaration's opening parenthesis.
+    private static func HasExtensionReceiverParameter(source: string, kinds: int[], starts: int[], valueLengths: int[], count: int, funcIndex: int): bool {
+        index := funcIndex
+        while index < count && kinds[index] != ColumnarTokenKindFacts.LeftParenKind {
+            index = index + 1
+        }
+        if index + 1 >= count || source == null {
+            return false
+        }
+
+        receiverIndex := index + 1
+        return ParserDeclarationTokenTextEquals(source, starts[receiverIndex], valueLengths[receiverIndex], "this")
+    }
+
+    // The declaration's parse scope (`ColumnarDeclineTrace.EnterParseDeclaration`), so a parse-stage
+    // fault inside it names the declaration and its position.
+    private static func TryParseColumnarConstructorAt(ck: int[], cs: int[], cv: int[], n: int, ctorIndex: int, source: string, ownerName: string, out input: ColumnarConstructorInput): bool {
+        previous := EnterOwnedParseDeclaration(cs, cv, n, ctorIndex, ownerName)
+        try {
+            ThrowInjectedParseFault()
+            return TryParseColumnarConstructorAtCore(ck, cs, cv, n, ctorIndex, source, out input)
+        } catch {
+            ColumnarDeclineTrace.NoteParseFault()
+            throw
+        } finally {
+            ColumnarDeclineTrace.LeaveParseDeclaration(previous)
+        }
+    }
+
+    private static func TryParseColumnarConstructorAtCore(ck: int[], cs: int[], cv: int[], n: int, ctorIndex: int, source: string, out input: ColumnarConstructorInput): bool {
         input = null
         cap := ColumnarDeclarationScratchCapacity(ck, n, ctorIndex) * 4
         paramNameTexts := new string[](cap)
@@ -1847,7 +2026,24 @@ sealed class ColumnarProgramInputBuilder {
         return true
     }
 
+    // The declaration's parse scope (`ColumnarDeclineTrace.EnterParseDeclaration`), so a parse-stage
+    // fault inside it names the declaration and its position.
     private static func TryParseColumnarPropertyAt(ck: int[], cs: int[], cv: int[], n: int, propIndex: int, source: string, out input: ColumnarPropertyInput, isStatic: bool = false, hasMsBuildRequiredAttribute: bool = false, hasMsBuildOutputAttribute: bool = false, isRequired: bool = false, isInitOnly: bool = false): bool {
+        tokens := new ColumnarStructTokenTable(ck, cs, cv, n)
+        propertyName := ColumnarStructPropertyMemberNameText(source, tokens, propIndex)
+        previous := EnterOwnedParseDeclaration(cs, cv, n, propIndex, propertyName)
+        try {
+            ThrowInjectedParseFault()
+            return TryParseColumnarPropertyAtCore(ck, cs, cv, n, propIndex, source, out input, isStatic, hasMsBuildRequiredAttribute, hasMsBuildOutputAttribute, isRequired, isInitOnly)
+        } catch {
+            ColumnarDeclineTrace.NoteParseFault()
+            throw
+        } finally {
+            ColumnarDeclineTrace.LeaveParseDeclaration(previous)
+        }
+    }
+
+    private static func TryParseColumnarPropertyAtCore(ck: int[], cs: int[], cv: int[], n: int, propIndex: int, source: string, out input: ColumnarPropertyInput, isStatic: bool, hasMsBuildRequiredAttribute: bool, hasMsBuildOutputAttribute: bool, isRequired: bool, isInitOnly: bool): bool {
         input = null
         cap := ColumnarDeclarationScratchCapacity(ck, n, propIndex)
         gk := new int[](cap)
@@ -1911,12 +2107,25 @@ sealed class ColumnarProgramInputBuilder {
         if getBodyNodeCount <= 0 || getBodyRoot < 0 || getBodyRoot >= getBodyNodeCount {
             return DeclineAtToken(ColumnarParseDeclines.PropertyGetterNodes, cs, cv, propIndex, propName)
         }
+        indexParamNames := System.Array.Empty<string>()
+        indexParamTypes := System.Array.Empty<string>()
+        declarationTokens := new ParserDeclarationTokenTable(ck, cs, cv)
+        if IsColumnarIndexerDeclaration(declarationTokens, n, propIndex) {
+            parameterType := new ParserDeclarationResultTable(new int[](2))
+            if ParseColumnarIndexerParameterCore(declarationTokens, n, propIndex, parameterType) < 0 {
+                return false
+            }
+
+            indexParamNames = [source.Substring(cs[propIndex + 3], cv[propIndex + 3])]
+            indexParamTypes = [ParserDeclarationCanonicalTypeText(source, parameterType.Values[0], parameterType.Values[1])]
+        }
+
         getterNodes := BuildTrimmedNodeTable(gk, gvs, gvl, gcs, gcc, gci, gss, gsl, getBodyNodeCount)
         getter := new ColumnarFunctionInput(
             "get_" + propName,
             propType,
-            System.Array.Empty<string>(),
-            System.Array.Empty<string>(),
+            indexParamNames,
+            indexParamTypes,
             getterNodes,
             getBodyRoot,
             false,
@@ -1947,11 +2156,20 @@ sealed class ColumnarProgramInputBuilder {
                 return DeclineAtToken(ColumnarParseDeclines.PropertySetterNodes, cs, cv, propIndex, propName)
             }
             setterNodes := BuildTrimmedNodeTable(stk, stvs, stvl, stcs, stcc, stci, stss, stsl, setBodyNodeCount)
+            setterNames := new string[](indexParamNames.Length + 1)
+            setterTypes := new string[](indexParamTypes.Length + 1)
+            if indexParamNames.Length != 0 {
+                setterNames[0] = indexParamNames[0]
+                setterTypes[0] = indexParamTypes[0]
+            }
+
+            setterNames[indexParamNames.Length] = "value"
+            setterTypes[indexParamTypes.Length] = propType
             setter = new ColumnarFunctionInput(
                 "set_" + propName,
                 "void",
-                ["value"],
-                [propType],
+                setterNames,
+                setterTypes,
                 setterNodes,
                 setBodyRoot,
                 false,
@@ -1980,8 +2198,10 @@ sealed class ColumnarProgramInputBuilder {
         // `[MethodImpl]` expresses.
         propertyAttributes := ColumnarSourceAttributes.Read(source, ck, cs, cv, propIndex)
         getter.SourceAttributes = propertyAttributes
+        getter.SourceMemberName = propName
         if setter != null {
             setter.SourceAttributes = propertyAttributes
+            setter.SourceMemberName = propName
         }
         parsedInput := new ColumnarPropertyInput(propName, propType, getter, setter, isStatic, 0, hasMsBuildRequiredAttribute, hasMsBuildOutputAttribute, isRequired, isInitOnly)
         parsedInput.VisibilityModifierFlags = VisibilityModifierFlagsBeforeDeclaration(ck, propIndex)

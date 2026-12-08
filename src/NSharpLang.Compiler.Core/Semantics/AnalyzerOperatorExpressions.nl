@@ -12,17 +12,13 @@ import NSharpLang.Compiler.Columnar
 // Each of them analyses ONE expression and differs only in what is in force around it, and the
 // difference is observable in every case:
 //   1  the ordinary walk, which leaves everything as it found it.
-//   2  the walk with the NULLABILITY FLOW TYPE preserved. Only the left operand of `??` takes it:
+//   2  the walk with the declared nullability preserved for `??` and comparisons against null:
 //      the whole question `??` asks is whether its left side can be null, and the flow type is
 //      exactly the fact that would have been narrowed away before the question was asked. It is
 //      preserved for the OPERAND alone: `Take(n) ?? ""` asks whether the call's result can be
 //      null, and the `n` passed to it is an ordinary read that the flow may narrow.
-//   3  the walk inside a FRESH BLOCK SCOPE with a named list of narrowings installed. Only the
-//      right operand of `&&` and `||` takes it, and only when the left operand proved something:
-//      `x != null && x.Length > 0` is the reason the right side of a conjunction sees a narrower
-//      `x` than the surrounding code does. The driver joins writes from this conditional walk with
-//      the state before the operator when the temporary scope closes. The owner asks for this kind
-//      ONLY when the list is non-empty, so the driver never decides whether a scope is wanted.
+//   3  the conditional right operand of `&&`, `||` or `??`. The driver installs any
+//      left-operand narrowings in a child scope and joins the evaluated and skipped paths.
 //
 // SEVEN KINDS RETIRED WHEN THE WRITE-TARGET FAMILY BECAME N#. Five of them were WRITE-TARGET REPORTS
 // and one was the QUESTION in front of them: they were steps only because the reports lived in
@@ -334,6 +330,9 @@ class AnalyzerOperatorExpressions {
                 state.ShiftOperandOpen = true
             }
 
+            if (binaryNode.Operator == BinaryOperator.Equal || binaryNode.Operator == BinaryOperator.NotEqual) && NullComparisonFacts.IsNullOperand(binaryNode.Right) {
+                return new OperatorExpressionRequest(2, left, null, left.Line, left.Column)
+            }
             return new OperatorExpressionRequest(1, left, null, left.Line, left.Column)
         }
 
@@ -358,8 +357,7 @@ class AnalyzerOperatorExpressions {
     // THE LEFT SIDE OF `&&` OR `||` HAS ANSWERED, AND WHAT IT PROVED IS INSTALLED FOR THE RIGHT.
     // `&&` installs the THEN facts and `||` the ELSE facts, which is the whole difference between
     // them here: a conjunction's right side runs only when the left was true, a disjunction's only
-    // when it was false. A left side that proved nothing gets the ordinary walk rather than an empty
-    // scope, so the scope stack is not disturbed by a comparison that narrowed nothing.
+    // when it was false. Either right operand may be skipped, even with no initial narrowing.
     func AdvanceShortCircuitLeft(state: OperatorExpressionState): OperatorExpressionRequest? {
         binaryNode := state.Node as BinaryExpression
         if binaryNode == null {
@@ -377,11 +375,7 @@ class AnalyzerOperatorExpressions {
         right := binaryNode.Right
         state.Pending = 1
         state.Phase = 2
-        if narrowings.Count > 0 {
-            return new OperatorExpressionRequest(3, right, narrowings, right.Line, right.Column)
-        }
-
-        return new OperatorExpressionRequest(1, right, null, right.Line, right.Column)
+        return new OperatorExpressionRequest(3, right, narrowings, right.Line, right.Column)
     }
 
     // `&&` AND `||` ARE BOOLEANS. Both operands are measured for escape first, and neither operator
@@ -405,8 +399,7 @@ class AnalyzerOperatorExpressions {
         return null
     }
 
-    // THE LEFT SIDE OF `??` HAS ANSWERED. Its right side is walked plainly: the fallback value is an
-    // ordinary expression and nothing about the left side narrows it.
+    // THE LEFT SIDE OF `??` HAS ANSWERED. The right operand runs only on the fallback path.
     func AdvanceCoalesceLeft(state: OperatorExpressionState): OperatorExpressionRequest? {
         binaryNode := state.Node as BinaryExpression
         if binaryNode == null {
@@ -418,7 +411,7 @@ class AnalyzerOperatorExpressions {
         right := binaryNode.Right
         state.Pending = 1
         state.Phase = 4
-        return new OperatorExpressionRequest(1, right, null, right.Line, right.Column)
+        return new OperatorExpressionRequest(3, right, null, right.Line, right.Column)
     }
 
     func AdvanceCoalesceRight(state: OperatorExpressionState): OperatorExpressionRequest? {
@@ -465,6 +458,9 @@ class AnalyzerOperatorExpressions {
             state.ShiftOperandOpen = true
         }
 
+        if (binaryNode.Operator == BinaryOperator.Equal || binaryNode.Operator == BinaryOperator.NotEqual) && NullComparisonFacts.IsNullOperand(binaryNode.Left) {
+            return new OperatorExpressionRequest(2, right, null, right.Line, right.Column)
+        }
         return new OperatorExpressionRequest(1, right, null, right.Line, right.Column)
     }
 
@@ -527,18 +523,13 @@ class AnalyzerOperatorExpressions {
     }
 
     // THE `x += y` DOOR. The compound-assignment rule builds a SYNTHETIC binary node over the target
-    // and the value and asks what that operator would be worth; only the four true arithmetic forms
-    // have an answer, because `%=` is not a compound assignment the language admits. This is the one
-    // entry into this owner that is not a walk, and it exists because the assignment arm has not
-    // moved yet.
+    // and the value and asks what that operator would be worth: the arithmetic (`+= -= *= /= %=`),
+    // bitwise (`&= |= ^=`) and shift (`<<= >>=`) forms answer exactly what the binary operator would.
+    // This is the one entry into this owner that is not a walk, and it exists because the assignment
+    // arm has not moved yet.
     func CompoundAssignmentOperatorResult(binaryOperator: BinaryOperator, targetType: TypeInfo, valueType: TypeInfo, operatorExpression: BinaryExpression): TypeInfo {
-        if binaryOperator == BinaryOperator.Add || binaryOperator == BinaryOperator.Subtract || binaryOperator == BinaryOperator.Multiply || binaryOperator == BinaryOperator.Divide {
-            liftedCompound: TypeInfo = BuiltInTypes.Unknown
-            if TryLiftedBinaryResult(binaryOperator, targetType, valueType, out liftedCompound) {
-                return liftedCompound
-            }
-
-            return ArithmeticResult(targetType, valueType, operatorExpression)
+        if IsArithmetic(binaryOperator) || IsShift(binaryOperator) || binaryOperator == BinaryOperator.BitwiseAnd || binaryOperator == BinaryOperator.BitwiseOr || binaryOperator == BinaryOperator.BitwiseXor {
+            return PlainOperatorResult(targetType, valueType, operatorExpression)
         }
 
         return BuiltInTypes.Unknown
@@ -592,9 +583,10 @@ class AnalyzerOperatorExpressions {
         }
         rightConstant := ConstantOperandFacts.FromExpression(expression.Right)
 
-        // For a value nullable, `present` is T. For a reference `?`, it is the same CLR type without
-        // the annotation, so this same conversion test selects the non-null reference result.
-        if assignabilityValue.IsAssignableWithConstant(present, rightType, rightConstant) {
+        // The present-value conversion applies only when the fallback cannot supply a
+        // nullable reference. A permissive CLR conversion must not erase that possibility.
+        rightNullableReference := assignabilityValue.ReferenceNullableInnerType(resolvedRight)
+        if rightNullableReference == null && assignabilityValue.IsAssignableWithConstant(present, rightType, rightConstant) {
             return NullabilityMetadataCore.TransferReferencedNullabilityOrigins(leftType, present)
         }
 
@@ -691,6 +683,11 @@ class AnalyzerOperatorExpressions {
 
         if BuiltInTypes.IsUnknown(left) || BuiltInTypes.IsUnknown(right) {
             return BuiltInTypes.Unknown
+        }
+
+        enumResult := EnumArithmeticResultOrNull(expression.Operator, left, right, expression.Left, expression.Right)
+        if enumResult != null {
+            return enumResult
         }
 
         if !IsNumericType(left) || !IsNumericType(right) {
@@ -810,6 +807,10 @@ class AnalyzerOperatorExpressions {
         overloadResult: TypeInfo = BuiltInTypes.Unknown
         if TryResolveBinaryOperatorOverload(expression.Operator, left, right, out overloadResult) {
             return ComparisonOverloadResult(expression, left, right, overloadResult, "comparison operators must return 'bool'")
+        }
+
+        if IsSameBitwiseEnumType(left, right) {
+            return BuiltInTypes.Bool
         }
 
         if !IsPrimitiveRelationalType(left) || !IsPrimitiveRelationalType(right) {
@@ -1179,11 +1180,13 @@ class AnalyzerOperatorExpressions {
         }
 
         resolved := declarationsValue.ResolveDeclaredAlias(operandType)
-        if IsIntegralType(resolved) || IsBitwiseEnumType(resolved) {
+        // C#'s predefined `++`/`--`: every numeric type (the floating types and `decimal` included)
+        // and an enum.
+        if IsNumericType(resolved) || IsBitwiseEnumType(resolved) {
             return operandType
         }
 
-        ReportUnaryOperandMismatch(unaryNode, operandType, "the operand needs an integral numeric value")
+        ReportUnaryOperandMismatch(unaryNode, operandType, "the operand needs a numeric value")
         return BuiltInTypes.Unknown
     }
 
@@ -2247,6 +2250,11 @@ class AnalyzerOperatorExpressions {
         overloadResult: TypeInfo = BuiltInTypes.Unknown
 
         if IsArithmetic(op) {
+            enumResult := EnumArithmeticResultOrNull(op, left, right, null, null)
+            if enumResult != null {
+                return enumResult
+            }
+
             if IsNumericType(left) && IsNumericType(right) {
                 return WiderType(left, right)
             }
@@ -2309,6 +2317,10 @@ class AnalyzerOperatorExpressions {
             }
 
             return null
+        }
+
+        if IsSameBitwiseEnumType(left, right) {
+            return BuiltInTypes.Bool
         }
 
         if IsPrimitiveRelationalType(left) && IsPrimitiveRelationalType(right) && WiderType(left, right) != null {
@@ -2425,13 +2437,24 @@ class AnalyzerOperatorExpressions {
         return reflection != null && reflection.Type == typeof(bool)
     }
 
+    // The same record struct on both sides, a generic one included: `Pair<int> == Pair<int>` compares
+    // through the `op_Equality` every record struct is given, closed over that instantiation.
     static func IsSameRecordStructType(left: TypeInfo, right: TypeInfo): bool {
-        if !Object.ReferenceEquals(left, right) {
+        if !TypeInfoIdentityFacts.AreEqual(left, right) {
             return false
         }
 
         recordType := left as RecordTypeInfo
-        return recordType != null && recordType.IsStruct
+        if recordType != null {
+            return recordType.IsStruct
+        }
+
+        genericType := left as GenericTypeInfo
+        if genericType == null || genericType.GenericDefinition == null {
+            return false
+        }
+        genericRecord := genericType.GenericDefinition as RecordTypeInfo
+        return genericRecord != null && genericRecord.IsStruct
     }
 
     // A FLAGS ENUM IS AN `int`-BACKED ONE, or any reflected enum. A `string`-backed enum has no
@@ -2446,6 +2469,67 @@ class AnalyzerOperatorExpressions {
 
         reflection := resolved as ReflectionTypeInfo
         return reflection != null && reflection.Type.IsEnum
+    }
+
+    // THE INTEGRAL TYPE A NUMERIC ENUM IS CARRIED AS, or null for anything that is not one. A source
+    // enum is `int`-backed; a referenced one answers its own declared underlying type, which is what
+    // C#'s enum operators are defined over (`byte`-backed flags add and subtract as `byte`).
+    func EnumUnderlyingTypeOrNull(candidate: TypeInfo): TypeInfo? {
+        if !IsBitwiseEnumType(candidate) {
+            return null
+        }
+
+        resolved := declarationsValue.ResolveDeclaredAlias(candidate)
+        reflection := resolved as ReflectionTypeInfo
+        if reflection == null {
+            return BuiltInTypes.Int
+        }
+
+        underlying := reflection.Type.GetEnumUnderlyingType()
+        return AnalyzerReflectionTypeConversion.ConvertBuiltInReflectionType(underlying.FullName)
+    }
+
+    // C#'S ENUM ARITHMETIC (ECMA-334 §12.10.5 and §12.10.6), which is exactly three operators:
+    //   E + U  and  U + E  answer E      (`Color.Green + 1` is a `Color`)
+    //   E - U              answers E
+    //   E - E              answers U     (the distance between two members, in the underlying type)
+    // where U is the enum's underlying type and the integral operand is anything that converts to U
+    // implicitly -- including an in-range constant, so `byteFlags + 1` is legal and `intEnum + 1L`
+    // is not. `E + E` and `U - E` are not operators C# defines, and they fall through to the ordinary
+    // numeric rule, which reports them.
+    func EnumArithmeticResultOrNull(op: BinaryOperator, left: TypeInfo, right: TypeInfo, leftExpression: Expression?, rightExpression: Expression?): TypeInfo? {
+        if op != BinaryOperator.Add && op != BinaryOperator.Subtract {
+            return null
+        }
+
+        leftUnderlying := EnumUnderlyingTypeOrNull(left)
+        rightUnderlying := EnumUnderlyingTypeOrNull(right)
+        if leftUnderlying == null && rightUnderlying == null {
+            return null
+        }
+
+        if op == BinaryOperator.Subtract && leftUnderlying != null && IsSameBitwiseEnumType(left, right) {
+            return leftUnderlying
+        }
+
+        if leftUnderlying != null && rightUnderlying == null && ConvertsToEnumUnderlying(right, rightExpression, leftUnderlying) {
+            return left
+        }
+
+        if op == BinaryOperator.Add && rightUnderlying != null && leftUnderlying == null && ConvertsToEnumUnderlying(left, leftExpression, rightUnderlying) {
+            return right
+        }
+
+        return null
+    }
+
+    func ConvertsToEnumUnderlying(operand: TypeInfo, operandExpression: Expression?, underlying: TypeInfo): bool {
+        resolved := declarationsValue.ResolveDeclaredAlias(operand)
+        if !IsIntegralType(resolved) {
+            return false
+        }
+
+        return assignabilityValue.IsAssignableWithConstant(underlying, resolved, ConstantOperandFacts.FromExpression(operandExpression))
     }
 
     func IsSameBitwiseEnumType(left: TypeInfo, right: TypeInfo): bool {

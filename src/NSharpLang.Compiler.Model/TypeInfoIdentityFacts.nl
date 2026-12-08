@@ -267,6 +267,30 @@ class TypeInfoIdentityFacts {
         return HaveSameNonConstructedReflectionTypeIdentity(left, right)
     }
 
+    // Reference-pack assemblies may define a framework contract in System.Runtime while the
+    // executing runtime defines the same contract in System.Private.CoreLib. Treat those two CLR
+    // identities as equivalent only when their full type names and exact framework contract /
+    // implementation assembly identities match. Same-spelled user types from other assemblies
+    // remain distinct.
+    static func HaveSameRuntimeAndReferenceTypeIdentity(referenceType: Type, runtimeType: Type): bool {
+        if HaveSameReflectionTypeIdentity(referenceType, runtimeType) {
+            return true
+        }
+        if referenceType == null || runtimeType == null || !string.Equals(referenceType.FullName, runtimeType.FullName, StringComparison.Ordinal) {
+            return false
+        }
+
+        referenceAssembly := referenceType.Assembly.GetName()
+        runtimeAssembly := runtimeType.Assembly.GetName()
+        if !string.Equals(referenceAssembly.Name, "System.Runtime", StringComparison.Ordinal) || !string.Equals(runtimeAssembly.Name, "System.Private.CoreLib", StringComparison.Ordinal) {
+            return false
+        }
+
+        referenceToken := referenceAssembly.GetPublicKeyToken()
+        runtimeToken := runtimeAssembly.GetPublicKeyToken()
+        return referenceToken != null && runtimeToken != null && Convert.ToHexString(referenceToken) == "B03F5F7F11D50A3A" && Convert.ToHexString(runtimeToken) == "7CEC85D7BEA7798E"
+    }
+
     // THE GATE ABOVE `IsKnownGenericConversion`, AND THE TABLE IS THE ADMISSION ITSELF. A known
     // generic conversion is only consulted once BOTH sides carry a definition this table names, so a
     // conversion row published without its identity rows is dead: that is exactly how finding 97.6
@@ -375,52 +399,9 @@ class TypeInfoIdentityFacts {
         return runtimeSpan != null && runtimeReadOnlySpan != null && HaveSameReflectionTypeIdentity(sourceDefinition.Type, runtimeSpan) && HaveSameReflectionTypeIdentity(targetDefinition.Type, runtimeReadOnlySpan) && AreEqual(targetGeneric.TypeArguments[0], sourceGeneric.TypeArguments[0])
     }
 
-    static func TryGetEnumUnderlyingType(enumType: Type?, out underlyingType: Type?): bool {
-        underlyingType = null
-        if enumType == null {
-            return false
-        }
-        valueField := enumType.GetField("value__", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-        if valueField == null {
-            return false
-        }
-        underlyingType = valueField.FieldType
-        return true
-    }
-
     static func IsInt32BackedRuntimeEnum(valueType: Type): bool {
-        isRuntimeEnum := valueType.IsEnum
-        if !isRuntimeEnum {
-            baseType := valueType.BaseType
-            isRuntimeEnum = baseType != null && baseType.FullName == "System.Enum"
-        }
-        if !isRuntimeEnum {
-            return false
-        }
-        underlyingType: Type? = null
-        return TryGetEnumUnderlyingType(valueType, out underlyingType) && underlyingType != null && underlyingType.FullName == "System.Int32"
-    }
-
-    static func TryGetInt32EnumMemberValue(enumType: Type?, memberName: string?, out value: int): bool {
-        value = 0
-        if enumType == null || string.IsNullOrEmpty(memberName) || !IsInt32BackedRuntimeEnum(enumType) {
-            return false
-        }
-        memberField := enumType.GetField(memberName, BindingFlags.Public | BindingFlags.Static)
-        if memberField == null || !memberField.IsLiteral {
-            return false
-        }
-        raw := memberField.GetRawConstantValue()
-        if raw == null {
-            return false
-        }
-        value = Convert.ToInt32(raw, CultureInfo.InvariantCulture)
-        return true
-    }
-
-    static func HasInt32EnumMember(enumType: Type?, memberName: string?): bool {
-        ignored := 0
-        return TryGetInt32EnumMemberValue(enumType, memberName, out ignored)
+        underlying := RuntimeEnumUnderlyingType(valueType)
+        return underlying != null && underlying.FullName == "System.Int32"
     }
 
     // WHETHER AN ENUM DECLARES A MEMBER, asked of the two enum worlds the analyzer knows. Both are
@@ -437,11 +418,40 @@ class TypeInfoIdentityFacts {
         return false
     }
 
-    // PUBLIC STATIC ONLY: an enum's members are exactly its public static fields, and the backing
-    // `value__` instance field is not one of them.
+    static func RuntimeEnumUnderlyingType(enumType: Type): Type? {
+        if !enumType.IsEnum {
+            baseType := enumType.BaseType
+            if baseType == null || baseType.FullName != "System.Enum" {
+                return null
+            }
+        }
+
+        field := enumType.GetField("value__", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+        if field == null {
+            return null
+        }
+        return field.FieldType
+    }
+
+    // Read the Constant row directly. Enum.Parse and Enum.IsDefined require runtime types,
+    // whereas GetRawConstantValue works for a type opened in a MetadataLoadContext as well.
+    static func TryGetRuntimeEnumConstant(enumType: Type, memberName: string, out value: object?): bool {
+        value = null
+        if !enumType.IsEnum {
+            return false
+        }
+
+        field := enumType.GetField(memberName, BindingFlags.Public | BindingFlags.Static)
+        if field == null || !field.IsLiteral {
+            return false
+        }
+        value = field.GetRawConstantValue()
+        return value != null
+    }
+
     static func HasRuntimeEnumMember(enumType: Type, memberName: string): bool {
-        memberFlags := BindingFlags.Public | BindingFlags.Static
-        return enumType.GetField(memberName, memberFlags) != null
+        value: object? = null
+        return TryGetRuntimeEnumConstant(enumType, memberName, out value)
     }
 
     static func FunctionModifiersWellFormed(function: FunctionTypeInfo, parameterCount: int): bool {

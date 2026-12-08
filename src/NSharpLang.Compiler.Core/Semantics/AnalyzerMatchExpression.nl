@@ -162,6 +162,8 @@ class AnalyzerMatchExpression {
         }
 
         if state.Phase == 0 {
+            // Every arm's pattern is read for type names before any arm is analysed.
+            matchExhaustivenessValue.ReadTypeNamePatterns(matchExpression)
             // The bracket opens in the same instant the step is handed out, and closes in `Supply`.
             state.SavedExpectedType = ambientValue.EnterExpectedType(null)
             state.Phase = 1

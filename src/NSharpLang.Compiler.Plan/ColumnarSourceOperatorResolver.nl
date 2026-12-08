@@ -121,7 +121,50 @@ class ColumnarSourceOperatorResolver {
         if rightOwner != null && !ColumnarConstructionPlanner.SameObject(rightOwner, leftOwner) {
             AppendExactCandidates(rightOwner, rightType, rightClosed, methodName, operandTypes, candidates)
         }
+        // A reference upcast takes no IL. For equality between a base record and a derived record,
+        // call the base operator with both references so it can compare their runtime record types
+        // and values. Two operands already matching an explicit operator keep that selection.
+        if candidates.Count == 0 && (symbol == "==" || symbol == "!=") && leftOwner != null && rightOwner != null && leftOwner.IsRecord && leftOwner.IsReference && rightOwner.IsRecord && rightOwner.IsReference {
+            if ColumnarExtensionMethodResolver.ReferenceAssignableFrom(leftType, rightType) {
+                operandTypes[1] = leftType
+                AppendExactCandidates(leftOwner, leftType, leftClosed, methodName, operandTypes, candidates)
+            } else if ColumnarExtensionMethodResolver.ReferenceAssignableFrom(rightType, leftType) {
+                operandTypes[0] = rightType
+                AppendExactCandidates(rightOwner, rightType, rightClosed, methodName, operandTypes, candidates)
+            }
+        }
         return Select(candidates, operandTypes)
+    }
+
+    // Distinguish a source type with no declaration of this operator from one whose declared
+    // overload set exists but could not be selected. The null-reference comparison planner uses
+    // built-in `ceq` only in the former case; the latter remains an explicit unsupported boundary.
+    static func DeclaresBinaryOperator(symbol: string, leftType: Type, rightType: Type, sourceDefinitions: IEnumerable<ColumnarStructDef>): bool {
+        ValidateInputs(symbol, leftType, rightType, sourceDefinitions)
+        methodName := BinaryMethodName(symbol)
+        if methodName == null {
+            return false
+        }
+
+        leftOwner: ColumnarStructDef? = null
+        rightOwner: ColumnarStructDef? = null
+        leftClosed := false
+        rightClosed := false
+        if TryFindExactOwner(leftType, sourceDefinitions, out leftOwner, out leftClosed) && OwnerDeclaresOperator(leftOwner, methodName) {
+            return true
+        }
+        if TryFindExactOwner(rightType, sourceDefinitions, out rightOwner, out rightClosed) && !ColumnarConstructionPlanner.SameObject(rightOwner, leftOwner) && OwnerDeclaresOperator(rightOwner, methodName) {
+            return true
+        }
+        return false
+    }
+
+    static func OwnerDeclaresOperator(owner: ColumnarStructDef?, methodName: string): bool {
+        if owner == null || owner.StaticMethods == null {
+            return false
+        }
+        overloads: List<ColumnarStaticMethodDef>? = null
+        return owner.StaticMethods.TryGetValue(methodName, out overloads) && overloads != null && overloads.Count > 0
     }
 
     static func Select(candidates: List<ColumnarSourceOperatorCandidate>, operandTypes: Type[]): ColumnarSourceOperatorSelection {

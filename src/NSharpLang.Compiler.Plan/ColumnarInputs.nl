@@ -97,6 +97,9 @@ class ColumnarFunctionInput {
     BodyRoot: int
     IsStatic: bool
     IsAsync: bool
+    // A leading `this` parameter is ordinary CLR parameter zero, but its containing holder and
+    // method need ExtensionAttribute metadata for consumers to discover it as an extension.
+    IsExtensionMethod: bool
     ReturnTupleElementNames: string[]?
     // The return and parameter types as WRITTEN, keeping every tuple element label at every level:
     // `(Min:int,Max:int)`, `(A:int,D:(B:int,C:int))`, `List<(Min:int,Max:int)>`. The structural
@@ -126,6 +129,19 @@ class ColumnarFunctionInput {
     NativeImportLibraryName: string
     NativeImportEntryPoint: string
     LocalFunctions: List<ColumnarLocalFunctionInput>?
+    // THE MEMBER THIS BODY BELONGS TO AS THE SOURCE NAMES IT, when that is not `Name`: a property
+    // accessor's `Name` is its metadata method (`get_Level`), and a diagnostic names the property
+    // (`Level`), the way the parse stage, which reads the whole property declaration, already does.
+    SourceMemberName: string?
+
+    // The name a diagnostic gives the member this body belongs to.
+    func DiagnosticName(): string {
+        sourceMemberName := SourceMemberName
+        if sourceMemberName != null && sourceMemberName.Length > 0 {
+            return sourceMemberName
+        }
+        return Name
+    }
 
     // The declaration planner owns the override request. It is not a Reflection.Emit attribute:
     // this is the source modifier bit carried by the parser input.
@@ -189,6 +205,7 @@ class ColumnarFunctionInput {
         BodyNodes = bodyNodes
         BodyRoot = bodyRoot
         IsStatic = isStatic
+        IsExtensionMethod = false
         ReturnTupleElementNames = returnTupleElementNames
         ReturnLabeledCanonical = returnLabeledCanonical ?? returnCanonical
         ParamLabeledCanonicals = paramLabeledCanonicals ?? paramCanonicals
@@ -258,12 +275,18 @@ class ColumnarPropertyInput {
     // setter's return type, which is how every CLR language spells an init-only accessor.
     IsRequired: bool
     IsInitOnly: bool
+    // The inheritance word the declaration wrote, in `ColumnarAutoPropertyEmitter`'s numbering:
+    // 0 none, 1 `virtual`, 2 `abstract`, 3 `override`, 4 `sealed override`. The accessors take the
+    // slot attributes that word means, so an `override Message: string => …` replaces the base's
+    // `get_Message` rather than declaring a second, unrelated one.
+    InheritanceKind: int
     Name: string
     TypeCanonical: string
     Getter: ColumnarFunctionInput
     Setter: ColumnarFunctionInput?
     VisibilityModifierFlags: int
     SourceFileId: int
+    SourceDeclarationStart: int
 
     constructor(name: string, typeCanonical: string, getter: ColumnarFunctionInput, setter: ColumnarFunctionInput?, isStatic: bool = false, sourceFileId: int = 0, hasMsBuildRequiredAttribute: bool = false, hasMsBuildOutputAttribute: bool = false, isRequired: bool = false, isInitOnly: bool = false) {
         IsStatic = isStatic
@@ -271,12 +294,14 @@ class ColumnarPropertyInput {
         HasMsBuildOutputAttribute = hasMsBuildOutputAttribute
         IsRequired = isRequired
         IsInitOnly = isInitOnly
+        InheritanceKind = 0
         Name = name
         TypeCanonical = typeCanonical
         Getter = getter
         Setter = setter
         VisibilityModifierFlags = 0
         SourceFileId = sourceFileId
+        SourceDeclarationStart = -1
     }
 }
 
@@ -293,6 +318,7 @@ class ColumnarStructInput {
     Constructors: IReadOnlyList<ColumnarConstructorInput>
     Properties: IReadOnlyList<ColumnarPropertyInput>
     IsReference: bool
+    IsStaticClass: bool
     IsSealed: bool
     // `abstract class C` — the declaration says this type has no direct instances. The analyzer
     // already refuses `new C()` (NL803) and an unimplemented inherited member (NL324); this is the
@@ -364,8 +390,9 @@ class ColumnarStructInput {
         Constructors = constructors
         Properties = properties
         IsReference = isReference
-        IsSealed = (visibilityModifierFlags & 128) != 0
-        IsAbstract = isReference && (visibilityModifierFlags & 64) != 0
+        IsStaticClass = isReference && (visibilityModifierFlags & 16) != 0
+        IsSealed = IsStaticClass || (visibilityModifierFlags & 128) != 0
+        IsAbstract = isReference && (IsStaticClass || (visibilityModifierFlags & 64) != 0)
         IsRefStruct = isRefStruct
         IsReadonlyStruct = !isReference && (visibilityModifierFlags & 512) != 0
         BaseNames = baseNames ?? new string[](0)

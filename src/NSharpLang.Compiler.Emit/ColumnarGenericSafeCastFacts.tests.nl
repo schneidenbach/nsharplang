@@ -145,9 +145,9 @@ test "a safe cast to a generic closed over the function's own type parameter emi
     assert GenericSafeCastInvoke(closedMethod, null) == null
 }
 
-test "a source type shadows the read-only collection head" {
+test "a non-generic source type does not shadow a generic imported collection head of different arity" {
     shadowedSource := "import System.Collections.Generic\n\nclass IReadOnlyList {}\n\nfunc AsShadowed(value: object?): object? {\n    return value as IReadOnlyList<int>\n}\n"
-    assert GenericSafeCastDeclines(shadowedSource)
+    assert !GenericSafeCastDeclines(shadowedSource)
 }
 
 // THE VALUE-TYPE RULE BELONGS TO THE OPERATOR, NOT TO THE TARGET. `as` refuses a value target above

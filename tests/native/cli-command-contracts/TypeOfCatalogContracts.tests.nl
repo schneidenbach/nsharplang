@@ -61,12 +61,14 @@ test "canonical collection resolution preserves source head shadowing" {
             Path.Combine(directory, "Probe.nl"),
             // NO IMPORT ON THE SHADOWED HALF, AND THAT IS THE SHAPE. A source `List<T>` takes the
             // name outright, so `import System.Collections.Generic` supplies nothing and NL010 would
-            // stop the build before emission — which is the answer this row is NOT about.
+            // stop the build before emission — which is the answer this row is NOT about. The source
+            // generic is an ordinary declaration: the field's `List<int>` closes IT, exactly as the
+            // analyzer binds it, and the build succeeds (it used to decline at emit, NL103).
             "namespace CanonicalShadowProbe\n\nclass List<T> {\n    Value: T\n}\n\nclass Consumer {\n    Values: List<int>\n}\n"
         )
         shadowed := Nlc("build --project \"" + directory + "\"")
-        assert shadowed.ExitCode == 1
-        assert shadowed.Stderr.Contains("requires successful N# columnar emission")
+        assert shadowed.ExitCode == 0
+        assert shadowed.Stdout.Contains("Build successful")
 
         File.WriteAllText(
             Path.Combine(directory, "Probe.nl"),

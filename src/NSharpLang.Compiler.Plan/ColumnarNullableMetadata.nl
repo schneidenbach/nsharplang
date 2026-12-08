@@ -188,6 +188,8 @@ class ColumnarNullableMetadata {
                 underlyingText = spelledArguments[0]
             }
 
+            // The Nullable<T> wrapper consumes no byte. A generic struct in T still contributes
+            // its own flag and the flags of its type arguments.
             return TryCollect(arguments[0], underlyingText, flags, depth + 1)
         }
 

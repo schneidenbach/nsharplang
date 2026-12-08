@@ -48,7 +48,8 @@ static class ProgramCommands {
                     buildOptions.Verbose,
                     buildOptions.Aot,
                     cliDefines,
-                    !buildOptions.PerfReport
+                    !buildOptions.PerfReport,
+                    buildOptions.EmitReferenceAssembly
                 )
                 buildResult := RunBuildEmittingPerfReport(
                     buildOptions.PerfReport,
@@ -72,7 +73,8 @@ static class ProgramCommands {
                 buildOptions.Release,
                 buildOptions.OutputDir,
                 buildOptions.Aot,
-                cliDefines
+                cliDefines,
+                buildOptions.EmitReferenceAssembly
             )
             singleFileResult := RunBuildEmittingPerfReport(
                 buildOptions.PerfReport,
@@ -81,7 +83,10 @@ static class ProgramCommands {
             )
             return singleFileResult
         } catch ex: Exception {
-            return CliError.Report(BuildCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(BuildCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -187,7 +192,10 @@ static class ProgramCommands {
             CompilationBackendSelectionKernels.Validate(backendOption, sourceProjectConfig)
             return CliIlBackend.RunSingleFileWithIlBackend(sourceFile, sourceProjectConfig, cliDefines, programArguments)
         } catch ex: Exception {
-            return CliError.Report(RunCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(RunCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -258,7 +266,10 @@ static class ProgramCommands {
             Console.WriteLine(PublishCommandKernels.GetSuccessMessage())
             return 0
         } catch ex: Exception {
-            return CliError.Report(PublishCommandKernels.GetExceptionFailureMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(PublishCommandKernels.GetExceptionFailureMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -357,7 +368,10 @@ static class ProgramCommands {
 
             return 0
         } catch ex: Exception {
-            return CliError.Report(NewCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(NewCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -524,7 +538,10 @@ static class ProgramCommands {
             Console.WriteLine(FormatCommandKernels.GetFormattedCountMessage(formattedCount))
             return 0
         } catch ex: Exception {
-            return CliError.Report(FormatCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CliError.Report(FormatCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 
@@ -575,6 +592,10 @@ static class ProgramCommands {
         return result.Text
     }
 
+    // #468: this directory walk still declines when its catch condition is lowered in an iterator
+    // body (`emit.iterator.unsupported-shape`). Keep the list until that body emits and the seed
+    // includes the fix.
+    //
     // The C# was an iterator (`yield return`), and its one caller consumed it with `.ToArray()`
     // immediately. An iterator body of this shape declines at emit.iterator.unsupported-shape
     // (census-briefs/CLI2-COMPILER-BLOCKERS.md, cli4), so the same walk fills a list in the same

@@ -63,6 +63,22 @@ test "a numeric conversion is the conv the target selects" {
     assert CcpProbe.OneOpcode(typeof(int), typeof(ulong), ColumnarCodePlanContract.ConvI8())
 }
 
+// THE SOURCE'S SIGNEDNESS SELECTS TOO (#303): the stack has no unsigned slots, so a uint widens to
+// long by zero extension, a uint/ulong is read as unsigned before it becomes floating, and a
+// floating value reaches ulong through the unsigned conversion. A signed source is unchanged.
+test "an unsigned source converts the way C# converts it" {
+    assert CcpProbe.OneOpcode(typeof(uint), typeof(long), ColumnarCodePlanContract.ConvU8())
+    assert CcpProbe.OneOpcode(typeof(double), typeof(ulong), ColumnarCodePlanContract.ConvU8())
+    assert CcpProbe.OneOpcode(typeof(float), typeof(ulong), ColumnarCodePlanContract.ConvU8())
+    assert CcpProbe.OneOpcode(typeof(double), typeof(long), ColumnarCodePlanContract.ConvI8())
+    uintToDouble := CcpProbe.Opcodes(typeof(uint), typeof(double))
+    assert uintToDouble.Length == 2 && uintToDouble[0] == ColumnarCodePlanContract.ConvRUn() && uintToDouble[1] == ColumnarCodePlanContract.ConvR8()
+    ulongToFloat := CcpProbe.Opcodes(typeof(ulong), typeof(float))
+    assert ulongToFloat.Length == 2 && ulongToFloat[0] == ColumnarCodePlanContract.ConvRUn() && ulongToFloat[1] == ColumnarCodePlanContract.ConvR4()
+    assert CcpProbe.OneOpcode(typeof(long), typeof(double), ColumnarCodePlanContract.ConvR8())
+    assert CcpProbe.OneOpcode(typeof(ushort), typeof(double), ColumnarCodePlanContract.ConvR8())
+}
+
 // AN ENUM'S CONVERSIONS ARE ITS UNDERLYING TYPE'S, which is why they share the numeric arm rather
 // than getting a table of their own.
 test "an enum converts through its underlying numeric type" {

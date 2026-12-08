@@ -46,7 +46,7 @@ class CheckCommand {
         )
 
         if !Directory.Exists(projectDir) {
-            return EmitError(useText, CheckCommandKernels.GetProjectDirectoryNotFoundMessage(projectDir), projectDir)
+            return EmitError(useText, CheckCommandKernels.GetProjectDirectoryNotFoundMessage(projectDir), projectDir, null)
         }
 
         projectYmlPath := CheckCommandKernels.GetProjectYmlPath(projectDir)
@@ -59,12 +59,12 @@ class CheckCommand {
             nestedProjectRoots := new ProjectConfig().DiscoverNestedProjectRoots(projectDir)
             if nestedProjectRoots.Count > 0 {
                 if outputMode == -1 {
-                    return EmitError(useText, CheckCommandKernels.GetSystemsReportTextUnavailableMessage(), projectDir)
+                    return EmitError(useText, CheckCommandKernels.GetSystemsReportTextUnavailableMessage(), projectDir, null)
                 }
 
                 workspace := CheckWorkspacePlanner.Discover(projectDir)
                 if workspace.ConflictMessage != null {
-                    return EmitError(useText, workspace.ConflictMessage ?? "", projectDir)
+                    return EmitError(useText, workspace.ConflictMessage ?? "", projectDir, null)
                 }
 
                 return ExecuteWorkspace(workspace, projectDir, arguments, outputMode, aot, sw)
@@ -121,7 +121,7 @@ class CheckCommand {
             }
 
             if outputMode == -1 {
-                return EmitError(useText, CheckCommandKernels.GetSystemsReportTextUnavailableMessage(), projectDir)
+                return EmitError(useText, CheckCommandKernels.GetSystemsReportTextUnavailableMessage(), projectDir, null)
             }
 
             diagnosticsJson := OutputFormatter.CheckToJson(diagnostics, snapshot.ProjectRoot, snapshot.SourceFiles.Count)
@@ -160,11 +160,21 @@ class CheckCommand {
             retainWarmSession = exitCode == 0
             return exitCode
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             if useText {
                 Console.Error.WriteLine(CheckCommandKernels.GetFailedElapsedMessage(ProgramCommandKernels.FormatElapsedMilliseconds(sw.ElapsedMilliseconds)))
             }
 
-            return EmitError(useText, CheckCommandKernels.GetFailedMessage(ex.Message), projectDir)
+            referenceFault := ex as ProjectReferenceCompilerFault
+            details: object? = null
+            if referenceFault != null && !useText {
+                diagnosticDetails := new Dictionary<string, object>()
+                diagnosticDetails["diagnostics"] = OutputFormatterJsonKernels.BuildDiagnosticResults(referenceFault.Diagnostics(projectDir))
+                details = diagnosticDetails
+            }
+            return EmitError(useText, CheckCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)), projectDir, details)
         } finally {
             if retainWarmSession {
                 WarmIncrementalSessions.Release(warmKey)
@@ -188,7 +198,7 @@ class CheckCommand {
     ): int {
         let projectCount: int = workspace.Projects.Count
         if projectCount == 0 {
-            return EmitError(false, "No N# project roots or loose source files were found under " + projectDir + ".", projectDir)
+            return EmitError(false, "No N# project roots or loose source files were found under " + projectDir + ".", projectDir, null)
         }
 
         results := new List<CheckWorkspaceProjectResult>()
@@ -201,7 +211,7 @@ class CheckCommand {
         // reference while another workspace member analyzes can leave that reference with an
         // incomplete external-member view. Keep project builds in a serial preflight, then the
         // independent member analyses can still run concurrently below.
-        referenceFailures := new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        referenceFailures := new Dictionary<string, Exception>(StringComparer.OrdinalIgnoreCase)
         for project in workspace.Projects {
             referenceFailure := ResolveWorkspaceProjectReferences(
                 project,
@@ -210,7 +220,7 @@ class CheckCommand {
                 sharedReferences
             )
             if referenceFailure != null {
-                referenceFailures[project.ProjectRoot] = referenceFailure ?? ""
+                referenceFailures[project.ProjectRoot] = referenceFailure
             }
         }
 
@@ -363,7 +373,7 @@ class CheckCommand {
         aotMode: bool,
         useBuiltReferences: bool,
         backendOption: string?,
-        referenceFailure: string?
+        referenceFailure: Exception?
     ): Task<CheckWorkspaceProjectResult> {
         await Task.Yield()
         return CheckWorkspaceProject(project, outputMode, aotMode, useBuiltReferences, backendOption, referenceFailure)
@@ -374,7 +384,7 @@ class CheckCommand {
         arguments: CheckArgumentSummary,
         aotMode: bool,
         sharedReferences: ResolutionContext
-    ): string? {
+    ): Exception? {
         if project.ConfigError != null || project.Config == null {
             return null
         }
@@ -393,15 +403,18 @@ class CheckCommand {
             )
             return null
         } catch ex: Exception {
-            return CheckCommandKernels.GetFailedMessage(ex.Message)
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return ex
         }
     }
 
     private static func CheckWorkspaceReferenceFailure(
-        failures: Dictionary<string, string>,
+        failures: Dictionary<string, Exception>,
         projectRoot: string
-    ): string? {
-        let failure: string = ""
+    ): Exception? {
+        let failure: Exception = null
         if failures.TryGetValue(projectRoot, out failure) {
             return failure
         }
@@ -414,7 +427,7 @@ class CheckCommand {
         aotMode: bool,
         useBuiltReferences: bool,
         backendOption: string?,
-        referenceFailure: string?
+        referenceFailure: Exception?
     ): CheckWorkspaceProjectResult {
         emptyDiagnostics := new List<DiagnosticResult>()
         if project.ConfigError != null {
@@ -429,12 +442,17 @@ class CheckCommand {
         }
 
         if referenceFailure != null {
+            referenceDiagnostics := emptyDiagnostics
+            referenceFault := referenceFailure as ProjectReferenceCompilerFault
+            if referenceFault != null {
+                referenceDiagnostics = referenceFault.Diagnostics(project.ProjectRoot)
+            }
             return new CheckWorkspaceProjectResult(
                 project.ProjectRoot,
                 project.SourceFiles.Length,
-                emptyDiagnostics,
-                OutputFormatter.SummarizeDiagnostics(emptyDiagnostics),
-                referenceFailure,
+                referenceDiagnostics,
+                OutputFormatter.SummarizeDiagnostics(referenceDiagnostics),
+                CheckCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(referenceFailure)),
                 null
             )
         }
@@ -530,12 +548,15 @@ class CheckCommand {
                 systemsReport
             )
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             return new CheckWorkspaceProjectResult(
                 project.ProjectRoot,
                 project.SourceFiles.Length,
                 emptyDiagnostics,
                 OutputFormatter.SummarizeDiagnostics(emptyDiagnostics),
-                CheckCommandKernels.GetFailedMessage(ex.Message),
+                CheckCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)),
                 null
             )
         } finally {
@@ -557,7 +578,7 @@ class CheckCommand {
 
             diagnostics := new List<DiagnosticResult>()
             for item in results.EnumerateArray() {
-                diagnostics.Add(new DiagnosticResult(
+                restoredDiagnostic := new DiagnosticResult(
                     CachedDiagnosticString(item, "code"),
                     CachedDiagnosticString(item, "severity"),
                     CachedDiagnosticString(item, "message"),
@@ -572,7 +593,9 @@ class CheckCommand {
                     CachedDiagnosticOptionalString(item, "expectedType"),
                     CachedDiagnosticOptionalString(item, "actualType"),
                     CachedDiagnosticOptionalString(item, "docsUrl")
-                ))
+                )
+                restoredDiagnostic.InternalError = CachedInternalError(item)
+                diagnostics.Add(restoredDiagnostic)
             }
 
             checkedFiles := CachedDiagnosticInt(root, "checkedFiles")
@@ -592,6 +615,21 @@ class CheckCommand {
         } catch ex: Exception {
             return null
         }
+    }
+
+    // The `internalError` object `OutputFormatterJsonKernels.BuildInternalError` wrote, or null.
+    private static func CachedInternalError(value: JsonElement): CompilerFault? {
+        fault: JsonElement = default
+        if !value.TryGetProperty("internalError", out fault) || fault.ValueKind != JsonValueKind.Object {
+            return null
+        }
+        return new CompilerFault(
+            CachedDiagnosticString(fault, "stage"),
+            CachedDiagnosticString(fault, "member"),
+            CachedDiagnosticString(fault, "exceptionType"),
+            CachedDiagnosticString(fault, "exceptionMessage"),
+            CachedDiagnosticString(fault, "stackTrace")
+        )
     }
 
     private static func CachedDiagnosticString(value: JsonElement, name: string): string {
@@ -675,11 +713,11 @@ class CheckCommand {
         return results
     }
 
-    private static func EmitError(useText: bool, message: string, projectRoot: string? = null): int {
+    private static func EmitError(useText: bool, message: string, projectRoot: string?, details: object?): int {
         if useText {
             Console.Error.WriteLine(message)
         } else {
-            errorJson := OutputFormatter.ErrorToJson("check", message, projectRoot, null, null)
+            errorJson := OutputFormatter.ErrorToJson("check", message, projectRoot, null, details)
             Console.Write(errorJson)
         }
 

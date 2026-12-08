@@ -90,6 +90,10 @@ class CodeActionHandler: CodeActionHandlerBase {
         lspDiagnostic: OmniSharp.Extensions.LanguageServer.Protocol.Models.Diagnostic,
         doc: DocumentState
     ): NSharpLang.Compiler.Diagnostic? {
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-lsflip2-static-call-inline-args); this
+        // spelling waits only on the pinned seed and can be collapsed to `F(d.Code?.String,
+        // (int)d.Range.Start.Line + 1, …)` inline (analog) at the next reseed.
+        //
         // COMPILER: lsflip-2. The three argument values are bound to locals; written inline the
         // call declines at `emit.call.static-member-unmodeled`.
         start := lspDiagnostic.Range.Start
@@ -145,6 +149,10 @@ class CodeActionHandler: CodeActionHandlerBase {
             linkedDiagnostics = new Container<OmniSharp.Extensions.LanguageServer.Protocol.Models.Diagnostic>(diagnostic)
         }
 
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-lsflip2-return-initializer-computed); this
+        // spelling waits only on the pinned seed and can be collapsed to `return new T { Kind: f(a.Kind),
+        // IsPreferred: a.Safety == 0, … }` (analog) at the next reseed.
+        //
         // COMPILER: lsflip-2. Same family at the return: the initializer declines at
         // `emit.return.expression` while its member values are computed in place.
         kind := convertCodeActionKind(action.Kind)

@@ -4,6 +4,10 @@ import System.Reflection
 
 // THE RELATION ITSELF, stated as a table rather than through a compile.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-protected-internal); this spelling waits only on
+// the pinned seed and can be collapsed to `protected internal` member; `protected` member metadata
+// (C-protected-field-list) at the next reseed.
+//
 // The whole point of this owner is that ONE relation answers for a source member and a reflected one
 // alike, so these contracts exercise it from both ends: the levels a written modifier word produces,
 // the levels a `MethodInfo`/`FieldInfo` produces, and the six answers the relation gives for the

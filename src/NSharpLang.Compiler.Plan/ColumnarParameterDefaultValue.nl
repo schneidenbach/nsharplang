@@ -199,11 +199,11 @@ class ColumnarParameterDefaultValue {
         known: object = raw
         storedType := known.GetType()
         if storedType.IsEnum {
-            enumUnderlying: Type? = null
-            if !TypeInfoIdentityFacts.TryGetEnumUnderlyingType(storedType, out enumUnderlying) || enumUnderlying == null {
+            enumStorageType := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(storedType)
+            if enumStorageType == null {
                 return null
             }
-            storedType = enumUnderlying
+            storedType = enumStorageType
         }
 
         storedName := storedType.FullName ?? ""
@@ -259,12 +259,10 @@ class ColumnarParameterDefaultValue {
         }
 
         if target.IsEnum {
-            underlying: Type? = null
-            try {
-                underlying = target.GetEnumUnderlyingType()
-            } catch ex: Exception {
-                return null
+            if ColumnarAttributeBlobWriter.IsUnbakedBuilderType(target) {
+                return typeof(int)
             }
+            underlying := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(target)
             if underlying == null {
                 return null
             }
@@ -279,12 +277,7 @@ class ColumnarParameterDefaultValue {
     }
 
     static func IsNullableValueType(candidate: Type): bool {
-        if !candidate.IsGenericType || candidate.IsGenericTypeDefinition {
-            return false
-        }
-
-        definition := candidate.GetGenericTypeDefinition()
-        return definition.FullName == "System.Nullable`1" && candidate.GetGenericArguments().Length == 1
+        return ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(candidate) != null
     }
 
     static func IsConstantName(name: string): bool {
@@ -752,14 +745,14 @@ class ColumnarParameterDefaultValue {
 
     func ApplyTo(parameter: ParameterBuilder) {
         if IsDecimalConstant() {
-            ApplyDecimalConstantAttribute(parameter, Convert.ToDecimal(Constant, CultureInfo.InvariantCulture))
+            ApplyDecimalConstant(parameter, Convert.ToDecimal(Constant, CultureInfo.InvariantCulture))
             return
         }
 
         parameter.SetConstant(Form == ColumnarParameterDefaultValue.ConstantForm ? Constant : null)
     }
 
-    static func ApplyDecimalConstantAttribute(parameter: ParameterBuilder, value: decimal) {
+    static func ApplyDecimalConstant(parameter: ParameterBuilder, value: decimal) {
         bits := Decimal.GetBits(value)
         parameterTypes := new Type[](5)
         parameterTypes[0] = typeof(byte)
@@ -773,30 +766,14 @@ class ColumnarParameterDefaultValue {
         }
 
         blob := new List<byte>()
-        blob.Add((byte)1)
-        blob.Add((byte)0)
-        blob.Add((byte)((bits[3] >> 16) & 255))
-        blob.Add((byte)(bits[3] < 0 ? 1 : 0))
-        AppendUInt32LittleEndian(blob, UnsignedWord(bits[2]))
-        AppendUInt32LittleEndian(blob, UnsignedWord(bits[1]))
-        AppendUInt32LittleEndian(blob, UnsignedWord(bits[0]))
-        blob.Add((byte)0)
-        blob.Add((byte)0)
+        ColumnarAttributeBlobs.WritePrologue(blob)
+        ColumnarAttributeBlobs.Append(blob, (bits[3] >> 16) & 255)
+        ColumnarAttributeBlobs.Append(blob, bits[3] < 0 ? 128 : 0)
+        ColumnarAttributeBlobs.WriteUInt32(blob, bits[2])
+        ColumnarAttributeBlobs.WriteUInt32(blob, bits[1])
+        ColumnarAttributeBlobs.WriteUInt32(blob, bits[0])
+        ColumnarAttributeBlobs.WriteNamedArgumentCount(blob, 0)
         parameter.SetCustomAttribute(constructor, blob.ToArray())
-    }
-
-    static func AppendUInt32LittleEndian(blob: List<byte>, word: uint) {
-        blob.Add((byte)(word & 255u))
-        blob.Add((byte)((word >> 8) & 255u))
-        blob.Add((byte)((word >> 16) & 255u))
-        blob.Add((byte)((word >> 24) & 255u))
-    }
-
-    static func UnsignedWord(word: int): uint {
-        if word >= 0 {
-            return (uint)word
-        }
-        return 4294967295u - (uint)(-1 - word)
     }
 
     // ------------------------------------------------------------------------------------------

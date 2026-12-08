@@ -220,6 +220,9 @@ class AnalyzerResourceStatements {
     // A `using` STATEMENT. The assignability oracle is read from the caller's field HERE, for the
     // same reason.
     func BeginUsing(statement: UsingStatement, assignability: AnalyzerAssignability): ResourceStatementState {
+        if statement.IsAsync {
+            ambientValue.ReportAwaitPlacementIfNeeded(statement.Line, statement.Column)
+        }
         return new ResourceStatementState(1, null, statement, null, null, assignability, null)
     }
 
@@ -1145,6 +1148,10 @@ class AnalyzerResourceStatements {
     }
 
     // ── THE TWO RUNTIME IDENTITIES THIS FAMILY COMPARES AGAINST ────────────────────────────────
+    //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-void); this spelling waits only on the
+    // pinned seed and can be collapsed to `typeof(void)`, `typeof(IDisposable)` (S-typeof-IDisposable) at the
+    // next reseed.
     //
     // Both are named through `Type.GetType` rather than `typeof`, the door `AnalyzerLoopSequence`
     // already opens for the non-generic sequence interfaces: the pinned toolset's `typeof` surface

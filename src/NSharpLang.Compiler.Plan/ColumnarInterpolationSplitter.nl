@@ -8,6 +8,10 @@ class ColumnarInterpolationPart {
     IsHole: bool
     Text: string
     Format: string?
+    // The hole's `,alignment` clause as written (an optionally signed integer), or null.
+    Alignment: string?
+    // A hole's expression start in the literal, or -1 for text.
+    SourceOffset: int
 }
 
 class ColumnarInterpolationSplitter {
@@ -17,8 +21,9 @@ class ColumnarInterpolationSplitter {
         texts := new string[](capacity)
         formats := new string[](capacity)
         formatFlags := new int[](capacity)
+        sourceOffsets := new int[](capacity)
 
-        count := ColumnarInterpolatedStringParts(literal, kinds, texts, formats, formatFlags)
+        count := ColumnarInterpolatedStringParts(literal, kinds, texts, formats, formatFlags, sourceOffsets)
         if count < 0 {
             return false
         }
@@ -28,11 +33,22 @@ class ColumnarInterpolationSplitter {
             part := new ColumnarInterpolationPart {
                 IsHole: kinds[i] == 1,
                 Text: texts[i],
-                Format: formats[i]
+                Format: formats[i],
+                SourceOffset: sourceOffsets[i]
             }
 
             if formatFlags[i] == 0 {
                 part.Format = null
+            }
+
+            // THE ALIGNMENT IS SPLIT OFF THE EXPRESSION BY THE PARSER'S OWN RULE, so `check` and
+            // `build` agree about which comma is one.
+            if part.IsHole {
+                alignmentComma := ParserLiteralFacts.FindAlignmentComma(part.Text)
+                if alignmentComma >= 0 {
+                    part.Alignment = part.Text.Substring(alignmentComma + 1).Trim()
+                    part.Text = part.Text.Substring(0, alignmentComma)
+                }
             }
 
             parts.Add(part)
@@ -42,7 +58,7 @@ class ColumnarInterpolationSplitter {
         return true
     }
 
-    static func ColumnarInterpolatedStringParts(literal: string, outKinds: int[], outTexts: string[], outFormats: string[], outFormatFlags: int[]): int {
+    static func ColumnarInterpolatedStringParts(literal: string, outKinds: int[], outTexts: string[], outFormats: string[], outFormatFlags: int[], outSourceOffsets: int[]): int {
         if literal.Length < 3 {
             return -1
         }
@@ -111,7 +127,13 @@ class ColumnarInterpolationSplitter {
 
                 contentStart := i + 1
                 contentLength := close - i - 1
-                colon := FindColumnarInterpolatedStringColon(literal, contentStart, contentLength)
+                // THE FORMAT CLAUSE STARTS AT THE COLON THE PARSER SAYS STARTS IT: outside every
+                // bracket and string, and not the `:` of a conditional (`{a ? b : c}`).
+                colon := -1
+                contentColon := ParserLiteralFacts.FindFormatSpecifierColon(literal.Substring(contentStart, contentLength))
+                if contentColon >= 0 {
+                    colon = contentStart + contentColon
+                }
                 exprStart := contentStart
                 exprLength := contentLength
                 formatStart := 0
@@ -132,12 +154,16 @@ class ColumnarInterpolationSplitter {
                     }
                 }
 
-                if !ColumnarInterpolatedStringIsSupportedHoleExpression(literal, exprStart, exprLength) {
+                // WHAT THE HOLE'S EXPRESSION IS, IS THE EXPRESSION PARSER'S QUESTION. The splitter only
+                // finds where each hole begins and ends; the emitter parses the text through the same
+                // expression kernels a body uses, so any expression valid outside a string is valid
+                // inside one.
+                if literal.Substring(exprStart, exprLength).Trim().Length == 0 {
                     return -1
                 }
 
                 if text.Length > 0 {
-                    partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, partCount, 0, text.ToString(), "", 0)
+                    partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 0, text.ToString(), "", 0, -1)
                     if partCount < 0 {
                         return -1
                     }
@@ -150,7 +176,7 @@ class ColumnarInterpolationSplitter {
                     formatText = literal.Substring(formatStart, formatLength)
                 }
 
-                partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, partCount, 1, literal.Substring(exprStart, exprLength), formatText, hasFormat)
+                partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 1, literal.Substring(exprStart, exprLength), formatText, hasFormat, exprStart)
                 if partCount < 0 {
                     return -1
                 }
@@ -184,7 +210,7 @@ class ColumnarInterpolationSplitter {
         }
 
         if text.Length > 0 {
-            partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, partCount, 0, text.ToString(), "", 0)
+            partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 0, text.ToString(), "", 0, -1)
             if partCount < 0 {
                 return -1
             }
@@ -193,7 +219,7 @@ class ColumnarInterpolationSplitter {
         return partCount
     }
 
-    static func EmitColumnarInterpolatedStringPart(outKinds: int[], outTexts: string[], outFormats: string[], outFormatFlags: int[], partCount: int, kind: int, text: string, format: string, hasFormat: int): int {
+    static func EmitColumnarInterpolatedStringPart(outKinds: int[], outTexts: string[], outFormats: string[], outFormatFlags: int[], outSourceOffsets: int[], partCount: int, kind: int, text: string, format: string, hasFormat: int, sourceOffset: int): int {
         if partCount < 0 {
             return -1
         }
@@ -214,10 +240,15 @@ class ColumnarInterpolationSplitter {
             return -1
         }
 
+        if partCount >= outSourceOffsets.Length {
+            return -1
+        }
+
         outKinds[partCount] = kind
         outTexts[partCount] = text
         outFormats[partCount] = format
         outFormatFlags[partCount] = hasFormat
+        outSourceOffsets[partCount] = sourceOffset
         return partCount + 1
     }
 
@@ -253,7 +284,11 @@ class ColumnarInterpolationSplitter {
         return -1
     }
 
+    // THE `}` THAT CLOSES A HOLE is the first one outside every bracket the hole opened and every
+    // string or character literal in it, so `{new H { V: 1 }}` and `{'}'}` close where the expression
+    // ends. A bracket that closes more than it opened is malformed and refused.
     static func FindColumnarInterpolatedStringClose(literal: string, start: int, end: int): int {
+        depth := 0
         i := start
         while i < end {
             ch := literal[i]
@@ -267,11 +302,44 @@ class ColumnarInterpolationSplitter {
                 continue
             }
 
-            if ch == '}' {
-                return i
+            if ch == '\'' {
+                charEnd := ColumnarInterpolatedStringCharLiteralEnd(literal, i, end)
+                if charEnd > i {
+                    i = charEnd
+                    continue
+                }
+            }
+
+            if ch == '(' || ch == '[' || ch == '{' {
+                depth = depth + 1
+            } else if ch == ')' || ch == ']' {
+                depth = depth - 1
+                if depth < 0 {
+                    return -1
+                }
+            } else if ch == '}' {
+                if depth == 0 {
+                    return i
+                }
+
+                depth = depth - 1
             }
 
             i = i + 1
+        }
+
+        return -1
+    }
+
+    // The index just past a character literal opening at `start` (`'x'`, `'\n'`, `'\''`), or -1 when
+    // the quote does not open one.
+    static func ColumnarInterpolatedStringCharLiteralEnd(literal: string, start: int, end: int): int {
+        if start + 2 < end && literal[start + 1] != '\\' && literal[start + 2] == '\'' {
+            return start + 3
+        }
+
+        if start + 3 < end && literal[start + 1] == '\\' && literal[start + 3] == '\'' {
+            return start + 4
         }
 
         return -1
@@ -289,34 +357,6 @@ class ColumnarInterpolationSplitter {
         }
 
         return false
-    }
-
-    // The FORMAT SPECIFIER boundary, which is the first colon that is part of the hole's structure.
-    // A colon inside a string literal operand is content: `$"{Join(": ", parts):X}"` has exactly
-    // one format specifier and it is the trailing `X`.
-    static func FindColumnarInterpolatedStringColon(literal: string, start: int, length: int): int {
-        end := start + length
-        i := start
-        while i < end {
-            ch := literal[i]
-            if ch == '"' {
-                quotedEnd := ColumnarInterpolatedStringQuotedRegionEnd(literal, i, end)
-                if quotedEnd < 0 {
-                    return -1
-                }
-
-                i = quotedEnd
-                continue
-            }
-
-            if ch == ':' {
-                return i
-            }
-
-            i = i + 1
-        }
-
-        return -1
     }
 
     static func ColumnarInterpolatedStringFormatHasBoundaryChars(literal: string, start: int, length: int): bool {
@@ -343,518 +383,6 @@ class ColumnarInterpolationSplitter {
         }
 
         return false
-    }
-
-    static func ColumnarInterpolatedStringIsIdentifierChain(literal: string, start: int, length: int): bool {
-        if length == 0 {
-            return false
-        }
-
-        expectIdentifierStart := true
-        i := 0
-        while i < length {
-            ch := literal[start + i]
-            if expectIdentifierStart {
-                if !ColumnarInterpolatedStringIsIdentifierStart(ch) {
-                    return false
-                }
-
-                expectIdentifierStart = false
-            } else if ch == '.' {
-                expectIdentifierStart = true
-            } else if !IdentifierText.IsPart(ch) {
-                return false
-            }
-
-            i = i + 1
-        }
-
-        return !expectIdentifierStart
-    }
-
-    static func ColumnarInterpolatedStringIsSupportedSimpleHoleExpression(literal: string, start: int, length: int): bool {
-        if ColumnarInterpolatedStringIsIdentifierChain(literal, start, length) {
-            return true
-        }
-
-        if ColumnarInterpolatedStringIsRootIndexedIdentifierChain(literal, start, length) {
-            return true
-        }
-
-        // A no-argument call on an identifier chain. It is a MATCH, not a decision: a chain that is
-        // not a bare identifier chain -- `name.Contains("zz").ToString()`, whose receiver holds a
-        // string literal -- must still be offered to the arms below rather than refused here.
-        if length > 2 && literal[start + length - 2] == '(' && literal[start + length - 1] == ')' {
-            if ColumnarInterpolatedStringIsIdentifierChain(literal, start, length - 2) {
-                return true
-            }
-        }
-
-        if length > 4 && literal[start + length - 1] == ')' {
-            openParen := -1
-            i := 0
-            while i < length {
-                ch := literal[start + i]
-                if ch == '"' {
-                    quotedEnd := ColumnarInterpolatedStringQuotedRegionEnd(literal, start + i, start + length)
-                    if quotedEnd < 0 {
-                        return false
-                    }
-
-                    i = quotedEnd - start
-                    continue
-                }
-
-                if ch == '(' {
-                    if openParen >= 0 {
-                        return false
-                    }
-
-                    openParen = i
-                } else if ch == ',' {
-                    return false
-                }
-
-                i = i + 1
-            }
-
-            if openParen > 0 && openParen < length - 1 {
-                argStart := start + openParen + 1
-                argLength := length - openParen - 2
-                while argLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[argStart]) {
-                    argStart = argStart + 1
-                    argLength = argLength - 1
-                }
-
-                while argLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[argStart + argLength - 1]) {
-                    argLength = argLength - 1
-                }
-
-                return ColumnarInterpolatedStringIsIdentifierChain(literal, start, openParen) && ColumnarInterpolatedStringIsSupportedCallArgument(literal, argStart, argLength)
-            }
-        }
-
-        return false
-    }
-
-    static func ColumnarInterpolatedStringIsSupportedCallArgument(literal: string, start: int, length: int): bool {
-        if length == 0 {
-            return false
-        }
-
-        parenDepth := 0
-        bracketDepth := 0
-        i := 0
-        while i < length {
-            ch := literal[start + i]
-
-            // A STRING LITERAL IS AN OPERAND. Its contents are skipped whole, so the braces,
-            // colons and commas inside it are content rather than hole structure -- and an
-            // unterminated one is still refused.
-            if ch == '"' {
-                quotedEnd := ColumnarInterpolatedStringQuotedRegionEnd(literal, start + i, start + length)
-                if quotedEnd < 0 {
-                    return false
-                }
-
-                i = quotedEnd - start
-                continue
-            }
-
-            if ch == '{' || ch == '}' || ch == ':' || ch == '\\' {
-                return false
-            }
-
-            if ch == ',' && parenDepth == 0 && bracketDepth == 0 {
-                return false
-            }
-
-            if ch == '(' {
-                parenDepth = parenDepth + 1
-            } else if ch == ')' {
-                parenDepth = parenDepth - 1
-                if parenDepth < 0 {
-                    return false
-                }
-            } else if ch == '[' {
-                bracketDepth = bracketDepth + 1
-            } else if ch == ']' {
-                bracketDepth = bracketDepth - 1
-                if bracketDepth < 0 {
-                    return false
-                }
-            }
-
-            i = i + 1
-        }
-
-        return parenDepth == 0 && bracketDepth == 0
-    }
-
-    static func ColumnarInterpolatedStringIsRootIndexedIdentifierChain(literal: string, start: int, length: int): bool {
-        if length == 0 {
-            return false
-        }
-
-        i := 0
-        if !ColumnarInterpolatedStringIsIdentifierStart(literal[start]) {
-            return false
-        }
-
-        i = 1
-        while i < length && IdentifierText.IsPart(literal[start + i]) {
-            i = i + 1
-        }
-
-        if i >= length {
-            return false
-        }
-
-        if literal[start + i] != '[' {
-            return false
-        }
-
-        i = i + 1
-        if i >= length {
-            return false
-        }
-
-        if ColumnarInterpolatedStringIsAsciiDigit(literal[start + i]) {
-            while i < length && ColumnarInterpolatedStringIsAsciiDigit(literal[start + i]) {
-                i = i + 1
-            }
-        } else {
-            if !ColumnarInterpolatedStringIsIdentifierStart(literal[start + i]) {
-                return false
-            }
-
-            i = i + 1
-            while i < length && IdentifierText.IsPart(literal[start + i]) {
-                i = i + 1
-            }
-        }
-
-        if i >= length {
-            return false
-        }
-
-        if literal[start + i] != ']' {
-            return false
-        }
-
-        i = i + 1
-        if i == length {
-            return true
-        }
-
-        while i < length {
-            if literal[start + i] != '.' {
-                return false
-            }
-
-            i = i + 1
-            if i >= length {
-                return false
-            }
-
-            if !ColumnarInterpolatedStringIsIdentifierStart(literal[start + i]) {
-                return false
-            }
-
-            i = i + 1
-            while i < length && IdentifierText.IsPart(literal[start + i]) {
-                i = i + 1
-            }
-        }
-
-        return true
-    }
-
-    static func ColumnarInterpolatedStringIsSupportedHoleExpression(literal: string, start: int, length: int): bool {
-        if ColumnarInterpolatedStringIsAwaitHoleExpression(literal, start, length) {
-            return true
-        }
-
-        if ColumnarInterpolatedStringIsSupportedSimpleHoleExpression(literal, start, length) {
-            return true
-        }
-
-        if ColumnarInterpolatedStringIsSupportedMultiArgumentCallExpression(literal, start, length) {
-            return true
-        }
-
-        if ColumnarInterpolatedStringIsSupportedCastHoleExpression(literal, start, length) {
-            return true
-        }
-
-        if ColumnarInterpolatedStringIsIntegerAdditiveExpression(literal, start, length) {
-            return true
-        }
-
-        if ColumnarInterpolatedStringIsSupportedParsedHoleExpression(literal, start, length) {
-            return true
-        }
-
-        equality := ColumnarInterpolatedStringFindEqualityOperator(literal, start, length)
-        if equality >= 0 {
-            leftStart := start
-            leftLength := equality
-            rightStart := start + equality + 2
-            rightLength := length - equality - 2
-            while leftLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[leftStart]) {
-                leftStart = leftStart + 1
-                leftLength = leftLength - 1
-            }
-
-            while leftLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[leftStart + leftLength - 1]) {
-                leftLength = leftLength - 1
-            }
-
-            while rightLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[rightStart]) {
-                rightStart = rightStart + 1
-                rightLength = rightLength - 1
-            }
-
-            while rightLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[rightStart + rightLength - 1]) {
-                rightLength = rightLength - 1
-            }
-
-            return ColumnarInterpolatedStringIsSupportedSimpleHoleExpression(literal, leftStart, leftLength) && ColumnarInterpolatedStringIsSupportedSimpleHoleExpression(literal, rightStart, rightLength)
-        }
-
-        coalesce := ColumnarInterpolatedStringFindCoalesceOperator(literal, start, length)
-        if coalesce < 0 {
-            return false
-        }
-
-        leftStart := start
-        leftLength := coalesce
-        rightStart := start + coalesce + 2
-        rightLength := length - coalesce - 2
-        while leftLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[leftStart]) {
-            leftStart = leftStart + 1
-            leftLength = leftLength - 1
-        }
-
-        while leftLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[leftStart + leftLength - 1]) {
-            leftLength = leftLength - 1
-        }
-
-        while rightLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[rightStart]) {
-            rightStart = rightStart + 1
-            rightLength = rightLength - 1
-        }
-
-        while rightLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[rightStart + rightLength - 1]) {
-            rightLength = rightLength - 1
-        }
-
-        return ColumnarInterpolatedStringIsSupportedSimpleHoleExpression(literal, leftStart, leftLength) && ColumnarInterpolatedStringIsSupportedSimpleHoleExpression(literal, rightStart, rightLength)
-    }
-
-    static func ColumnarInterpolatedStringIsAwaitHoleExpression(literal: string, start: int, length: int): bool {
-        while length > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[start]) {
-            start += 1
-            length -= 1
-        }
-        if length <= 5 || literal.Substring(start, 5) != "await" || IdentifierText.IsPart(literal[start + 5]) {
-            return false
-        }
-        return true
-    }
-
-    // A call hole with TWO OR MORE top-level arguments (`{String.Join(separator, numbers)}`): an
-    // identifier-chain callee followed by a balanced argument list whose comma-split segments each
-    // pass the shared call-argument scan. This gate only shapes the split; the parsed-expression
-    // hole plan's preflight typing decides emission, so an admitted-but-unmodeled call still
-    // declines precisely at the hole-resolution site.
-    static func ColumnarInterpolatedStringIsSupportedMultiArgumentCallExpression(literal: string, start: int, length: int): bool {
-        if length < 6 {
-            return false
-        }
-
-        if literal[start + length - 1] != ')' {
-            return false
-        }
-
-        openParen := -1
-        i := 0
-        while i < length {
-            if literal[start + i] == '(' {
-                openParen = i
-                break
-            }
-
-            i = i + 1
-        }
-
-        if openParen <= 0 || openParen >= length - 2 {
-            return false
-        }
-
-        if !ColumnarInterpolatedStringIsIdentifierChain(literal, start, openParen) {
-            return false
-        }
-
-        argumentCount := 0
-        parenDepth := 0
-        bracketDepth := 0
-        segmentStart := openParen + 1
-        j := openParen + 1
-        while j < length - 1 {
-            ch := literal[start + j]
-            if ch == '"' {
-                quotedEnd := ColumnarInterpolatedStringQuotedRegionEnd(literal, start + j, start + length - 1)
-                if quotedEnd < 0 {
-                    return false
-                }
-
-                j = quotedEnd - start
-                continue
-            }
-
-            if ch == ',' && parenDepth == 0 && bracketDepth == 0 {
-                if !ColumnarInterpolatedStringIsSupportedCallArgument(literal, start + segmentStart, j - segmentStart) {
-                    return false
-                }
-
-                argumentCount = argumentCount + 1
-                segmentStart = j + 1
-            } else if ch == '(' {
-                parenDepth = parenDepth + 1
-            } else if ch == ')' {
-                parenDepth = parenDepth - 1
-                if parenDepth < 0 {
-                    return false
-                }
-            } else if ch == '[' {
-                bracketDepth = bracketDepth + 1
-            } else if ch == ']' {
-                bracketDepth = bracketDepth - 1
-                if bracketDepth < 0 {
-                    return false
-                }
-            }
-
-            j = j + 1
-        }
-
-        if parenDepth != 0 || bracketDepth != 0 || argumentCount == 0 {
-            return false
-        }
-
-        return ColumnarInterpolatedStringIsSupportedCallArgument(literal, start + segmentStart, length - 1 - segmentStart)
-    }
-
-    static func ColumnarInterpolatedStringIsSupportedParsedHoleExpression(literal: string, start: int, length: int): bool {
-        if length == 0 {
-            return false
-        }
-
-        parenDepth := 0
-        bracketDepth := 0
-        sawOperator := false
-        sawQuotedOperand := false
-        i := 0
-        while i < length {
-            ch := literal[start + i]
-            if ch == '"' {
-                quotedEnd := ColumnarInterpolatedStringQuotedRegionEnd(literal, start + i, start + length)
-                if quotedEnd < 0 {
-                    return false
-                }
-
-                sawQuotedOperand = true
-                i = quotedEnd - start
-                continue
-            }
-
-            if ch == '{' || ch == '}' || ch == ':' || ch == '\\' {
-                return false
-            }
-
-            if ch == ',' && parenDepth == 0 && bracketDepth == 0 {
-                return false
-            }
-
-            if ch == '(' {
-                parenDepth = parenDepth + 1
-            } else if ch == ')' {
-                parenDepth = parenDepth - 1
-                if parenDepth < 0 {
-                    return false
-                }
-            } else if ch == '[' {
-                bracketDepth = bracketDepth + 1
-            } else if ch == ']' {
-                bracketDepth = bracketDepth - 1
-                if bracketDepth < 0 {
-                    return false
-                }
-            } else if ch == '+' || ch == '-' || ch == '*' || ch == '/' || ch == '%' || ch == '<' || ch == '>' || ch == '&' || ch == '|' {
-                sawOperator = true
-            }
-
-            i = i + 1
-        }
-
-        // A hole that is nothing but a string literal (`{"literal"}`) has no operator and is still
-        // a value the parsed-hole plan can type, so the quoted operand admits it on its own.
-        return (sawOperator || sawQuotedOperand) && parenDepth == 0 && bracketDepth == 0
-    }
-
-    static func ColumnarInterpolatedStringIsSupportedCastHoleExpression(literal: string, start: int, length: int): bool {
-        if length < 4 {
-            return false
-        }
-
-        if literal[start] != '(' {
-            return false
-        }
-
-        close := -1
-        i := 1
-        while i < length {
-            ch := literal[start + i]
-            if ch == ')' {
-                close = i
-                break
-            }
-
-            if ch == '(' || ch == ',' || ch == '{' || ch == '}' || ch == ':' {
-                return false
-            }
-
-            i = i + 1
-        }
-
-        if close <= 1 || close >= length - 1 {
-            return false
-        }
-
-        typeStart := start + 1
-        typeLength := close - 1
-        while typeLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[typeStart]) {
-            typeStart = typeStart + 1
-            typeLength = typeLength - 1
-        }
-
-        while typeLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[typeStart + typeLength - 1]) {
-            typeLength = typeLength - 1
-        }
-
-        operandStart := start + close + 1
-        operandLength := length - close - 1
-        while operandLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[operandStart]) {
-            operandStart = operandStart + 1
-            operandLength = operandLength - 1
-        }
-
-        while operandLength > 0 && ColumnarInterpolatedStringIsTrimSpace(literal[operandStart + operandLength - 1]) {
-            operandLength = operandLength - 1
-        }
-
-        return ColumnarInterpolatedStringIsIdentifierChain(literal, typeStart, typeLength) && ColumnarInterpolatedStringIsSupportedSimpleHoleExpression(literal, operandStart, operandLength)
     }
 
     static func ColumnarInterpolatedStringFindEqualityOperator(literal: string, start: int, length: int): int {
@@ -911,40 +439,6 @@ class ColumnarInterpolationSplitter {
         }
 
         return ch == '\t'
-    }
-
-    static func ColumnarInterpolatedStringIsIntegerAdditiveExpression(literal: string, start: int, length: int): bool {
-        i := 0
-        expectNumber := true
-        sawNumber := false
-        while i < length {
-            ch := literal[start + i]
-            if ColumnarInterpolatedStringIsTrimSpace(ch) {
-                i = i + 1
-                continue
-            }
-
-            if expectNumber {
-                if !ColumnarInterpolatedStringIsAsciiDigit(ch) {
-                    return false
-                }
-
-                sawNumber = true
-                while i < length && ColumnarInterpolatedStringIsAsciiDigit(literal[start + i]) {
-                    i = i + 1
-                }
-                expectNumber = false
-            } else {
-                if ch != '+' && ch != '-' {
-                    return false
-                }
-
-                expectNumber = true
-                i = i + 1
-            }
-        }
-
-        return sawNumber && !expectNumber
     }
 
     // Decompose a cast hole (`(int)priority`, `(int)task.Priority`, `(int)error.Code`) into its
@@ -1164,13 +658,5 @@ class ColumnarInterpolationSplitter {
 
     static func ColumnarInterpolatedStringIsAsciiDigit(ch: char): bool {
         return ch >= '0' && ch <= '9'
-    }
-
-    static func ColumnarInterpolatedStringIsIdentifierStart(ch: char): bool {
-        if ch == '_' {
-            return true
-        }
-
-        return char.IsLetter(ch)
     }
 }

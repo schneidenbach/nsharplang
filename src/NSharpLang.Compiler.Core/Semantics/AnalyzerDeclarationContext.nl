@@ -236,6 +236,7 @@ class AnalyzerDeclarationContext {
     // a compilation setting, not per-file state, so `Reset` leaves it alone exactly as it leaves the
     // SoA gate; a context built without a project behind it wraps in the documented default.
     asyncDefaultFamilyValue: AsyncTaskFamily
+    producesExecutableValue: bool
 
     // WHICH TYPE DECLARES EACH SOURCE METHOD, by declaration identity, built once per analysis on the
     // first ask. A signature built from a `FunctionDeclaration` alone cannot see the type it sits in,
@@ -259,6 +260,7 @@ class AnalyzerDeclarationContext {
         declaredTypeNames = null
         soaEnabledValue = false
         asyncDefaultFamilyValue = AsyncTaskFamily.ValueTask
+        producesExecutableValue = false
         memberOwners = null
     }
 
@@ -268,6 +270,15 @@ class AnalyzerDeclarationContext {
 
     func SetAsyncDefaultFamily(family: AsyncTaskFamily) {
         asyncDefaultFamilyValue = family
+    }
+
+    // WHETHER THE PROJECT BUILDS A PROGRAM (`outputType: exe`, the default) rather than a library.
+    // Only a program has an entry point, so only a program's `main` is held to the CLR's
+    // entry-point signature rules.
+    ProducesExecutable: bool => producesExecutableValue
+
+    func SetProducesExecutable(producesExecutable: bool) {
+        producesExecutableValue = producesExecutable
     }
 
     func SetSoaEnabled(enabled: bool) {
@@ -507,6 +518,23 @@ class AnalyzerDeclarationContext {
         filePath := ""
         if filesByType.TryGetValue(typeInfo, out filePath) {
             return filePath
+        }
+        return null
+    }
+
+    // Resolve the owning source file of a declaration by its AST identity. Top-level extension
+    // functions are materialized from their declaration after all project files have been indexed,
+    // so their signature factory must be given the same file context ordinary member lookup uses.
+    func GetDeclarationFileFor(declaration: object): string? {
+        if declaration == null {
+            return null
+        }
+        for facts in files {
+            for candidate in facts.Declarations {
+                if Object.ReferenceEquals(candidate, declaration) {
+                    return facts.FilePath
+                }
+            }
         }
         return null
     }
@@ -2310,6 +2338,19 @@ class AnalyzerDeclarationContext {
             }
         }
         return null
+    }
+
+    func HasTopLevelLowercaseMain(): bool {
+        for file in files {
+            for declaration in file.Declarations {
+                function := declaration as FunctionDeclaration
+                if function != null && function.Name == "main" {
+                    return true
+                }
+            }
+        }
+
+        return false
     }
 
     func FindFile(filePath: string): AnalyzerDeclarationFileFacts? {

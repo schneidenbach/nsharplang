@@ -21,6 +21,9 @@ import NSharpLang.Compiler.CodeIntelligence
 // `FixApplicatorTextEditOrderer`, `FixApplicatorValidationMessages` and `TextEdit` are all public in
 // this assembly, so the subject, its arguments and the assertions are the same assembly's own.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-Random); this spelling waits only on the
+// pinned seed and can be collapsed to `new Random(1)`, `new Random()` at the next reseed.
+//
 // THE ONE MEASURED WALL THIS FILE IS WRITTEN AROUND. `System.Random` cannot be constructed in this
 // estate — the parameterless constructor declines exactly as the seeded one does — so the deleted
 // file's randomized differential sweep is re-spelled over an N#-written generator. It lives in

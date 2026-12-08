@@ -7,6 +7,8 @@ import NSharpLang.Compiler.Ast
 class DefiniteAssignmentState {
     Candidates: HashSet<string>
     Assigned: HashSet<string>
+    BreakPaths: DefiniteAssignmentJoin?
+    ContinuePaths: DefiniteAssignmentJoin?
     Reported: HashSet<ValueTuple<string, int, int>>
 
     // THE NAMES THAT MUST BE ASSIGNED AT EVERY EXIT, which is a DIFFERENT question from the one
@@ -29,11 +31,6 @@ class DefiniteAssignmentState {
     // say about it. Null for every ordinary walk, which is what makes the report the default.
     Collected: HashSet<string>?
 
-    // ASSIGNED SETS AT `break` STATEMENTS TARGETING THE INNERMOST ENCLOSING `switch`. Non-null only
-    // inside a `switch` case (cleared when entering a nested loop so a loop `break` targets the loop
-    // rather than the enclosing `switch`).
-    SwitchBreakSets: List<HashSet<string>>?
-
     constructor() {
         Candidates = new HashSet<string>(StringComparer.Ordinal)
         Assigned = new HashSet<string>(StringComparer.Ordinal)
@@ -42,6 +39,31 @@ class DefiniteAssignmentState {
         LocalFunctions = new Dictionary<string, LocalFunctionStatement>(StringComparer.Ordinal)
         Active = new HashSet<string>(StringComparer.Ordinal)
         Collected = null
-        SwitchBreakSets = null
+    }
+}
+
+// Join only paths that reach the destination. An empty join has no predecessor.
+class DefiniteAssignmentJoin {
+    Assigned: HashSet<string>?
+
+    func Add(assigned: HashSet<string>) {
+        previous := Assigned
+        if previous == null {
+            copy := new HashSet<string>(StringComparer.Ordinal)
+            copy.UnionWith(assigned)
+            Assigned = copy
+        } else {
+            previous.IntersectWith(assigned)
+        }
+    }
+}
+
+class DefiniteAssignmentCondition {
+    WhenTrue: HashSet<string>
+    WhenFalse: HashSet<string>
+
+    constructor(whenTrue: HashSet<string>, whenFalse: HashSet<string>) {
+        WhenTrue = whenTrue
+        WhenFalse = whenFalse
     }
 }

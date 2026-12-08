@@ -707,7 +707,12 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
         // matched no arm at all and the WHOLE declaration declined at `parse.struct`.
         storageNameEnd := ParseDeclarationMemberNameEnd(declarationTokens, tokens.Count, memberStart)
 
-        if tokens.Kinds[memberStart] == 7 || tokens.Kinds[memberStart] == 85 || tokens.Kinds[memberStart] == 86 {
+        if IsColumnarIndexerDeclaration(declarationTokens, tokens.Count, memberStart) {
+            scan = ParseColumnarIndexerBodyEnd(source, declarationTokens, tokens.Count, memberStart, typeResult)
+            if scan < 0 {
+                return -1
+            }
+        } else if tokens.Kinds[memberStart] == 7 || tokens.Kinds[memberStart] == 85 || tokens.Kinds[memberStart] == 86 {
             methodSignatureEnd := ParseDeclarationFunctionSignatureEndCore(source, declarationTokens, tokens.Count, memberStart)
             if methodSignatureEnd < 0 || methodSignatureEnd >= tokens.Count {
                 return -1

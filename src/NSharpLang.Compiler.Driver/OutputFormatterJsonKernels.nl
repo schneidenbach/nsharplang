@@ -3,6 +3,7 @@ namespace NSharpLang.Compiler.CodeIntelligence
 import System.Collections.Generic
 import System.Text.Json
 import NSharpLang.Cli
+import NSharpLang.Compiler
 import NSharpLang.Compiler.Performance
 
 class OutputFormatterJsonKernels {
@@ -293,6 +294,9 @@ class OutputFormatterJsonKernels {
             return payload
         }
 
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-file-member-name); this spelling waits
+        // only on the pinned seed and can be collapsed to a member named `file` at the next reseed.
+        //
         // The JSON KEY is `file` and stays `file`; the MEMBER it is read from is `filePath`.
         // `file` is a hard keyword in N# with no escape, so no N# type can declare a member called
         // `file` and this branch — written for a C# anonymous type — had no N# producer at all
@@ -727,6 +731,23 @@ class OutputFormatterJsonKernels {
             payload["docsUrl"] = result.DocsUrl ?? ""
         }
 
+        // An NL924 internal compiler error's fault, stack trace included, ALWAYS: a JSON consumer
+        // filing the report has no other way to get the stack. Absent on every other diagnostic.
+        internalError := result.InternalError
+        if internalError != null {
+            payload["internalError"] = BuildInternalError(internalError)
+        }
+
+        return payload
+    }
+
+    static func BuildInternalError(fault: CompilerFault): Dictionary<string, object> {
+        payload := new Dictionary<string, object>()
+        payload["stage"] = fault.Stage
+        payload["member"] = fault.MemberName
+        payload["exceptionType"] = fault.ExceptionType
+        payload["exceptionMessage"] = fault.ExceptionMessage
+        payload["stackTrace"] = fault.Trace
         return payload
     }
 

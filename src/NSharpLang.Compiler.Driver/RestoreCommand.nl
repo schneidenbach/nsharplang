@@ -90,7 +90,10 @@ class RestoreCommand {
 
             return true
         } catch ex: Exception {
-            Console.Error.WriteLine(RestoreCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            Console.Error.WriteLine(RestoreCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
             return false
         }
     }

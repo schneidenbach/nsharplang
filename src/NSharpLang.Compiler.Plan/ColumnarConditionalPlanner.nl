@@ -98,6 +98,7 @@ class ColumnarConditionalPlanner {
         scratch := new ColumnarCodePlan()
         scratch.EnablePlanLocalMirror(bindings.PlanLocalMirrorTypes())
         scratch.EnableNestedValueFrame()
+        scratch.IteratorTypeDiscovery = bindings.IteratorMoveNextEmitter != null
         if methodBodySchema {
             scratch.PrepareMethodBody()
         } else {
@@ -228,7 +229,7 @@ class ColumnarConditionalPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 

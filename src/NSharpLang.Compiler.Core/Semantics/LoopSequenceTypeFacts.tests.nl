@@ -137,13 +137,12 @@ test "loop sequence facts refuse what is not a sequence" {
     assert LoopSequenceTypeFacts.SequenceElementType(typeof(System.Threading.Tasks.Task<int>), false) == null
 }
 
-// AN ARRAY AND A `string` ARE NOT DECIDED HERE, and the reason is not that this owner refuses them:
-// `System.Array` carries a non-generic `GetEnumerator` and `string` carries a `CharEnumerator`, so
-// both DO answer the pattern. They answer the WRONG THING for a loop — `object` rather than the
-// array's element type, and a heap-allocated enumerator rather than an index — which is why the
-// walks that type a `foreach` answer them in their own arms BEFORE asking this one.
+// AN ARRAY AND A `string` ARE STILL HANDLED BY INDEXED LOOPS IN CALLERS FIRST: `System.Array`
+// carries a non-generic `GetEnumerator`, so the retrofitted-interface rule now recovers the array's
+// typed `IEnumerable<T>` element (`Int32` for `int[]`), while `string` carries `CharEnumerator`.
+// Callers still handle both directly so loops index instead of allocating an enumerator.
 test "an array and a string answer the pattern, which is why their callers answer them first" {
-    assert LoopFactsSequenceElementName(typeof(int[]), false) == "Object"
+    assert LoopFactsSequenceElementName(typeof(int[]), false) == "Int32"
     assert LoopFactsSequenceElementName(typeof(string), false) == "Char"
 }
 

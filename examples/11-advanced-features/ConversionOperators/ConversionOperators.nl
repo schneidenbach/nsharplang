@@ -61,7 +61,7 @@ class Money {
         return m.Amount
     }
 
-    func ToString(): string {
+    override func ToString(): string {
         return $"{Amount:F2} {Currency}"
     }
 }

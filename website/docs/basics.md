@@ -93,6 +93,16 @@ The task is `ValueTask` by default, or `Task` when `project.yml` sets
 member it replaces, and writing the task type (`: Task<string>`) always wins. See
 [Implicit Task Wrapping](./functions.md#implicit-task-wrapping) for the full rule.
 
+The compiler lowers async bodies to resumable state machines. The body starts on the calling thread
+and runs until it returns or reaches an incomplete `await`; at that point the call returns its task
+and the continuation runs when the awaitable completes. The suspended method does not hold a thread,
+so independent operations can overlap without blocking a thread per `await`. Already-completed awaits
+continue inline, and a method with no incomplete await may finish before its call returns. Exceptions
+from the body are recorded on its task, including exceptions before the first suspension. The CLR
+entry wrapper is the one place that waits synchronously: it waits once for a task-returning `main`
+before the process exits. Use `await` only in an async function or lambda; `await` elsewhere is
+[`NL353`](./errors/NL353.md).
+
 ### Lambda Expressions
 
 N# supports lambda expressions for inline functions:
@@ -154,6 +164,13 @@ collection's type *has*, never at what it is called. In order:
    readable `Current` and a parameterless `bool MoveNext()`. `x` is typed as `Current`'s type.
 4. **`IEnumerable<T>`**, and then the non-generic **`IEnumerable`** (where `x` is `object`).
 
+One refinement goes past C#: when the pattern's `Current` is `object` but the collection also
+implements exactly one `IEnumerable<T>`, `x` is typed `T` and the loop enumerates through that
+interface. This is the shape of collections that were retrofitted with generics, such as
+`MatchCollection` and `CaptureCollection`, so `for m in Regex.Matches(text, "[a-z]+")` reads
+`m.Value` directly. (C#'s `foreach (var m in ...)` would make `m` an `object`.) A collection that
+implements two different `IEnumerable<T>`s, such as `GroupCollection`, keeps `object`.
+
 The pattern is why `List<T>`, `Dictionary<K, V>` (which iterates `KeyValuePair<K, V>`),
 `Span<T>`, `Stack<T>`, `Dictionary<K, V>.Keys`, `JsonElement.EnumerateArray()` and a type you wrote
 yourself all iterate without implementing anything:
@@ -193,20 +210,20 @@ The loop variable may carry a type, `for x: T in e`, and each element is then co
 per iteration:
 
 ```n#
-for m: Match in Regex.Matches(text, "a") {   // MatchCollection's elements are `object`
-    total += m.Length
+for label: string in labels {   // labels is an ArrayList, whose elements are `object`
+    total += label.Length
 }
 ```
 
 This is what makes a sequence typed by an interface *wider* than its contents usable at the type its
-elements actually have. `MatchCollection` and `ArrayList` are plain `IEnumerable`s, so without the
-annotation `m` would be an `object` and `.Length` could not be spelled.
+elements actually have. `ArrayList` is a plain `IEnumerable`, so without the annotation `label` would
+be an `object` and `.Length` could not be spelled.
 
 The conversion is the one a **cast** performs, not the one an assignment performs — which is exactly
 why the downcast above is allowed. All of these are legal:
 
 ```n#
-for m: Match in Regex.Matches(text, "a") { }   // a downcast out of `object`
+for label: string in labels { }                // a downcast out of `object` (labels: ArrayList)
 for v: int in boxedValues { }                  // an unboxing, from List<object>
 for n: long in numbers { }                     // a numeric widening, from int[]
 for value: object in numbers { }               // a boxing widening
@@ -601,6 +618,13 @@ carries its suffix (`3L`, `18446744073709551615UL`), and a `float` argument carr
 argument converts the same way, one element at a time: `[Bytes([1, 2])]` fills a `byte[]` parameter
 because each element is a constant a `byte` holds, and `[Bytes([1, 300])]` is refused.
 
+A source `const` field can also supply an argument, as in `[Mark(Messages.Code)]`. An `object`
+parameter preserves the constant's type. For example, `[Mark(1.5f)]` stores a `System.Single` when
+the constructor takes `object`.
+
+When several constructors accept the arguments, an exact type match is preferred for each argument.
+For example, an `int` argument selects the `int` overload even when its value fits in a `byte`.
+
 An argument the constructor gives a **default** may be left off, and the default is what the metadata
 carries — a custom-attribute blob has no notion of an omitted argument, so N# writes the declared
 value exactly as the C# compiler does:
@@ -710,10 +734,9 @@ above marks `get_IsOk`, and a property with both accessors marks both. That is N
 C# writes as a per-accessor `[MethodImpl]`.
 
 The option may be written as a single member, as a `|` combination, or fully qualified as
-`System.Runtime.CompilerServices.MethodImplOptions.NoInlining`. There is no way to name a constant of
-enum type at type scope in N# — `const` is a local-variable keyword, not a field modifier — so where
-C# would declare `private const MethodImplOptions HotPathImpl = ...` and reuse it, N# writes the
-combination at each member.
+`System.Runtime.CompilerServices.MethodImplOptions.NoInlining`. Write the enum expression at each
+attribute that needs it. N# supports class constants such as `const Limit: int = 7`. A
+`const MethodImplOptions` field initialized with an enum expression currently reports NL103.
 
 Three mistakes are refused rather than dropped: the attribute on a declaration that has no
 implementation flags ([`NL930`](./errors/NL930.md)), a value with a bit no `MethodImplOptions` member

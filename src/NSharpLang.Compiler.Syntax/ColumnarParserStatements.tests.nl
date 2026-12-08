@@ -881,3 +881,109 @@ test "issue 484: is and as bind at relational precedence below addition in colum
     asLeft := asProbe.ChildIndices[asProbe.ChildStarts[asExpr]]
     assert asProbe.NodeKinds[asLeft] == 12
 }
+
+// ---- #431: a line that starts with a binary operator starts a new statement ----
+//
+// THE DOCUMENTED RULE (website/docs/functions.md, "Expression-Bodied Functions"): an expression
+// continues across a line break only after `=>` or an operator that takes a right-hand side, or
+// before a leading `.` / `?.`. `-b`, `+b` and `*b` at the start of a line used to be read as the
+// right operand of the line above, so `print a` / `-b` printed `a - b`. Both front ends now stop
+// the binary climb at an operator that opens a line: the recovery parser (`CheckInfixOperator`)
+// and the columnar kernel (`ParserTokenBeginsLine` in `ParseBinaryExpressionNode`).
+
+// The body's statements as a comma-separated list of kinds, with a declaration's or print's
+// operand kind in brackets. A string kernel for the reasons `PsCensus` gives.
+func PsStatementShapes(source: string): string {
+    unit := PsAst(source)
+    if unit == null {
+        return "<no-unit>"
+    }
+
+    builder := new StringBuilder()
+    for declaration in unit.Declarations {
+        functionDeclaration := declaration as FunctionDeclaration
+        if functionDeclaration == null {
+            continue
+        }
+
+        body := functionDeclaration.Body
+        if body == null {
+            continue
+        }
+
+        for statement in body.Statements {
+            if builder.Length > 0 {
+                builder.Append(",")
+            }
+
+            builder.Append(statement.GetType().Name)
+            variable := statement as VariableDeclarationStatement
+            if variable != null && variable.Initializer != null {
+                builder.Append("[" + (must variable.Initializer).GetType().Name + "]")
+            }
+
+            printed := statement as PrintStatement
+            if printed != null {
+                builder.Append("[" + printed.Value.GetType().Name + "]")
+            }
+
+            expressionStatement := statement as ExpressionStatement
+            if expressionStatement != null {
+                builder.Append("[" + expressionStatement.Expression.GetType().Name + "]")
+            }
+        }
+    }
+
+    return builder.ToString()
+}
+
+func KernelHasBinaryNode(source: string): bool {
+    probe := new StatementKernelProbe(source)
+    index := 0
+    while index < probe.NodeCount {
+        if probe.NodeKinds[index] == 12 {
+            return true
+        }
+
+        index = index + 1
+    }
+
+    return false
+}
+
+test "#431: a leading minus, plus or star after `print a` starts its own statement" {
+    assert PsStatementShapes("func f() {\n    print a\n    -b\n}\n") == "PrintStatement[IdentifierExpression],ExpressionStatement[UnaryExpression]", PsStatementShapes("func f() {\n    print a\n    -b\n}\n")
+    // N# has no unary plus, so `+b` on its own line is reported where it stands instead of adding.
+    assert PsStatementShapes("func f() {\n    print a\n    +b\n}\n").StartsWith("PrintStatement[IdentifierExpression],"), PsStatementShapes("func f() {\n    print a\n    +b\n}\n")
+    assert PsCensus("func f() {\n    print a\n    +b\n}\n").Contains("@3:5"), PsCensus("func f() {\n    print a\n    +b\n}\n")
+    assert PsCensus("func f() {\n    print a\n    *b\n}\n").Contains("NL101@3:5"), PsCensus("func f() {\n    print a\n    *b\n}\n")
+}
+
+test "#431: a leading operator under a declaration starts its own statement" {
+    assert PsStatementShapes("func f() {\n    c := a\n    -b\n}\n") == "VariableDeclarationStatement[IdentifierExpression],ExpressionStatement[UnaryExpression]", PsStatementShapes("func f() {\n    c := a\n    -b\n}\n")
+    assert PsStatementShapes("func f() {\n    c := a\n        + b\n}\n").StartsWith("VariableDeclarationStatement[IdentifierExpression],"), PsStatementShapes("func f() {\n    c := a\n        + b\n}\n")
+    assert PsCensus("func f() {\n    c := a\n        + b\n}\n").Contains("@3:9"), PsCensus("func f() {\n    c := a\n        + b\n}\n")
+    assert PsCensus("func f() {\n    c := a\n        == b\n}\n").Contains("NL101@3:9"), PsCensus("func f() {\n    c := a\n        == b\n}\n")
+    assert PsCensus("func f() {\n    c := a\n        ?? b\n}\n").Contains("NL101@3:9"), PsCensus("func f() {\n    c := a\n        ?? b\n}\n")
+}
+
+test "#431: NEGATIVE -- a trailing operator, a leading `.` and a same-line operator still continue" {
+    assert PsCensus("func f() {\n    c := a +\n        b\n}\n") == "", PsCensus("func f() {\n    c := a +\n        b\n}\n")
+    assert PsStatementShapes("func f() {\n    c := a +\n        b\n}\n") == "VariableDeclarationStatement[BinaryExpression]", PsStatementShapes("func f() {\n    c := a +\n        b\n}\n")
+    assert PsStatementShapes("func f() {\n    c := a &&\n        b\n}\n") == "VariableDeclarationStatement[BinaryExpression]", PsStatementShapes("func f() {\n    c := a &&\n        b\n}\n")
+    assert PsStatementShapes("func f() {\n    c := a - b\n}\n") == "VariableDeclarationStatement[BinaryExpression]", PsStatementShapes("func f() {\n    c := a - b\n}\n")
+    assert PsStatementShapes("func f() {\n    c := a\n        .B\n}\n") == "VariableDeclarationStatement[MemberAccessExpression]", PsStatementShapes("func f() {\n    c := a\n        .B\n}\n")
+}
+
+test "#431: the columnar statement kernel stops at an operator that opens a line" {
+    assert !KernelHasBinaryNode("c := a\n    - b")
+    assert !KernelHasBinaryNode("c := a\n    * b")
+    assert KernelHasBinaryNode("c := a -\n    b")
+    assert KernelHasBinaryNode("c := a - b")
+}
+
+test "#431: an invalid continuation of an if condition keeps its else attached" {
+    source := "func f(a: int, b: int) {\n    if a > 0\n        && b > 10 {\n        print a\n    } else {\n        print b\n    }\n}\n"
+    assert PsCensus(source) == "NL101@3:9+2;", PsCensus(source)
+    assert PsStatementShapes(source) == "IfStatement", PsStatementShapes(source)
+}

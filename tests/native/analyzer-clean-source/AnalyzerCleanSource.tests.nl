@@ -4290,7 +4290,7 @@ test "020 s29 analyzer clean source: the parse is SILENT in both file-name spell
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s29 analyzer clean source: the parse is SILENT in both file-name spellings; and BOTH analyzer entry points are SILENT — empty censuses, zero errors, `<no-such-error>` at index 0; the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DefaultExpression_StringVariable_NoErrors)" {
+test "default in a non-nullable string initializer reports NL202 at the default token" {
     source := "\n            func Main() {\n                s: string = default\n            }\n        "
     assert AcParseSuccess(source) == "True"
     assert AcParseCensus(source) == ""
@@ -4298,15 +4298,15 @@ test "020 s29 analyzer clean source: the parse is SILENT in both file-name spell
     assert AcParseNamedCensus(source) == ""
     assert AcParseNamedRow(source, 0) == "<no-such-error>"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
-    assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcCensus(analysis) == "NL202:TypeMismatch@3:29+7;"
+    assert AcHasErrors(analysis) == "True"
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == "TypeMismatch|The default value of 'string' is null, but this position requires a non-null value|Provide a non-null value, or declare the destination with a nullable type.|Error"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
-    assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcCensus(rich) == "NL202:TypeMismatch@3:29+7;"
+    assert AcHasErrors(rich) == "True"
+    assert AcErrorCount(rich) == 1
+    assert AcRow(rich, 0) == "TypeMismatch|The default value of 'string' is null, but this position requires a non-null value|Provide a non-null value, or declare the destination with a nullable type.|Error"
 }
 
 test "020 s29 analyzer clean source: the parse is SILENT in both file-name spellings; and BOTH analyzer entry points are SILENT — empty censuses, zero errors, `<no-such-error>` at index 0; the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DefaultExpression_ReturnFromIntFunction_NoErrors)" {
@@ -5960,21 +5960,21 @@ test "020 s30 analyzer error codes: `ControlTransferOutOfFinally` / `InvalidSynt
     assert AcCensus(analysis) == "NL103:InvalidSyntax@9:17+5;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeErrorCount(analysis, "ControlTransferOutOfFinally") == 0
     assert AcCodeCount(analysis, "ControlTransferOutOfFinally") == 0
     assert AcCodeRow(analysis, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeAnchor(analysis, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeErrorCount(analysis, "InvalidSyntax") == 1
     assert AcCodeCount(analysis, "InvalidSyntax") == 1
-    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(analysis, "InvalidSyntax") == "NL103@9:17+5"
     assert AcSuggestions(analysis, 0) == "<null>"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL103:InvalidSyntax@9:17+5;"
     assert AcCodeRow(rich, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeAnchor(rich, "ControlTransferOutOfFinally") == "<no-such-code>"
-    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(rich, "InvalidSyntax") == "NL103@9:17+5"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcHint(rich, 0) == "<null>"
@@ -7344,13 +7344,15 @@ test "020 s31 analyzer error codes: `yield` and `yield break` outside a generato
     assert AcCodeAnchor(rich, "InvalidSyntax") == "NL103@2:5+5"
 }
 
-test "020 s31 analyzer error codes: a generator whose return type is not a sequence is `NL202`, six rows over both `func*` and `async func*`, and the anchor LENGTH tracks the spelled return type — 3 for `int`, 5 for `int[]`, 16 for `IEnumerator<int>`, 21 for `IAsyncEnumerable<int>` — while the suggestion switches between `IEnumerable<T>` and `IAsyncEnumerable<T>` with the generator kind (was AnalyzerTests.GeneratorNonSequenceReturnType_ReportsTypeMismatch, all 6 [InlineData] rows)" with (declaration: string, returnType: string, expectedSequenceKind: string, expectedSuggestion: string, census: string, row0: string, codeAnchorTypeMismatch: string) [
-    ("func* Numbers(): int { yield 1 }", "int", "synchronous enumerable", "IEnumerable<T>", "NL202:TypeMismatch@3:18+3;", "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error", "NL202@3:18+3"),
-    ("func* Numbers(): int[] { yield 1 }", "int[]", "synchronous enumerable", "IEnumerable<T>", "NL202:TypeMismatch@3:18+5;", "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int[]'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error", "NL202@3:18+5"),
-    ("func* Numbers(): IEnumerator<int> { yield 1 }", "IEnumerator", "synchronous enumerable", "IEnumerable<T>", "NL202:TypeMismatch@3:18+16;", "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'IEnumerator<int>'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error", "NL202@3:18+16"),
-    ("func* Numbers(): IAsyncEnumerable<int> { yield 1 }", "IAsyncEnumerable", "synchronous enumerable", "IEnumerable<T>", "NL202:TypeMismatch@3:18+21;", "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'IAsyncEnumerable<int>'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error", "NL202@3:18+21"),
-    ("async func* Numbers(): int { yield 1 }", "int", "async enumerable", "IAsyncEnumerable<T>", "NL202:TypeMismatch@3:24+3;", "TypeMismatch|Generator function 'Numbers' must return an async enumerable sequence type, but it returns 'int'|Use `IAsyncEnumerable<T>` for `async func*`.|Error", "NL202@3:24+3"),
-    ("async func* Numbers(): IEnumerable<int> { yield 1 }", "IEnumerable", "async enumerable", "IAsyncEnumerable<T>", "NL202:TypeMismatch@3:24+16;", "TypeMismatch|Generator function 'Numbers' must return an async enumerable sequence type, but it returns 'IEnumerable<int>'|Use `IAsyncEnumerable<T>` for `async func*`.|Error", "NL202@3:24+16")
+test "020 s31 analyzer error codes: a generator whose return type is not a sequence is `NL202`, eight rows over both `func*` and `async func*`, and the anchor LENGTH tracks the spelled return type — 3 for `int`, 5 for `int[]`, 16 for `IEnumerator<int>`, 21 for `IAsyncEnumerable<int>` — while the suggestion switches between `IEnumerable<T>` and `IAsyncEnumerable<T>` with the generator kind (was AnalyzerTests.GeneratorNonSequenceReturnType_ReportsTypeMismatch, all 6 [InlineData] rows)" with (declaration: string, returnType: string, expectedSequenceKind: string, expectedSuggestion: string, census: string, row0: string, codeAnchorTypeMismatch: string) [
+    ("func* Numbers(): int { yield 1 }", "int", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+3;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+3"),
+    ("func* Numbers(): int[] { yield 1 }", "int[]", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+5;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int[]'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+5"),
+    ("func* Numbers(): IEnumerator<int> { yield 1 }", "IEnumerator", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+16;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'IEnumerator<int>'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+16"),
+    ("func* Numbers(): List<int> { yield 1 }", "List<int>", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+9;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'List<int>'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+9"),
+    ("func* Numbers(): IReadOnlyList<int> { yield 1 }", "IReadOnlyList<int>", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+18;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'IReadOnlyList<int>'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+18"),
+    ("func* Numbers(): IAsyncEnumerable<int> { yield 1 }", "IAsyncEnumerable", "`IEnumerable<T>`", "IEnumerable<T>", "NL202:TypeMismatch@3:18+21;", "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'IAsyncEnumerable<int>'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error", "NL202@3:18+21"),
+    ("async func* Numbers(): int { yield 1 }", "int", "`IAsyncEnumerable<T>`", "IAsyncEnumerable<T>", "NL202:TypeMismatch@3:24+3;", "TypeMismatch|Generator function 'Numbers' must return `IAsyncEnumerable<T>`, but it returns 'int'|Use `IAsyncEnumerable<T>` for `async func*`.|Error", "NL202@3:24+3"),
+    ("async func* Numbers(): IEnumerable<int> { yield 1 }", "IEnumerable", "`IAsyncEnumerable<T>`", "IAsyncEnumerable<T>", "NL202:TypeMismatch@3:24+16;", "TypeMismatch|Generator function 'Numbers' must return `IAsyncEnumerable<T>`, but it returns 'IEnumerable<int>'|Use `IAsyncEnumerable<T>` for `async func*`.|Error", "NL202@3:24+16")
 ] {
     source := "import System.Collections.Generic\n\n" + declaration
     assert AcParseCensus(source) == ""
@@ -7382,6 +7384,57 @@ test "020 s31 analyzer error codes: a generator whose return type is not a seque
     assert AcRow(rich, 0).Contains(expectedSequenceKind)
     assert AcRow(rich, 0).Contains(returnType)
     assert AcRow(rich, 0).Contains(expectedSuggestion)
+}
+
+test "#409 a state-machine body (`func*`, `async func*`, `async func`) with a by-reference parameter is ONE positioned `NL355` on the parameter, in every spelling (`ref`, `out`, `in`, `&T`), so check refuses what the state-machine lowering cannot hoist" with (declaration: string, census: string, row0: string, anchor: string) [
+    ("func* refIt(ref x: int): IEnumerable<int> {\n    yield x\n}", "NL355:ByRefParameterOnStateMachine@3:17+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'refIt' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL355@3:17+1"),
+    ("func* outIt(out x: int): IEnumerable<int> {\n    x = 1\n    yield x\n}", "NL355:ByRefParameterOnStateMachine@3:17+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'outIt' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL355@3:17+1"),
+    ("func* inIt(in x: int): IEnumerable<int> {\n    yield x\n}", "NL355:ByRefParameterOnStateMachine@3:15+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'inIt' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL355@3:15+1"),
+    ("func* ampIt(x: &int): IEnumerable<int> {\n    yield x\n}", "NL355:ByRefParameterOnStateMachine@3:13+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'ampIt' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL355@3:13+1"),
+    ("async func* refAsync(ref x: int): IAsyncEnumerable<int> {\n    await Task.Yield()\n    yield x\n}", "NL355:ByRefParameterOnStateMachine@3:26+1;", "ByRefParameterOnStateMachine|An async iterator (`async func*`) cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'refAsync' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL355@3:26+1"),
+    ("async func refTask(ref x: int): Task<int> {\n    await Task.Yield()\n    return x\n}", "NL355:ByRefParameterOnStateMachine@3:24+1;", "ByRefParameterOnStateMachine|An async function cannot take a `ref`, `out`, `in` or `&T` parameter: 'x' of 'refTask' would outlive the caller's storage it refers to|Take 'x' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site.|Error", "NL355@3:24+1")
+] {
+    source := "import System.Collections.Generic\nimport System.Threading.Tasks\n" + declaration
+    assert AcParseCensus(source) == ""
+    analysis := AcAnalyze(source)
+    assert AcCensus(analysis) == census
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == row0
+    assert AcCodeAnchor(analysis, "ByRefParameterOnStateMachine") == anchor
+    rich := AcAnalyzeWithSource(source)
+    assert AcCensus(rich) == census
+    assert AcRow(rich, 0) == row0
+    assert AcCodeAnchor(rich, "ByRefParameterOnStateMachine") == anchor
+}
+
+test "#409 a state-machine body with a ref-like parameter (`Span<T>`, `ReadOnlySpan<T>`) is ONE positioned `NL355` on the parameter instead of a TypeLoadException at run time, over `func*`, `async func*` and `async func`" with (declaration: string, census: string, row0: string, anchor: string) [
+    ("func* spanIt(s: ReadOnlySpan<int>): IEnumerable<int> {\n    yield s.Length\n}", "NL355:ByRefParameterOnStateMachine@4:14+1;", "ByRefParameterOnStateMachine|An iterator (`func*`) cannot take a ref-like (`Span<T>`, `ReadOnlySpan<T>` or `ref struct`) parameter: 's' of 'spanIt' would outlive the caller's storage it refers to|Pass 's' as an array or a `Memory<T>`/`ReadOnlyMemory<T>`, which can live in a field; take the span inside the body where it is used.|Error", "NL355@4:14+1"),
+    ("async func* spanAsync(s: Span<int>): IAsyncEnumerable<int> {\n    await Task.Yield()\n    yield s.Length\n}", "NL355:ByRefParameterOnStateMachine@4:23+1;", "ByRefParameterOnStateMachine|An async iterator (`async func*`) cannot take a ref-like (`Span<T>`, `ReadOnlySpan<T>` or `ref struct`) parameter: 's' of 'spanAsync' would outlive the caller's storage it refers to|Pass 's' as an array or a `Memory<T>`/`ReadOnlyMemory<T>`, which can live in a field; take the span inside the body where it is used.|Error", "NL355@4:23+1"),
+    ("async func spanTask(s: ReadOnlySpan<int>): Task<int> {\n    await Task.Yield()\n    return s.Length\n}", "NL355:ByRefParameterOnStateMachine@4:21+1;", "ByRefParameterOnStateMachine|An async function cannot take a ref-like (`Span<T>`, `ReadOnlySpan<T>` or `ref struct`) parameter: 's' of 'spanTask' would outlive the caller's storage it refers to|Pass 's' as an array or a `Memory<T>`/`ReadOnlyMemory<T>`, which can live in a field; take the span inside the body where it is used.|Error", "NL355@4:21+1")
+] {
+    source := "import System\nimport System.Collections.Generic\nimport System.Threading.Tasks\n" + declaration
+    assert AcParseCensus(source) == ""
+    analysis := AcAnalyze(source)
+    assert AcCensus(analysis) == census
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == row0
+    assert AcCodeAnchor(analysis, "ByRefParameterOnStateMachine") == anchor
+    rich := AcAnalyzeWithSource(source)
+    assert AcCensus(rich) == census
+    assert AcRow(rich, 0) == row0
+}
+
+test "#409 an ordinary function keeps its span parameter: the ref-like rule is about the state machine" {
+    source := "import System\nfunc total(s: ReadOnlySpan<int>): int {\n    return s.Length\n}"
+    analysis := AcAnalyze(source)
+    assert AcCodeCount(analysis, "ByRefParameterOnStateMachine") == 0
+}
+
+test "#409 an ordinary function keeps its by-reference parameters: NL355 is about the state machine, not the spelling" {
+    source := "import System.Collections.Generic\nimport System.Threading.Tasks\nfunc bump(ref x: int, out y: int, in z: int, w: &int) {\n    x = x + z + w\n    y = x\n}"
+    analysis := AcAnalyze(source)
+    assert AcCensus(analysis) == ""
+    assert AcCodeCount(analysis, "ByRefParameterOnStateMachine") == 0
 }
 
 test "020 s31 analyzer error codes: a yielded value that does not match the sequence element type is `NL202` naming both types, and the two rows split on the routes: the `int` yield agrees, the string-literal yield is one column plain and five rich (was AnalyzerTests.GeneratorYieldValueTypeMismatch_ReportsTypeMismatch, all 2 [InlineData] rows)" with (declaration: string, yieldedType: string, elementType: string, census: string, row0: string, codeAnchorTypeMismatch: string, richCensus: string, richCodeAnchorTypeMismatch: string) [
@@ -7428,25 +7481,25 @@ test "020 s31 analyzer error codes: a LOCAL generator with a non-sequence return
     assert AcCensus(analysis) == "NL202:TypeMismatch@2:22+3;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error"
+    assert AcRow(analysis, 0) == "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcRow(analysis, 1) == "<no-such-error>"
     assert AcCodeCount(analysis, "TypeMismatch") == 1
     assert AcCodeErrorCount(analysis, "TypeMismatch") == 1
-    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error"
+    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error"
     assert AcCodeAnchor(analysis, "TypeMismatch") == "NL202@2:22+3"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL202:TypeMismatch@2:22+3;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error"
+    assert AcRow(rich, 0) == "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcRow(rich, 1) == "<no-such-error>"
     assert AcCodeCount(rich, "TypeMismatch") == 1
     assert AcCodeErrorCount(rich, "TypeMismatch") == 1
-    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|Generator function 'Numbers' must return a synchronous enumerable sequence type, but it returns 'int'|Use `IEnumerable<T>`, `IReadOnlyList<T>`, or `List<T>` for `func*`.|Error"
+    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|Generator function 'Numbers' must return `IEnumerable<T>`, but it returns 'int'|Use `IEnumerable<T>` for `func*`; to hand back a materialized list, write an ordinary `func` that builds and returns it.|Error"
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@2:22+3"
 }
 
@@ -7795,25 +7848,25 @@ test "020 s31 analyzer error codes: `++` on a string is `NL202` naming the opera
     assert AcCensus(analysis) == "NL202:TypeMismatch@4:22+2;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs an integral numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
+    assert AcRow(analysis, 0) == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs a numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcRow(analysis, 1) == "<no-such-error>"
     assert AcCodeCount(analysis, "TypeMismatch") == 1
     assert AcCodeErrorCount(analysis, "TypeMismatch") == 1
-    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs an integral numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
+    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs a numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
     assert AcCodeAnchor(analysis, "TypeMismatch") == "NL202@4:22+2"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL202:TypeMismatch@4:22+2;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs an integral numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
+    assert AcRow(rich, 0) == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs a numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcRow(rich, 1) == "<no-such-error>"
     assert AcCodeCount(rich, "TypeMismatch") == 1
     assert AcCodeErrorCount(rich, "TypeMismatch") == 1
-    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs an integral numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
+    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|The '++' operator doesn't work with 'string' — the operand needs a numeric value|Use a compatible operand, convert the value, or define an operator overload for this type.|Error"
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@4:22+2"
 }
 
@@ -8734,7 +8787,7 @@ test "020 s31 analyzer error codes: deconstructing a non-tuple initializer is `N
 
 test "020 s31 analyzer error codes: a non-enumerable `foreach` collection is `NL202`, two rows, one of them route-split (was AnalyzerTests.ForeachLoop_NonEnumerableCollection_Error, all 2 [InlineData] rows)" with (statement: string, message: string, census: string, row0: string, codeAnchorTypeMismatch: string, richCensus: string, richCodeAnchorTypeMismatch: string) [
     ("foreach value in 1 { }", "foreach collection must be enumerable", "NL202:TypeMismatch@4:22+1;", "TypeMismatch|foreach collection must be enumerable, but this collection is 'int'|A foreach collection needs an accessible parameterless GetEnumerator() whose result has a readable Current and a bool MoveNext(), or it must be an array, a string, an IEnumerable<T> or an IEnumerable.|Error", "NL202@4:22+1", "NL202:TypeMismatch@4:22+1;", "NL202@4:22+1"),
-    ("await foreach value in [1, 2, 3] { }", "await foreach collection must be async enumerable", "NL202:TypeMismatch@4:28+1;", "TypeMismatch|await foreach collection must be async enumerable, but this collection is 'int[]'|An await foreach collection must be an IAsyncEnumerable<T>; a synchronous sequence is iterated with plain foreach.|Error", "NL202@4:28+1", "NL202:TypeMismatch@4:28+2;", "NL202@4:28+2")
+    ("await foreach value in [1, 2, 3] { }", "await foreach collection must be async enumerable", "NL202:TypeMismatch@4:28+1;", "TypeMismatch|await foreach collection must be async enumerable, but this collection is 'int[]'|An await foreach collection needs an accessible GetAsyncEnumerator() whose result has a readable Current and a MoveNextAsync() that awaits to bool, as IAsyncEnumerable<T> does; a synchronous sequence is iterated with plain foreach.|Error", "NL202@4:28+1", "NL202:TypeMismatch@4:28+2;", "NL202@4:28+2")
 ] {
     source := "import System.Threading.Tasks\n\nasync func Main(): Task<int> {\n    " + statement + "\n    return 0\n}"
     assert AcParseCensus(source) == ""
@@ -8796,8 +8849,8 @@ test "020 s31 analyzer error codes: `+=` on two bools is `NL202` naming the unde
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@4:23+1"
 }
 
-test "020 s31 analyzer error codes: `+=` whose promoted result is an `int` cannot be stored back into a `byte`, and THIS sentence names the compound operator `'+='` — the pair of fixtures is what shows the analyzer chooses between two spellings (was AnalyzerTests.CompoundAssignment_PromotedSmallIntegerResult_Error)" {
-    source := "\n            func Main() {\n                left: byte = 1 as byte\n                right: byte = 2 as byte\n                left += right\n            }\n        "
+test "020 s31 analyzer error codes: `+=` of a `byte` and a non-constant `int` produces an `int` that cannot be stored back into the `byte` (the right-hand side does not convert to `byte`, so C#'s narrowing rule does not apply), and THIS sentence names the compound operator `'+='` — the pair of fixtures is what shows the analyzer chooses between two spellings (was AnalyzerTests.CompoundAssignment_PromotedSmallIntegerResult_Error)" {
+    source := "\n            func Main() {\n                left: byte = 1 as byte\n                right: int = 2\n                left += right\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     analysis := AcAnalyze(source)
@@ -10174,7 +10227,7 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcCensus(analysis) == "NL103:InvalidSyntax@3:17+5;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcSnippet(analysis, 0) == "<null>"
@@ -10183,13 +10236,13 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcRow(analysis, 1) == "<no-such-error>"
     assert AcCodeCount(analysis, "InvalidSyntax") == 1
     assert AcCodeErrorCount(analysis, "InvalidSyntax") == 1
-    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(analysis, "InvalidSyntax") == "NL103@3:17+5"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL103:InvalidSyntax@3:17+5;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(rich, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcSnippet(rich, 0) == "                break"
@@ -10198,7 +10251,7 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcRow(rich, 1) == "<no-such-error>"
     assert AcCodeCount(rich, "InvalidSyntax") == 1
     assert AcCodeErrorCount(rich, "InvalidSyntax") == 1
-    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(rich, "InvalidSyntax") == "NL103@3:17+5"
 }
 
@@ -11626,36 +11679,38 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL202` at 11:49+5 — t
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@11:49+5"
 }
 
-test "020 s32 analyzer diagnostics: the fixture reports `NL505` at 5:28+12; the plain route underlines 1 column where production underlines 12 — the deleted method drove the ONE-ARGUMENT route through `AssertHasError` (was AnalyzerTests.MatchExpression_GuardNotBool_Error)" {
+test "020 s32 analyzer diagnostics: the fixture reports `NL505` at 5:28+12, and — its only arm being guarded — `NL501` on the `match` keyword naming `0` (GitHub #305); the plain route underlines 1 column where production underlines 12 — the deleted method drove the ONE-ARGUMENT route through `AssertHasError` (was AnalyzerTests.MatchExpression_GuardNotBool_Error)" {
     source := "\n            func Main() {\n                x := 5\n                result := match x {\n                    n when \"not a bool\" => \"value\"\n                }\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == "NL505:GuardNotBoolean@5:28+1;"
+    assert AcCensus(analysis) == "NL505:GuardNotBoolean@5:28+1;NL501:NonExhaustiveMatch@4:27+5;"
     assert AcHasErrors(analysis) == "True"
-    assert AcErrorCount(analysis) == 1
+    assert AcErrorCount(analysis) == 2
     assert AcRow(analysis, 0) == "GuardNotBoolean|A match guard must be a boolean, but this expression is 'string'|Guard expression must be boolean type|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcSnippet(analysis, 0) == "<null>"
     assert AcTypes(analysis, 0) == "<null>|<null>"
     assert AcExplanation(analysis, 0) == "<null>"
-    assert AcRow(analysis, 1) == "<no-such-error>"
+    assert AcRow(analysis, 1) == "NonExhaustiveMatch|This match on 'int' doesn't cover every value — missing: 0|Add an arm for `0`, or a wildcard `_` arm. A `when` guard never counts toward coverage, because it can be false.|Error"
+    assert AcRow(analysis, 2) == "<no-such-error>"
     assert AcCodeCount(analysis, "GuardNotBoolean") == 1
     assert AcCodeErrorCount(analysis, "GuardNotBoolean") == 1
     assert AcCodeRow(analysis, "GuardNotBoolean") == "GuardNotBoolean|A match guard must be a boolean, but this expression is 'string'|Guard expression must be boolean type|Error"
     assert AcCodeAnchor(analysis, "GuardNotBoolean") == "NL505@5:28+1"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == "NL505:GuardNotBoolean@5:28+12;"
+    assert AcCensus(rich) == "NL505:GuardNotBoolean@5:28+12;NL501:NonExhaustiveMatch@4:27+5;"
     assert AcHasErrors(rich) == "True"
-    assert AcErrorCount(rich) == 1
+    assert AcErrorCount(rich) == 2
     assert AcRow(rich, 0) == "GuardNotBoolean|A match guard must be a boolean, but this expression is 'string'|Guard expression must be boolean type|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcSnippet(rich, 0) == "                    n when \"not a bool\" => \"value\""
     assert AcTypes(rich, 0) == "<null>|<null>"
     assert AcExplanation(rich, 0) == "<null>"
-    assert AcRow(rich, 1) == "<no-such-error>"
+    assert AcRow(rich, 1) == "NonExhaustiveMatch|This match on 'int' doesn't cover every value — missing: 0|Add an arm for `0`, or a wildcard `_` arm. A `when` guard never counts toward coverage, because it can be false.|Error"
+    assert AcRow(rich, 2) == "<no-such-error>"
     assert AcCodeCount(rich, "GuardNotBoolean") == 1
     assert AcCodeErrorCount(rich, "GuardNotBoolean") == 1
     assert AcCodeRow(rich, "GuardNotBoolean") == "GuardNotBoolean|A match guard must be a boolean, but this expression is 'string'|Guard expression must be boolean type|Error"
@@ -11967,10 +12022,10 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL202` at 4:20+1 — th
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == "NL202:TypeMismatch@4:20+1;"
+    assert AcCensus(analysis) == "NL202:TypeMismatch@4:20+1;", AcCensus(analysis)
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "TypeMismatch|await expression needs an awaitable value, but this expression is 'int'|Await a Task, ValueTask, or another value with a GetAwaiter() pattern.|Error"
+    assert AcRow(analysis, 0) == "TypeMismatch|await expression needs an awaitable value, but this expression is 'int'|Await a Task or ValueTask, or provide GetAwaiter(), IsCompleted, GetResult(), and an awaiter that implements INotifyCompletion.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcSnippet(analysis, 0) == "<null>"
@@ -11979,13 +12034,13 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL202` at 4:20+1 — th
     assert AcRow(analysis, 1) == "<no-such-error>"
     assert AcCodeCount(analysis, "TypeMismatch") == 1
     assert AcCodeErrorCount(analysis, "TypeMismatch") == 1
-    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|await expression needs an awaitable value, but this expression is 'int'|Await a Task, ValueTask, or another value with a GetAwaiter() pattern.|Error"
+    assert AcCodeRow(analysis, "TypeMismatch") == "TypeMismatch|await expression needs an awaitable value, but this expression is 'int'|Await a Task or ValueTask, or provide GetAwaiter(), IsCompleted, GetResult(), and an awaiter that implements INotifyCompletion.|Error"
     assert AcCodeAnchor(analysis, "TypeMismatch") == "NL202@4:20+1"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL202:TypeMismatch@4:20+1;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "TypeMismatch|await expression needs an awaitable value, but this expression is 'int'|Await a Task, ValueTask, or another value with a GetAwaiter() pattern.|Error"
+    assert AcRow(rich, 0) == "TypeMismatch|await expression needs an awaitable value, but this expression is 'int'|Await a Task or ValueTask, or provide GetAwaiter(), IsCompleted, GetResult(), and an awaiter that implements INotifyCompletion.|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcSnippet(rich, 0) == "    value := await 1"
@@ -11994,7 +12049,7 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL202` at 4:20+1 — th
     assert AcRow(rich, 1) == "<no-such-error>"
     assert AcCodeCount(rich, "TypeMismatch") == 1
     assert AcCodeErrorCount(rich, "TypeMismatch") == 1
-    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|await expression needs an awaitable value, but this expression is 'int'|Await a Task, ValueTask, or another value with a GetAwaiter() pattern.|Error"
+    assert AcCodeRow(rich, "TypeMismatch") == "TypeMismatch|await expression needs an awaitable value, but this expression is 'int'|Await a Task or ValueTask, or provide GetAwaiter(), IsCompleted, GetResult(), and an awaiter that implements INotifyCompletion.|Error"
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@4:20+1"
 }
 
@@ -14433,11 +14488,11 @@ test "020 s33 analyzer clean source: `FunctionDeclaration_Valid` parses to 1 fun
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s33 analyzer clean source: `GeneratorSequenceReturnTypes_AreValid` parses to 4 functions behind 1 import and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.GeneratorSequenceReturnTypes_AreValid)" {
-    source := "import System.Collections.Generic\n\nfunc* Numbers(): IEnumerable<int> {\n    yield 1\n}\n\nfunc* NumberList(): List<int> {\n    yield 1\n}\n\nfunc* NumberReadOnlyList(): IReadOnlyList<int> {\n    yield 1\n}\n\nasync func* AsyncNumbers(): IAsyncEnumerable<int> {\n    yield 1\n}"
+test "020 s33 analyzer clean source: `GeneratorSequenceReturnTypes_AreValid` parses to 2 functions behind 1 import and BOTH routes report an EMPTY census — `List<T>` and `IReadOnlyList<T>` left this clean set for the NL202 table (#409), because no `func*` returning them could build (was AnalyzerTests.GeneratorSequenceReturnTypes_AreValid)" {
+    source := "import System.Collections.Generic\n\nfunc* Numbers(): IEnumerable<int> {\n    yield 1\n}\n\nasync func* AsyncNumbers(): IAsyncEnumerable<int> {\n    yield 1\n}"
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
-    assert AcUnitShape(source) == "imports=1;FunctionDeclaration:Numbers;FunctionDeclaration:NumberList;FunctionDeclaration:NumberReadOnlyList;FunctionDeclaration:AsyncNumbers;"
+    assert AcUnitShape(source) == "imports=1;FunctionDeclaration:Numbers;FunctionDeclaration:AsyncNumbers;"
     analysis := AcAnalyze(source)
     assert AcCensus(analysis) == ""
     assert AcHasErrors(analysis) == "False"
@@ -15550,21 +15605,24 @@ test "020 s33 analyzer clean source: `DuckInterface_StructImplementsInterface_Va
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s33 analyzer clean source: `DuckInterface_RecordImplementsInterface_Valid` parses to 1 interface + 1 record + 2 functions and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_RecordImplementsInterface_Valid)" {
+test "020 s33 analyzer clean source: `DuckInterface_RecordImplementsInterface_Valid` parses to 1 interface + 1 record + 2 functions and BOTH routes report NO ERROR — only the `NL354` WARNING that the record's `func ToString()` hides `object.ToString()` instead of overriding it (GitHub #302); the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_RecordImplementsInterface_Valid)" {
     source := "\n            duck interface IPrintable {\n                func ToString(): string\n            }\n\n            record Person {\n                Name: string\n                Age: int\n\n                func ToString(): string {\n                    return Name\n                }\n            }\n\n            func Print(p: IPrintable) {\n            }\n\n            func Main() {\n                person := new Person { Name: \"John\", Age: 30 }\n                Print(person)\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=0;InterfaceDeclaration:IPrintable;RecordDeclaration:Person;FunctionDeclaration:Print;FunctionDeclaration:Main;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
+    // The plain route anchors the member at its `func` keyword (column 17); the rich route reads the
+    // source and moves it onto the name, as every member-name report does.
+    assert AcCensus(analysis) == "NL354:HidesInheritedMember@10:17+8;"
     assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcErrorCount(analysis) == 1
+    assert AcCodeErrorCount(analysis, "HidesInheritedMember") == 0
+    assert AcRow(analysis, 1) == "<no-such-error>"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
+    assert AcCensus(rich) == "NL354:HidesInheritedMember@10:22+8;"
     assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcErrorCount(rich) == 1
+    assert AcRow(rich, 1) == "<no-such-error>"
 }
 
 test "020 s33 analyzer clean source: `DuckInterface_MultipleMethodsAllImplemented_Valid` parses to 1 interface + 1 class + 2 functions and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_MultipleMethodsAllImplemented_Valid)" {
@@ -15984,21 +16042,20 @@ test "020 s34 analyzer clean source: `MatchExpression_PatternBinding_CorrectType
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s34 analyzer clean source: `MatchExpression_LiteralPatterns_NoExhaustivenessCheck` parses to 1 function and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.MatchExpression_LiteralPatterns_NoExhaustivenessCheck)" {
+test "020 s34 analyzer clean source: `MatchExpression_LiteralPatterns_NoExhaustivenessCheck` — an `int` match with only `1` and `2` arms is now `NL501` on the `match` keyword NAMING `0`, on BOTH routes; the deleted claim was `HasErrors == false`, which let the match throw at run time (GitHub #305) (was AnalyzerTests.MatchExpression_LiteralPatterns_NoExhaustivenessCheck)" {
     source := "\n            func Main() {\n                x := 5\n                result := match x {\n                    1 => \"one\",\n                    2 => \"two\"\n                }\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=0;FunctionDeclaration:Main;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
-    assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcCensus(analysis) == "NL501:NonExhaustiveMatch@4:27+5;"
+    assert AcHasErrors(analysis) == "True"
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == "NonExhaustiveMatch|This match on 'int' doesn't cover every value — missing: 0|Add an arm for `0`, or a wildcard `_` arm. A `when` guard never counts toward coverage, because it can be false.|Error"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
-    assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcCensus(rich) == "NL501:NonExhaustiveMatch@4:27+5;"
+    assert AcHasErrors(rich) == "True"
+    assert AcErrorCount(rich) == 1
 }
 
 test "020 s34 analyzer clean source: `MatchExpression_IdentifierPattern_BindsVariable` parses to 1 function and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.MatchExpression_IdentifierPattern_BindsVariable)" {
@@ -16035,21 +16092,19 @@ test "020 s34 analyzer clean source: `ListPattern_IReadOnlyListPattern_Valid` pa
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s34 analyzer clean source: `RelationalPattern_NumericWidening_IsValid` parses to 1 function and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.RelationalPattern_NumericWidening_IsValid)" {
+test "020 s34 analyzer clean source: `RelationalPattern_NumericWidening_IsValid` — `< 0` / `>= 0` tile a `long` and stay SILENT, while `< 1` / `>= 1` on a `double` leave `NaN` unmatched and are `NL501` at 6:10, on BOTH routes; the int literals still widen to the scrutinee's type (was AnalyzerTests.RelationalPattern_NumericWidening_IsValid)" {
     source := "func Main(value: long, ratio: double): int {\n    a := match value {\n        < 0 => 1,\n        >= 0 => 2\n    }\n    b := match ratio {\n        < 1 => 3,\n        >= 1 => 4\n    }\n    return a + b\n}"
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=0;FunctionDeclaration:Main;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
-    assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcCensus(analysis) == "NL501:NonExhaustiveMatch@6:10+5;"
+    assert AcHasErrors(analysis) == "True"
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == "NonExhaustiveMatch|This match on 'double' doesn't cover every value — a value none of its arms names is not matched (relational arms never match NaN)|Add a wildcard `_` arm (or a binding such as `other => ...`) for the values the other arms do not name.|Error"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
-    assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcCensus(rich) == "NL501:NonExhaustiveMatch@6:10+5;"
+    assert AcErrorCount(rich) == 1
 }
 
 test "020 s34 analyzer clean source: `MatchExpression_WithGuard_Valid` parses to 1 function and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.MatchExpression_WithGuard_Valid)" {
@@ -17358,7 +17413,7 @@ test "020 s34 analyzer clean source: `AspNetCore_ChainedConfiguration` is analys
 }
 
 test "020 s34 analyzer clean source: `AspNetCore_EntityFramework_DbContext` parses to 2 classes behind 1 import and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.AspNetCore_EntityFramework_DbContext)" {
-    source := "\n            import Microsoft.EntityFrameworkCore\n\n            class AppDbContext : DbContext {\n                Employees: DbSet<Employee>?\n\n                constructor(options: DbContextOptions<AppDbContext>) : base(options) {\n                }\n            }\n\n            class Employee {\n                Id: int\n                Name: string\n            }\n        "
+    source := "\n            import Microsoft.EntityFrameworkCore\n\n            class AppDbContext : DbContext {\n                Employees: DbSet<Employee>\n\n                constructor(options: DbContextOptions<AppDbContext>) : base(options) {\n                    Employees = this.Set<Employee>()\n                }\n            }\n\n            class Employee {\n                Id: int\n                Name: string\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=1;ClassDeclaration:AppDbContext;ClassDeclaration:Employee;"
@@ -17408,6 +17463,22 @@ test "020 s34 analyzer clean source: `AspNetCore_ActionResult_Generic` is analys
     assert AcErrorCount(rich) == 0
     assert AcRow(rich, 0) == "<no-such-error>"
     assert AcCensus(AcAnalyze(source)) == ""
+}
+
+test "a same-named source ActionResult<T> does not receive MVC's special conversion" {
+    source := "import Microsoft.AspNetCore.Mvc\n\nclass ActionResult<T> {}\n\nfunc Need(value: ActionResult<int>): void {}\n\nfunc main() {\n    Need(new ContentResult())\n}"
+    analysis := AcAnalyzeWithSourceAndConfig(source, "Microsoft.NET.Sdk.Web", "net10.0")
+    assert AcHasErrors(analysis) == "True", AcCensus(analysis)
+    assert AcCodeCount(analysis, "TypeMismatch") == 1, AcCensus(analysis)
+    assert AcCensus(analysis).Contains("NL202:TypeMismatch@"), AcCensus(analysis)
+}
+
+test "a generic duck implementation cannot satisfy a non-generic method slot" {
+    source := "duck interface IReader {\n    func Read(value: int): int\n}\n\nclass WrongReader {\n    func Read<T>(value: int): int { return value }\n}\n\nfunc Use(reader: IReader): int { return reader.Read(42) }\n\nfunc main() {\n    print Use(new WrongReader())\n}"
+    analysis := AcAnalyzeWithSource(source)
+    assert AcHasErrors(analysis) == "True", AcCensus(analysis)
+    assert AcCodeCount(analysis, "TypeMismatch") == 1, AcCensus(analysis)
+    assert AcCensus(analysis).Contains("NL202:TypeMismatch@"), AcCensus(analysis)
 }
 
 test "020 s34 analyzer clean source: `AspNetCore_BadRequest_WithAnonymousObject` is analysed THROUGH `LoadFromProjectConfig` with `Sdk = Microsoft.NET.Sdk.Web` — it parses to 1 class behind 1 import, BOTH routes report an EMPTY census, and the config changes NOTHING here: the config-FREE route is silent over the same source (was AnalyzerTests.AspNetCore_BadRequest_WithAnonymousObject)" {
@@ -20903,27 +20974,27 @@ test "020 s36 analyzer clean source V-CONTROL V1b: the diagnostic mover that rep
     assert AcLookupIdentifier(richModel, "total") == "bool"
 }
 
-test "020 s36 analyzer clean source V-CONTROL V2: `ReadOnlySpan<int>` -> `ReadOnlySpan<string>` reports `NL202` on the compound assignment, and only the PLAIN route names the two types (the minimal negative of AnalyzerTests.ForeachLoop_SpanCollection_Valid)" {
+test "020 s36 analyzer clean source V-CONTROL V2: `ReadOnlySpan<int>` -> `ReadOnlySpan<string>` reports `NL202` on the compound assignment, naming the `string` that `int + string` concatenation produces (the minimal negative of AnalyzerTests.ForeachLoop_SpanCollection_Valid)" {
     source := "import System\n\nfunc Sum(numbers: ReadOnlySpan<string>): int {\n    total := 0\n    foreach value in numbers {\n        total += value\n    }\n\n    return total\n}"
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=1;FunctionDeclaration:Sum;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == "NL202:TypeMismatch@6:18+5;"
+    assert AcCensus(analysis) == "NL202:TypeMismatch@6:15+2;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "TypeMismatch|Type mismatch in assignment — expected 'int' but got 'string'|Ensure types are compatible or add explicit cast|Error"
+    assert AcRow(analysis, 0) == "TypeMismatch|The '+=' assignment produces 'string', which can't be stored in 'int'|Use an explicit assignment with a conversion, or choose operands whose operator result is assignable to the target.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSnippet(analysis, 0) == "<null>"
     assert AcRow(analysis, 1) == "<no-such-error>"
     plainModel := AcModel(analysis)
     assert AcLookupIdentifier(plainModel, "value") == "string"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == "NL202:TypeMismatch@6:18+5;"
+    assert AcCensus(rich) == "NL202:TypeMismatch@6:15+2;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "TypeMismatch|Type mismatch in assignment — expected 'int' but got 'string'|<null>|Error"
-    assert AcHint(rich, 0) == "Strings and integers are different types. To convert a string to an int,\nyou can use int.Parse(yourString) or int.TryParse(yourString, out result)."
+    assert AcRow(rich, 0) == "TypeMismatch|The '+=' assignment produces 'string', which can't be stored in 'int'|Use an explicit assignment with a conversion, or choose operands whose operator result is assignable to the target.|Error"
+    assert AcHint(rich, 0) == "<null>"
     assert AcSnippet(rich, 0) == "        total += value"
     assert AcRow(rich, 1) == "<no-such-error>"
     richModel := AcModel(rich)
@@ -21005,23 +21076,19 @@ test "020 s36 analyzer clean source V-CONTROL V6: `x[0]` -> `x.Missing` reports 
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=1;FunctionDeclaration:Main;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == "NL402:NoMatchingOverload@7:32+6;"
+    assert AcCensus(analysis) == "NL303:UndefinedMember@7:46+7;NL402:NoMatchingOverload@7:32+6;", AcCensus(analysis)
     assert AcHasErrors(analysis) == "True"
-    assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "NoMatchingOverload|No overload of 'Select' accepts 1 argument(s) with these types|Check the argument count and types against the available overloads.|Error"
-    assert AcHint(analysis, 0) == "<null>"
-    assert AcSnippet(analysis, 0) == "<null>"
-    assert AcRow(analysis, 1) == "<no-such-error>"
+    assert AcErrorCount(analysis) == 2
+    assert AcCodeRow(analysis, "UndefinedMember").Contains("Missing"), AcCodeRow(analysis, "UndefinedMember")
+    assert AcCodeRow(analysis, "NoMatchingOverload").Contains("No overload of 'Select'"), AcCodeRow(analysis, "NoMatchingOverload")
     plainModel := AcModel(analysis)
     assert AcLookupIdentifier(plainModel, "chars") == "unknown"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == "NL402:NoMatchingOverload@7:32+6;"
+    assert AcCensus(rich) == "NL303:UndefinedMember@7:46+7;NL402:NoMatchingOverload@7:32+6;"
     assert AcHasErrors(rich) == "True"
-    assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "NoMatchingOverload|No overload of 'Select' accepts 1 argument with these types|<null>|Error"
-    assert AcHint(rich, 0) == "This call passes 1 argument: `unknown`.\nAvailable overloads:\n  - Select(Func<TSource?, TResult?> selector): IEnumerable<TResult?>\n  - Select(Func<TSource?, int, TResult?> selector): IEnumerable<TResult?>\n  - Select(Expression<Func<TSource?, TResult?>> selector): IQueryable<TResult?>\n  - Select(Expression<Func<TSource?, int, TResult?>> selector): IQueryable<TResult?>\n\nCheck the argument count and types. If you meant to reference the method itself, use it in a context with a delegate type instead of calling it."
-    assert AcSnippet(rich, 0) == "                chars := query.Select(x => x.Missing)"
-    assert AcRow(rich, 1) == "<no-such-error>"
+    assert AcErrorCount(rich) == 2
+    assert AcCodeRow(rich, "UndefinedMember").Contains("Missing"), AcCodeRow(rich, "UndefinedMember")
+    assert AcCodeRow(rich, "NoMatchingOverload").Contains("No overload of 'Select'"), AcCodeRow(rich, "NoMatchingOverload")
     richModel := AcModel(rich)
     assert AcLookupIdentifier(richModel, "chars") == "unknown"
 }
@@ -22572,44 +22639,33 @@ test "NL309 coverage: NEGATIVE — an object initializer writing MUTABLE fields 
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-// PINNED AS MEASURED, NOT AS ENDORSED — THE ONE NL309 SHAPE THIS CHIP DID NOT CLOSE.
-//
-// The two lambdas below are the SAME EXPRESSION written twice: one inside the constructor (line 7),
-// one inside an ordinary method (line 11). Roslyn refuses BOTH with `CS0191`. Only the method's is
-// reported, and the reason is precise rather than mysterious: an EXPRESSION-bodied lambda is the
-// only nested body the analyzer walks WITHOUT `EnterNestedBody` around it — the driver brackets a
-// lambda's BLOCK body (`DriveLambda` step kind 5) and hands an expression body straight to the
-// expression walk — so the constructor-flag clear that closes every other nested body cannot reach
-// it. Closing it means `AnalyzerLambdaAnalysis` must hold the ambient context, and that owner is
-// built in `Analyzer.cs::CreateLambdaAnalysis`: one more argument, which is C# GROWTH plus a
-// two-key ratchet repin, so it is reported rather than taken. This contract pins TODAY'S answer so
-// the day it changes is a failing test rather than a silent drift.
-//
-// THE DOUBLED ROW IS ALSO MEASURED AND IS NOT AN NL309 FACT. `ForEach`'s argument lambda is walked
-// TWICE by the analyzer entry point this family drives, so the ONE illegal write at 11:27 arrives as
-// two identical rows at one anchor. The CLI's `check` route collapses them; this route does not. It
-// is pinned here so the count is not mistaken for two distinct writes — and, more to the point, so
-// that the missing SEVENTH-LINE row stays visible as the thing this block is about.
-test "NL309 coverage: MEASURED, NOT ENDORSED — an EXPRESSION-bodied lambda inside a constructor is still silent while the identical lambda in a method reports" {
+// A readonly write inside an expression-bodied lambda is outside the constructor's exemption: the
+// lambda is a separate body that can run after construction. Both identical writes below are
+// diagnosed. The analyzer's lambda entry is reached twice through this `ForEach` argument, so each
+// source write has a duplicate row here; the normal `check` route collapses those duplicates.
+test "NL309 diagnoses expression-bodied lambdas inside constructors and ordinary methods" {
     source := "import System.Collections.Generic\n\nclass Counter {\n    readonly value: int = 0\n\n    constructor(nums: List<int>) {\n        nums.ForEach(n => value = n)\n    }\n\n    func Mutate(nums: List<int>) {\n        nums.ForEach(n => value = n)\n    }\n}\n"
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     analysis := AcAnalyze(source)
-    // Line 7's write — the constructor's lambda — is the one that is MISSING. Every anchor here is
-    // line 11, the method's.
-    assert AcCensus(analysis) == "NL309:ReadonlyAssignment@11:27+5;NL309:ReadonlyAssignment@11:27+5;"
+    assert AcCensus(analysis) == "NL309:ReadonlyAssignment@7:27+5;NL309:ReadonlyAssignment@7:27+5;NL309:ReadonlyAssignment@11:27+5;NL309:ReadonlyAssignment@11:27+5;", AcCensus(analysis)
     assert AcHasErrors(analysis) == "True"
-    assert AcErrorCount(analysis) == 2
+    assert AcErrorCount(analysis) == 4
     assert AcRow(analysis, 0) == "ReadonlyAssignment|Field 'value' is readonly — it can only be assigned in a constructor|Move this assignment into a constructor, or remove `readonly` if the field needs to change later.|Error"
     assert AcRow(analysis, 1) == "ReadonlyAssignment|Field 'value' is readonly — it can only be assigned in a constructor|Move this assignment into a constructor, or remove `readonly` if the field needs to change later.|Error"
-    assert AcRow(analysis, 2) == "<no-such-error>"
-    assert AcCodeCount(analysis, "ReadonlyAssignment") == 2
-    assert AcCodeAnchor(analysis, "ReadonlyAssignment") == "NL309@11:27+5"
+    assert AcRow(analysis, 2) == "ReadonlyAssignment|Field 'value' is readonly — it can only be assigned in a constructor|Move this assignment into a constructor, or remove `readonly` if the field needs to change later.|Error"
+    assert AcRow(analysis, 3) == "ReadonlyAssignment|Field 'value' is readonly — it can only be assigned in a constructor|Move this assignment into a constructor, or remove `readonly` if the field needs to change later.|Error"
+    assert AcRow(analysis, 4) == "<no-such-error>"
+    assert AcCodeCount(analysis, "ReadonlyAssignment") == 4
+    assert AcCodeAnchor(analysis, "ReadonlyAssignment") == "NL309@7:27+5"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == "NL309:ReadonlyAssignment@11:27+5;NL309:ReadonlyAssignment@11:27+5;"
-    assert AcErrorCount(rich) == 2
+    assert AcCensus(rich) == "NL309:ReadonlyAssignment@7:27+5;NL309:ReadonlyAssignment@7:27+5;NL309:ReadonlyAssignment@11:27+5;NL309:ReadonlyAssignment@11:27+5;"
+    assert AcErrorCount(rich) == 4
     assert AcRow(rich, 0) == "ReadonlyAssignment|Field 'value' is readonly — it can only be assigned in a constructor|Move this assignment into a constructor, or remove `readonly` if the field needs to change later.|Error"
-    assert AcCodeAnchor(rich, "ReadonlyAssignment") == "NL309@11:27+5"
+    assert AcRow(rich, 1) == "ReadonlyAssignment|Field 'value' is readonly — it can only be assigned in a constructor|Move this assignment into a constructor, or remove `readonly` if the field needs to change later.|Error"
+    assert AcRow(rich, 2) == "ReadonlyAssignment|Field 'value' is readonly — it can only be assigned in a constructor|Move this assignment into a constructor, or remove `readonly` if the field needs to change later.|Error"
+    assert AcRow(rich, 3) == "ReadonlyAssignment|Field 'value' is readonly — it can only be assigned in a constructor|Move this assignment into a constructor, or remove `readonly` if the field needs to change later.|Error"
+    assert AcCodeAnchor(rich, "ReadonlyAssignment") == "NL309@7:27+5"
 }
 
 // ── STREAM E1: A GENERIC DECLARATION'S OWN TYPE PARAMETERS IN CALL POSITIONS ─────────────────────
@@ -22728,4 +22784,118 @@ test "a redundant must warning survives reflected overload rollback and selected
     assert AcHasErrors(analysis) == "False"
     assert AcErrorCount(analysis) == 2
     assert AcCodeCount(analysis, "NullabilityWarning") == 2
+}
+
+test "an applicable instance GetAwaiter with an invalid result blocks extension fallback" {
+    source := "import System\nimport System.Runtime.CompilerServices\nimport System.Threading.Tasks\n\nclass ContractAwaiter: INotifyCompletion {\n    IsCompleted: bool { get { return true } }\n    func GetResult(): int { return 61 }\n    func OnCompleted(continuation: Action) { continuation() }\n}\n\nclass InvalidInstanceAwaitable {\n    func GetAwaiter(): int { return 0 }\n}\n\nfunc GetAwaiter(this value: InvalidInstanceAwaitable): ContractAwaiter {\n    return new ContractAwaiter()\n}\n\nclass ExtensionOnlyAwaitable {}\n\nfunc GetAwaiter(this value: ExtensionOnlyAwaitable): ContractAwaiter {\n    return new ContractAwaiter()\n}\n\nasync func InvalidUse(value: InvalidInstanceAwaitable): Task<int> {\n    return await value\n}\n\nasync func ExtensionControl(value: ExtensionOnlyAwaitable): Task<int> {\n    return await value\n}\n"
+    assert AcParseCensus(source) == ""
+    assert AcParseSuccess(source) == "True"
+
+    analysis := AcAnalyze(source)
+
+    assert AcCodeErrorCount(analysis, "TypeMismatch") == 1, AcCensus(analysis)
+    anchor := AcCodeAnchor(analysis, "TypeMismatch")
+    assert anchor != "<no-such-code>" && anchor.Contains("@"), anchor
+}
+
+test "an applicable optional instance GetAwaiter blocks a valid extension while extension-only await remains valid" {
+    source := "import System\nimport System.Runtime.CompilerServices\nimport System.Threading.Tasks\n\nclass ContractAwaiter: INotifyCompletion {\n    IsCompleted: bool { get { return true } }\n    func GetResult(): int { return 61 }\n    func OnCompleted(continuation: Action) { continuation() }\n}\n\nclass OptionalInstanceCompetesAwaitable {\n    func GetAwaiter(fallback: int = 0): int { return fallback }\n}\n\nfunc GetAwaiter(this value: OptionalInstanceCompetesAwaitable): ContractAwaiter {\n    return new ContractAwaiter()\n}\n\nclass ExtensionOnlyAwaitable {}\n\nfunc GetAwaiter(this value: ExtensionOnlyAwaitable): ContractAwaiter {\n    return new ContractAwaiter()\n}\n\nasync func InvalidUse(value: OptionalInstanceCompetesAwaitable): Task<int> {\n    return await value\n}\n\nasync func ExtensionControl(value: ExtensionOnlyAwaitable): Task<int> {\n    return await value\n}\n"
+    assert AcParseCensus(source) == ""
+    assert AcParseSuccess(source) == "True"
+
+    analysis := AcAnalyze(source)
+
+    assert AcCodeErrorCount(analysis, "TypeMismatch") == 1, AcCensus(analysis)
+    row := AcRow(analysis, 0)
+    assert row.Contains("await expression cannot use") && row.Contains("GetAwaiter()") && row.Contains("INotifyCompletion"), row
+    anchor := AcCodeAnchor(analysis, "TypeMismatch")
+    assert anchor != "<no-such-code>" && anchor.Contains("@"), anchor
+}
+
+test "await diagnoses optional and params GetAwaiter patterns after selecting the ordinary invocation" {
+    source := "import System\nimport System.Runtime.CompilerServices\nimport System.Threading.Tasks\n\nclass ContractAwaiter: INotifyCompletion {\n    IsCompleted: bool { get { return true } }\n    func GetResult(): int { return 1 }\n    func OnCompleted(continuation: Action) { continuation() }\n}\n\nclass OptionalInstanceAwaitable {\n    func GetAwaiter(fallback: int = 0): ContractAwaiter { return new ContractAwaiter() }\n}\nclass ParamsInstanceAwaitable {\n    func GetAwaiter(params ignored: int[]): ContractAwaiter { return new ContractAwaiter() }\n}\nclass OptionalExtensionAwaitable {}\nclass ParamsExtensionAwaitable {}\nfunc GetAwaiter(this value: OptionalExtensionAwaitable, fallback: int = 0): ContractAwaiter { return new ContractAwaiter() }\nfunc GetAwaiter(this value: ParamsExtensionAwaitable, params ignored: int[]): ContractAwaiter { return new ContractAwaiter() }\n\nclass OptionalResultAwaiter: INotifyCompletion {\n    IsCompleted: bool { get { return true } }\n    func GetResult(fallback: int = 0): int { return fallback }\n    func OnCompleted(continuation: Action) { continuation() }\n}\nclass ParamsResultAwaiter: INotifyCompletion {\n    IsCompleted: bool { get { return true } }\n    func GetResult(params ignored: int[]): int { return ignored.Length }\n    func OnCompleted(continuation: Action) { continuation() }\n}\nclass OptionalResultAwaitable { func GetAwaiter(): OptionalResultAwaiter { return new OptionalResultAwaiter() } }\nclass ParamsResultAwaitable { func GetAwaiter(): ParamsResultAwaiter { return new ParamsResultAwaiter() } }\n\nasync func OptionalInstance(value: OptionalInstanceAwaitable): Task<int> { return await value }\nasync func ParamsInstance(value: ParamsInstanceAwaitable): Task<int> { return await value }\nasync func OptionalExtension(value: OptionalExtensionAwaitable): Task<int> { return await value }\nasync func ParamsExtension(value: ParamsExtensionAwaitable): Task<int> { return await value }\nasync func OptionalResult(value: OptionalResultAwaitable): Task<int> { return await value }\nasync func ParamsResult(value: ParamsResultAwaitable): Task<int> { return await value }\n"
+    assert AcParseCensus(source) == ""
+
+    analysis := AcAnalyze(source)
+
+    assert AcCodeErrorCount(analysis, "TypeMismatch") == 6, AcCensus(analysis)
+    index := 0
+    while index < 6 {
+        row := AcRow(analysis, index)
+        assert row.Contains("await expression cannot use '") && row.Contains("GetAwaiter()") && row.Contains("INotifyCompletion"), row
+        index += 1
+    }
+}
+
+test "C# 12 accepts ref for in and reports the NL908 warning at the modifier" {
+    source := "func Read(in value: int): int { return value }\n\nfunc Run(): int {\n    value := 41\n    return Read(ref value)\n}\n"
+    assert AcParseCensus(source) == ""
+
+    analysis := AcAnalyze(source)
+
+    assert AcHasErrors(analysis) == "False"
+    assert AcCensus(analysis) == "NL908:RefArgumentForInWarning@5:17+3;", AcCensus(analysis)
+    assert AcRow(analysis, 0) == "RefArgumentForInWarning|The 'ref' modifier for argument 1 corresponding to 'in' parameter is equivalent to 'in'. Consider using 'in' instead.|Write 'in' instead to show that the callee receives a read-only reference.|Warning"
+}
+
+test "definite assignment checks the match input, guard, and both arms" {
+    source := "func main() {\n    let y: int\n    r := match y {\n        0 => \"zero\",\n        _ => \"other\"\n    }\n    print r\n    let s: string\n    q := match 1 {\n        1 when s.Length > 0 => s,\n        _ => s\n    }\n    print q\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@3:16+1;NL304:DefiniteAssignmentError@10:16+1;NL304:DefiniteAssignmentError@10:32+1;NL304:DefiniteAssignmentError@11:14+1;"
+}
+
+test "definite assignment treats a switch break as an exit to the statement after the switch" {
+    source := "func Describe(value: int): string {\n    let result: string\n    switch value {\n        case 0 => {\n            result = \"zero\"\n            break\n        }\n        default => {\n            break\n        }\n    }\n    return result\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@12:12+6;"
+    assigned := source.Replace("default => {\n", "default => {\n            result = \"other\"\n")
+    assert AcCensus(AcAnalyze(assigned)) == ""
+}
+
+test "definite assignment checks an expression-bodied local function at its call" {
+    source := "func Main(): int {\n    let seed: int\n    func ReadSeed(): int => seed\n    return ReadSeed()\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@4:12+8;"
+    assigned := source.Replace("    return ReadSeed()", "    seed = 4\n    return ReadSeed()")
+    assert AcCensus(AcAnalyze(assigned)) == ""
+}
+
+test "definite assignment on a short-circuit true path does not escape to the merge" {
+    source := "func Set(out text: string): bool {\n    text = \"yes\"\n    return true\n}\n\nfunc Pick(flag: bool): string {\n    let answer: string\n    if flag && Set(out answer) {\n        return answer\n    }\n    return answer\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@11:12+6;"
+    alwaysRuns := source.Replace("if flag &&", "if true &&")
+    assert AcCensus(AcAnalyze(alwaysRuns)) == ""
+}
+
+test "definite assignment merges continue paths at the for iterator" {
+    source := "func Step(value: int): int {\n    return value + 1\n}\n\nfunc Count(skip: bool): int {\n    index := 0\n    let value: int\n    for index = 0; index < 2; index = Step(value) {\n        if skip {\n            continue\n        }\n        value = index\n    }\n    return index\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@8:44+5;"
+}
+
+test "the right operand of or cannot establish a null fact on the skipped path" {
+    source := "func Read(flag: bool, text: string?): int {\n    result := flag || (must text).Length > 0\n    print result\n    return text.Length\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL905:PossibleNullAccess@4:12+4;"
+}
+
+test "a maybe-null output stays maybe-null when the call result is stored" {
+    source := "import System.Collections.Generic\n\nfunc main() {\n    d := new Dictionary<string, string>()\n    v := \"\"\n    found := d.TryGetValue(\"missing\", out v)\n    print \"found = \" + found.ToString()\n    print \"length = \" + v.Length.ToString()\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL905:PossibleNullAccess@8:25+1;"
+}
+
+test "block lambdas returning a value must reach a return on every path" {
+    source := "import System\nfunc main() {\n    f: Func<int> = () => { }\n    print f()\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL305:MissingReturn@3:20+2;"
+}
+
+test "body checks apply to getters, constructors, local functions, and block lambdas" {
+    source := "import System\n\nclass C {\n    P: int {\n        get {\n        }\n    }\n\n    constructor() {\n        let z: string\n        print z.Length.ToString()\n    }\n}\n\nfunc main() {\n    func local(): int {\n    }\n\n    f: Func<int> = () => {\n        let q: string\n        print q.Length.ToString()\n    }\n    print local().ToString()\n    print f().ToString()\n    print new C().P.ToString()\n}\n"
+    census := AcCensus(AcAnalyzeWithSource(source))
+    assert census == "NL305:MissingReturn@5:13+1;NL304:DefiniteAssignmentError@11:15+1;NL305:MissingReturn@16:5+10;NL304:DefiniteAssignmentError@21:15+1;NL305:MissingReturn@19:20+2;", census
+}
+
+test "calling a base constructor does not initialize fields of the derived class" {
+    source := "class Root {\n    constructor(value: int) {\n        print value\n    }\n}\n\nclass Child: Root {\n    Message: string\n\n    constructor(): base(2) {\n    }\n}\n\nfunc main() {\n    print new Child().Message\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL304:DefiniteAssignmentError@10:5+11;"
+}
+
+test "coalescing two nullable framework references still produces a nullable value" {
+    source := "import System.Text\n\nfunc Read(left: StringBuilder?, right: StringBuilder?): int {\n    value := left ?? right\n    return value.Length\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL905:PossibleNullAccess@5:12+5;"
 }

@@ -916,6 +916,10 @@ class AnalyzerExpressionStatements {
 
         method := calleeType as ReflectionMethodInfo
         if method != null {
+            // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-memberinfo-name-property); this
+            // spelling waits only on the pinned seed and can be collapsed to `m.Name` on a `MethodInfo` at
+            // the next reseed.
+            //
             // The reflected method is read into a local first (the columnar backend declines the
             // property chain `method.Method.Name`), and its name through `get_Name()`, which is the
             // estate's spelling for a `MemberInfo` name on the columnar surface.

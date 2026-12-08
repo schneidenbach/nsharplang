@@ -199,18 +199,26 @@ class AnalyzerMemberResolution {
     // combinations, never `private`, and never `assembly`, because the member lives in another
     // assembly and N# models no `InternalsVisibleTo`.
     func ResolveMember(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool, inheritedProtectedAccess: bool): TypeInfo {
-        return ResolveMember(objectType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, 0)
+        return ResolveMemberCore(objectType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, true, 0, new HashSet<object>())
+    }
+
+    // The await-pattern binder first asks whether an instance invocation binds, then consults the
+    // ordinary extension resolver only when it does not. Keeping this entry on the same member
+    // lookup implementation prevents the first pass from accidentally folding an extension group
+    // into the instance method group before ordinary overload resolution has run.
+    func ResolveMemberWithoutExtensionFallback(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool): TypeInfo {
+        return ResolveMemberCore(objectType, memberName, includeStaticMembers, currentTypeName, invocationPosition, false, false, 0, new HashSet<object>())
     }
 
     // An explicit generic invocation filters each source type's declared method group by arity before
     // deciding whether that declaration hides the inherited group. Zero means that no explicit
     // arity was supplied and keeps the ordinary member read unchanged.
     func ResolveMember(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool, inheritedProtectedAccess: bool, writtenTypeArgumentCount: int): TypeInfo {
-        visited := new HashSet<object>()
-        return ResolveMemberCore(objectType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, visited)
+        return ResolveMemberCore(objectType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, true, writtenTypeArgumentCount, new HashSet<object>())
     }
 
-    func ResolveMemberCore(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool, inheritedProtectedAccess: bool, writtenTypeArgumentCount: int, visited: HashSet<object>): TypeInfo {
+    // Search inherited members before selecting extensions on the original receiver.
+    private func ResolveMemberCore(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool, inheritedProtectedAccess: bool, allowExtensionFallback: bool, writtenTypeArgumentCount: int, visited: HashSet<object>): TypeInfo {
         current: TypeInfo = objectType
 
         oblivious := current as ObliviousTypeInfo
@@ -269,10 +277,10 @@ class AnalyzerMemberResolution {
                     return BuiltInTypes.Int
                 }
                 if memberName == "add" {
-                    return CreateSoaIntrinsic("add", BuiltInTypes.Int)
+                    return CreateParameterlessIntrinsic("add", BuiltInTypes.Int)
                 }
                 if memberName == "clear" {
-                    return CreateSoaIntrinsic("clear", BuiltInTypes.Void)
+                    return CreateParameterlessIntrinsic("clear", BuiltInTypes.Void)
                 }
                 if memberName == "ensureCapacity" {
                     return CreateSoaIntrinsicWithParameter("ensureCapacity", BuiltInTypes.Void, "capacity", BuiltInTypes.Int)
@@ -502,7 +510,10 @@ class AnalyzerMemberResolution {
             }
 
             // Nothing on the metadata surface; the extension surface still sees the SOURCE receiver.
-            return extensionMethodResolution.TryResolveExtensionMethod(extensionReceiverType, memberName, currentTypeName)
+            if allowExtensionFallback {
+                return extensionMethodResolution.TryResolveExtensionMethod(extensionReceiverType, memberName, currentTypeName)
+            }
+            return BuiltInTypes.Unknown
         }
 
         // A DECLARED SHAPE'S OWN MEMBERS. Value members before function members, then the primary
@@ -550,6 +561,9 @@ class AnalyzerMemberResolution {
             }
 
             declaredFunctionMember := ResolveDeclaredFunctionMember(sourceShape.DeclaredMembers, memberName, sourceGenericSubstitution, sourceShape.Owner)
+            if !includeStaticMembers && memberName == "ToString" && sourceShape.Owner as RecordTypeInfo != null {
+                declaredFunctionMember = IncludeRecordToString(declaredFunctionMember)
+            }
             mismatchedDeclaredFunctionMember: TypeInfo? = null
             if declaredFunctionMember != null {
                 resolvedFunctionMember := declaredFunctionMember
@@ -584,7 +598,7 @@ class AnalyzerMemberResolution {
 
             declaredBaseType := sourceShape.BaseType
             if declaredBaseType != null {
-                baseMember := ResolveMemberCore(declaredBaseType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, visited)
+                baseMember := ResolveMemberCore(declaredBaseType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, false, writtenTypeArgumentCount, visited)
                 if !BuiltInTypes.IsUnknown(baseMember) {
                     return baseMember
                 }
@@ -596,7 +610,7 @@ class AnalyzerMemberResolution {
             // walk is a full re-resolution per base, in written order, exactly as the base-class walk
             // above is, so generic substitution and the base's OWN bases are carried along.
             for baseInterface2 in sourceShape.BaseInterfaces {
-                baseInterfaceMember := ResolveMemberCore(baseInterface2, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, visited)
+                baseInterfaceMember := ResolveMemberCore(baseInterface2, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, false, writtenTypeArgumentCount, visited)
                 if !BuiltInTypes.IsUnknown(baseInterfaceMember) {
                     return baseInterfaceMember
                 }
@@ -643,7 +657,7 @@ class AnalyzerMemberResolution {
             // so it is typed as the `string` it returns rather than as `object.ToString()`'s `string?`
             // — the same signature shape the nullable members are modelled with.
             if memberName == "ToString" {
-                return CreateSoaIntrinsic("ToString", BuiltInTypes.String)
+                return CreateParameterlessIntrinsic("ToString", BuiltInTypes.String)
             }
 
             anonymousObjectMember: TypeInfo = BuiltInTypes.Unknown
@@ -684,7 +698,10 @@ class AnalyzerMemberResolution {
                 return BuiltInTypes.Object
             }
 
-            return extensionMethodResolution.TryResolveExtensionMethod(current, memberName, currentTypeName)
+            if allowExtensionFallback {
+                return extensionMethodResolution.TryResolveExtensionMethod(current, memberName, currentTypeName)
+            }
+            return BuiltInTypes.Unknown
         }
 
         // A DECLARED UNION ANSWERS WITH ITSELF for every name: the arms are resolved by the match
@@ -719,7 +736,10 @@ class AnalyzerMemberResolution {
             }
         }
 
-        return extensionMethodResolution.TryResolveExtensionMethod(extensionReceiverType, memberName, currentTypeName)
+        if allowExtensionFallback {
+            return extensionMethodResolution.TryResolveExtensionMethod(extensionReceiverType, memberName, currentTypeName)
+        }
+        return BuiltInTypes.Unknown
     }
 
     static func MethodGroupHasArity(member: TypeInfo, arity: int): bool {
@@ -1337,6 +1357,32 @@ class AnalyzerMemberResolution {
         return member.TypeParameters.Length == member.TypeParameterCount && member.RequiredParameterCount >= 0 && member.RequiredParameterCount <= member.ParameterCount && member.ParameterNames.Length == member.ParameterCount && member.ParameterTypes.Length == member.ParameterCount && member.ParameterModifiers.Length == member.ParameterCount
     }
 
+    static func IncludeRecordToString(declaredMember: TypeInfo?): TypeInfo {
+        generated := CreateParameterlessIntrinsic("ToString", BuiltInTypes.String)
+        if declaredMember == null {
+            return generated
+        }
+
+        functions := new List<FunctionTypeInfo>()
+        single := declaredMember as FunctionTypeInfo
+        if single != null {
+            functions.Add(single)
+        } else {
+            group := declaredMember as NSharpMethodGroupInfo
+            if group == null {
+                return declaredMember
+            }
+            functions = NSharpMethodGroupInfoFactory.GetFunctions(group)
+        }
+        for function in functions {
+            if function.SourceParameterCount == 0 && FunctionHasArity(function, 0) {
+                return declaredMember
+            }
+        }
+        functions.Add(generated)
+        return NSharpMethodGroupInfoFactory.FromFunctions(functions)
+    }
+
     // `existing` WITH `object`'s PUBLIC INSTANCE METHODS OF THIS NAME JOINED TO IT, for a receiver whose
     // static type is an interface. Interface members hide a base member only by SIGNATURE, so an
     // `IFormattable` receiver keeps `object.ToString()` beside `ToString(string, IFormatProvider)`,
@@ -1635,7 +1681,7 @@ class AnalyzerMemberResolution {
     // `ensureCapacity` and `copyRow` have no declaration anywhere to resolve against — their
     // signatures are synthesised here and exist nowhere else. The three arities are spelled out
     // rather than defaulted because the intrinsics are a closed set of exactly these shapes.
-    static func CreateSoaIntrinsic(syntheticName: string, returnType: TypeInfo): FunctionTypeInfo {
+    static func CreateParameterlessIntrinsic(syntheticName: string, returnType: TypeInfo): FunctionTypeInfo {
         result := new FunctionTypeInfo()
         result.SyntheticName = syntheticName
         result.ParameterNames = new List<string>()

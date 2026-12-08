@@ -411,3 +411,77 @@ class AnalyzerConditionalJoin {
         return false
     }
 }
+
+// Conditional expressions evaluate one of two paths from the same entry.
+// Assignments invalidate facts in enclosing scopes, so restore those scopes before
+// evaluating a sibling or publishing joined facts.
+class AnalyzerConditionalExpressionFlow {
+    Entry: Dictionary<string, NullState>
+    scopesValue: AnalyzerScopeStack
+    scopeStates: List<Dictionary<string, NullState>>
+
+    constructor(scopes: AnalyzerScopeStack) {
+        scopesValue = scopes
+        Entry = scopes.CaptureNullStates()
+        scopeStates = new List<Dictionary<string, NullState>>()
+        for scope in scopes.scopes {
+            scopeStates.Add(new Dictionary<string, NullState>(scope.NullStates, StringComparer.Ordinal))
+        }
+    }
+
+    func Restore() {
+        index := 0
+        while index < scopeStates.Count {
+            states := scopesValue.scopes[index].NullStates
+            states.Clear()
+            for entry in scopeStates[index] {
+                states[entry.Key] = entry.Value
+            }
+            index += 1
+        }
+    }
+
+    static func CollectChanges(before: Dictionary<string, NullState>, after: Dictionary<string, NullState>, paths: HashSet<string>) {
+        for entry in after {
+            prior := NullState.Unknown
+            if !before.TryGetValue(entry.Key, out prior) || prior != entry.Value {
+                paths.Add(entry.Key)
+            }
+        }
+        for entry in before {
+            if !after.ContainsKey(entry.Key) {
+                paths.Add(entry.Key)
+            }
+        }
+    }
+
+    func Publish(left: Dictionary<string, NullState>, right: Dictionary<string, NullState>, changed: HashSet<string>? = null) {
+        paths := new HashSet<string>(StringComparer.Ordinal)
+        paths.UnionWith(Entry.Keys)
+        paths.UnionWith(left.Keys)
+        paths.UnionWith(right.Keys)
+        for path in paths {
+            if changed != null && !changed.Contains(path) {
+                continue
+            }
+            prior := NullState.Unknown
+            hadPrior := Entry.TryGetValue(path, out prior)
+            leftState := NullState.Unknown
+            hasLeft := left.TryGetValue(path, out leftState)
+            rightState := NullState.Unknown
+            hasRight := right.TryGetValue(path, out rightState)
+            if hadPrior == hasLeft && hadPrior == hasRight && prior == leftState && prior == rightState {
+                continue
+            }
+
+            if !hasLeft || !hasRight {
+                // A new not-null proof on only one path cannot be used afterwards.
+                if hadPrior || leftState == NullState.Null || rightState == NullState.Null || leftState == NullState.MaybeNull || rightState == NullState.MaybeNull {
+                    scopesValue.SetNullStateInCurrentScope(path, NullState.MaybeNull)
+                }
+            } else {
+                scopesValue.SetNullStateInCurrentScope(path, AnalyzerConditionalJoin.Meet(leftState, rightState))
+            }
+        }
+    }
+}

@@ -83,6 +83,10 @@ class FormatterWalkState {
     // configured identically — but the config was consumed into a STRING at construction, so the
     // size and the tab/space choice have to be read back out of it.
     //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-IndexOf-char); this spelling waits only on
+    // the pinned seed and can be collapsed to `s.IndexOf(':')`, `s.Contains('\t')` (S-bcl-Contains-char) at
+    // the next reseed.
+    //
     // A tab indent is one tab character, so its size is 1 and not its length; a space indent's size
     // IS its length. `Contains` takes the string "\t" rather than the character '\t' because the
     // pinned toolset does not carry the char overload (finding 93.4).

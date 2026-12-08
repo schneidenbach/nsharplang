@@ -9,6 +9,25 @@ import NSharpLang.Compiler
 // 2,061 lines were fifteen files mechanically concatenated behind `// ---- X.nl ----` markers --
 // a bootstrap artifact of the Dogfood assembly, not a design. Split back by concern; every line
 // below is a verbatim move.
+func IsColumnarIndexerDeclaration(tokens: ParserDeclarationTokenTable, count: int, index: int): bool {
+    return index >= 0 && index + 2 < count && tokens.Kinds[index] == 7 && tokens.Kinds[index + 1] == 42 && tokens.Kinds[index + 2] == 131
+}
+
+// IndexAccessExpression carries one index expression. Read the matching name and type
+// from the declaration, and return the position of the colon before its value type.
+func ParseColumnarIndexerParameterCore(tokens: ParserDeclarationTokenTable, count: int, index: int, typeSpan: ParserDeclarationResultTable): int {
+    if index + 5 >= count || tokens.Kinds[index + 3] != 0 || tokens.Kinds[index + 4] != 122 {
+        return -1
+    }
+
+    end := ParseDeclarationTypeSpanCore(tokens, count, index + 5, typeSpan)
+    if end < 0 || end >= count || tokens.Kinds[end] != 132 {
+        return -1
+    }
+
+    return end + 1
+}
+
 func ParsePropertyAccessorInfoCore(source: string, tokens: ParserDeclarationTokenTable, count: int, propIndex: int, result: ParserDeclarationResultTable): int {
     if result.Values.Length < 6 {
         return -1
@@ -34,18 +53,20 @@ func ParsePropertyAccessorInfoCore(source: string, tokens: ParserDeclarationToke
         return -1
     }
 
-    if tokens.Kinds[propIndex] != 0 {
+    nameEnd := propIndex
+    nameLength := 0
+    if IsColumnarIndexerDeclaration(tokens, count, propIndex) {
+        nameEnd = ParseColumnarIndexerParameterCore(tokens, count, propIndex, new ParserDeclarationResultTable(new int[](2)))
+    } else if tokens.Kinds[propIndex] == 0 {
+        nameEnd = ParseDeclarationMemberNameEnd(tokens, count, propIndex)
+        nameLength = ParseDeclarationMemberNameSpanLength(tokens, propIndex, nameEnd)
+    } else {
         return -1
     }
 
-    // A VALUE MEMBER'S NAME MAY BE QUALIFIED (an explicit interface implementation), so the `:` and the
-    // type behind it are found past the WHOLE name and the recorded name span is the whole name.
-    nameEnd := ParseDeclarationMemberNameEnd(tokens, count, propIndex)
-    if nameEnd >= count || tokens.Kinds[nameEnd] != 122 {
+    if nameEnd < 0 || nameEnd >= count || tokens.Kinds[nameEnd] != 122 {
         return -1
     }
-
-    nameLength := ParseDeclarationMemberNameSpanLength(tokens, propIndex, nameEnd)
 
     typeResult := new ParserDeclarationResultTable(new int[](2))
     typeEnd := ParseDeclarationTypeSpanCore(tokens, count, nameEnd + 1, typeResult)

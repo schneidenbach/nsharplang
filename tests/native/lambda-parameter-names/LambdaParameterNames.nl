@@ -104,6 +104,12 @@ func BuildApp(): WebApplication {
     return app
 }
 
+func MapUntypedContextRoute(app: WebApplication) {
+    app.MapGet("/untyped-context", async ctx => {
+        await ctx.Response.WriteAsync("untyped context")
+    })
+}
+
 // The request delegate the route table built for `pattern`.
 func EndpointFor(app: WebApplication, pattern: string): RequestDelegate {
     routes: IEndpointRouteBuilder = app

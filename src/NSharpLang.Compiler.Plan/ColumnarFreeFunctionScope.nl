@@ -136,6 +136,10 @@ class ColumnarFreeFunctionScope {
             position := ColumnarEmissionPlanner.PositionAt(sourceFile, function.SourceDeclarationStart)
             sourceDeclarationLines.Add(position.Line)
             sourceDeclarationColumns.Add(position.Column)
+            definition.SourceFileId = function.SourceFileId
+            definition.SourceFilePath = sourceFile.FileName
+            definition.SourceLine = position.Line
+            definition.SourceColumn = position.Column
         } else {
             sourceDeclarationLines.Add(0)
             sourceDeclarationColumns.Add(0)
@@ -244,8 +248,12 @@ class ColumnarFreeFunctionScope {
             return false
         }
 
+        // A member method is never a free function. A SOURCE EXTENSION is one, but the analyzer stamps
+        // it with the type whose body the call is written in (`n.tag()` inside `class C` carries `C`),
+        // so a receiver-style signature is matched by its declaration site alone — the file, line and
+        // column below, which only one free function can occupy.
         function := selected as FunctionTypeInfo
-        if function == null || function.SourceName == null || function.SourceContainingType != null || function.SourceLine <= 0 || function.SourceColumn <= 0 {
+        if function == null || function.SourceName == null || (function.SourceContainingType != null && !function.SourceHasReceiverParameter) || function.SourceLine <= 0 || function.SourceColumn <= 0 {
             return false
         }
 
@@ -405,6 +413,7 @@ class ColumnarFreeFunctionScope {
         overloadsByFile[sourceFileId] = overloads
         labeledViewsByFile[sourceFileId] = labeled
         viewOwnersByKey[viewKey] = sourceFileId
+        ColumnarSiblingViewProjections.RegisterOverloadGroups(view, overloads)
     }
 
     // The three inputs a file's views are computed from, as one length-prefixed string: the namespace,
@@ -518,6 +527,7 @@ class ColumnarFreeFunctionHolders {
     program: ColumnarProgramInput
     buildersByNamespace: Dictionary<string, TypeBuilder>
     ordered: List<TypeBuilder>
+    extensionNamespaces: HashSet<string>
 
     constructor(moduleBuilder: ModuleBuilder, rootHolderTypeName: string, programInput: ColumnarProgramInput) {
         module = moduleBuilder
@@ -525,6 +535,12 @@ class ColumnarFreeFunctionHolders {
         program = programInput
         buildersByNamespace = new Dictionary<string, TypeBuilder>(StringComparer.Ordinal)
         ordered = new List<TypeBuilder>()
+        extensionNamespaces = new HashSet<string>(StringComparer.Ordinal)
+        for function in programInput.Functions {
+            if function != null && function.IsExtensionMethod {
+                extensionNamespaces.Add(program.NamespaceNameForFile(function.SourceFileId))
+            }
+        }
     }
 
     // The holder a body emitted out of this file places its free functions and its synthesized
@@ -548,10 +564,14 @@ class ColumnarFreeFunctionHolders {
             return existing
         }
 
-        created := module.DefineType(
-            HolderNameFor(namespaceName),
-            TypeAttributes.Public | TypeAttributes.Class
-        )
+        holderAttributes := TypeAttributes.Public | TypeAttributes.Class
+        if extensionNamespaces.Contains(namespaceName) {
+            holderAttributes = holderAttributes | TypeAttributes.Abstract | TypeAttributes.Sealed
+        }
+        created := module.DefineType(HolderNameFor(namespaceName), holderAttributes)
+        if extensionNamespaces.Contains(namespaceName) {
+            ColumnarExtensionMetadata.ApplyToType(created)
+        }
         buildersByNamespace[namespaceName] = created
         ordered.Add(created)
         return created

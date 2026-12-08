@@ -672,7 +672,7 @@ test "A GENERATOR WITH AN EXPRESSION BODY IS REFUSED, AND THE REFUSAL SILENCES T
     // Two reports and not three: the return type is wrong for a generator AND the expression body is
     // the wrong shape — but the expression is NOT also measured against `string`.
     assert harness.Errors.Count == 2
-    assert BodyErrorText(harness, 0) == "Generator function 'numbers' must return a synchronous enumerable sequence type, but it returns 'string'|7:20+6"
+    assert BodyErrorText(harness, 0) == "Generator function 'numbers' must return `IEnumerable<T>`, but it returns 'string'|7:20+6"
     assert BodyErrorText(harness, 1) == "Generator functions must use a block body|7:30+1"
 }
 
@@ -702,7 +702,7 @@ test "A GENERATOR RETURNING A SEQUENCE IS SILENT, AND ONE RETURNING A SCALAR IS 
 
     assert harness.Bodies.ReportGeneratorReturnTypeIfNeeded(generator, BuiltInTypes.Int)
     assert harness.Errors.Count == 1
-    assert BodyErrorText(harness, 0) == "Generator function 'numbers' must return a synchronous enumerable sequence type, but it returns 'int'|7:20+3"
+    assert BodyErrorText(harness, 0) == "Generator function 'numbers' must return `IEnumerable<T>`, but it returns 'int'|7:20+3"
 }
 
 test "A NON-GENERATOR IS NEVER ASKED WHETHER ITS RETURN TYPE IS A SEQUENCE" {
@@ -735,7 +735,7 @@ test "async func* OWES AN ASYNC SEQUENCE, AND A SYNCHRONOUS ONE DOES NOT SATISFY
     asyncGenerator := BodyDeclaration("numbers", BodyParameters(), BodyIntType(), BodyBlock(), null, null, Modifiers.Generator | Modifiers.Async)
 
     assert harness.Bodies.ReportGeneratorReturnTypeIfNeeded(asyncGenerator, BodyGeneric("IEnumerable", BuiltInTypes.Int))
-    assert BodyErrorText(harness, 0) == "Generator function 'numbers' must return an async enumerable sequence type, but it returns 'IEnumerable<int>'|7:20+3"
+    assert BodyErrorText(harness, 0) == "Generator function 'numbers' must return `IAsyncEnumerable<T>`, but it returns 'IEnumerable<int>'|7:20+3"
 
     assert !harness.Bodies.ReportGeneratorReturnTypeIfNeeded(asyncGenerator, BodyGeneric("IAsyncEnumerable", BuiltInTypes.Int))
     assert harness.Errors.Count == 1
@@ -762,13 +762,16 @@ test "THE SQUIGGLE LANDS ON THE FUNCTION'S NAME WHEN THE RETURN TYPE WAS OMITTED
 // THE REFLECTED SEQUENCE ARM
 // ---------------------------------------------------------------------------------------------
 
-test "A REFLECTED List<int> AND IEnumerable<int> ARE SYNCHRONOUS SEQUENCES" {
-    assert AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyReflected(typeof(List<int>)), false)
+test "A REFLECTED IEnumerable<int> IS THE SYNCHRONOUS SEQUENCE, AND A REFLECTED List<int> IS NOT ONE A GENERATOR MAY RETURN" {
+    // `func*` lowers to a lazy `IEnumerable<T>` and nothing else (#409): a `List<T>` or
+    // `IReadOnlyList<T>` return passed analysis and was then declined by the backend.
     assert AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyReflected(typeof(System.Collections.Generic.IEnumerable<int>)), false)
+    assert !AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyReflected(typeof(List<int>)), false)
+    assert !AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyReflected(typeof(IReadOnlyList<int>)), false)
 }
 
 test "A REFLECTED ARRAY IS NOT A SEQUENCE A GENERATOR MAY DECLARE" {
-    // Enumerable, but not one of the six shapes — and refused BEFORE the generic question is asked.
+    // Enumerable, but not `IEnumerable<T>` itself — and refused BEFORE the generic question is asked.
     assert !AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyReflected(typeof(int[])), false)
 }
 
@@ -780,9 +783,11 @@ test "A REFLECTED SYNCHRONOUS SEQUENCE DOES NOT SATISFY AN ASYNC GENERATOR" {
     assert !AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyReflected(typeof(List<int>)), true)
 }
 
-test "A DECLARED GENERIC ANSWERS BY NAME, SO A USER-WRITTEN List BEHAVES LIKE THE BCL ONE" {
-    assert AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyGeneric("List", BuiltInTypes.Int), false)
-    assert AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyGeneric("System.Collections.Generic.IReadOnlyList", BuiltInTypes.Int), false)
+test "A DECLARED GENERIC ANSWERS BY NAME: IEnumerable IN EITHER SPELLING IS THE SEQUENCE, AND List OR IReadOnlyList IS NOT" {
+    assert AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyGeneric("IEnumerable", BuiltInTypes.Int), false)
+    assert AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyGeneric("System.Collections.Generic.IEnumerable", BuiltInTypes.Int), false)
+    assert !AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyGeneric("List", BuiltInTypes.Int), false)
+    assert !AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyGeneric("System.Collections.Generic.IReadOnlyList", BuiltInTypes.Int), false)
     assert !AnalyzerFunctionBodies.IsGeneratorSequenceReturnType(BodyGeneric("Dictionary", BuiltInTypes.Int), false)
 }
 

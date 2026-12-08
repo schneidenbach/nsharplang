@@ -4,6 +4,10 @@ import System
 import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
+import System.Threading.Tasks
+import NSharpLang.Compiler
+import NSharpLang.Compiler.Ast
+import NSharpLang.Compiler.CodeIntelligence
 
 enum ColumnarDirectCallOwnership {
     NotOwned,
@@ -120,7 +124,7 @@ class ColumnarDirectCallPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -137,7 +141,7 @@ class ColumnarDirectCallPlanner {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.CallExpression || nodes.ChildCount(node) < 1 || depth > 200 {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.CallExpression || nodes.ChildCount(node) < 1 || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 
@@ -152,11 +156,11 @@ class ColumnarDirectCallPlanner {
             throw new InvalidOperationException("Direct-call append requires an open schema-v3 or method-body plan.")
         }
 
-        // Contextual-lambda preflight uses a synthetic parameter frame: its first lambda parameter
-        // temporarily occupies ordinal zero even when member lookup still sees the enclosing instance.
-        // That frame cannot emit an implicit receiver safely. Contextual lambdas are outside this
-        // ownership slice, so leave the whole call to the legacy child planner without mutating the plan.
-        if bindings.CurrentInstance != null && bindings.HasParameterOrdinal(0) {
+        // A regular lambda's parameter zero occupies the slot the surrounding instance frame uses
+        // for `this`, and no state-machine append owns its delegate body. Preserve the ordinary
+        // lambda route there. An async body installs its live emitter on the lambda scope, so its
+        // explicit and static nested calls can be planned without confusing the receiver slot.
+        if bindings.CurrentInstance != null && bindings.HasParameterOrdinal(0) && bindings.IteratorMoveNextEmitter == null {
             legacyWholeSubtreePlanning = true
             return false
         }
@@ -252,11 +256,9 @@ class ColumnarDirectCallPlanner {
             return false
         }
 
-        // A blocking await is a complete value in the ordinary emitter, but this call planner's
-        // append path only lowers it when the surrounding iterator or async-lambda frame owns the
-        // await. Keep the whole call with that emitter when neither frame is active; reporting the
-        // selected call as owned would turn the deliberate await decline into a terminal failure.
-        if HasAwaitedArgument(nodes, argumentFacts) && bindings.IteratorMoveNextEmitter == null && !bindings.BlockingAwaitEnabled {
+        // Awaited arguments require a live async state-machine body. Keep the call with the
+        // surrounding emitter when no such body owns the await.
+        if HasAwaitedArgument(nodes, argumentFacts) && bindings.IteratorMoveNextEmitter == null {
             legacyWholeSubtreePlanning = true
             return false
         }
@@ -389,6 +391,24 @@ class ColumnarDirectCallPlanner {
             }
 
             if calleeKind == 38 {
+                receiverNode := ColumnarGenericCalleeFacts.ReceiverNode(nodes, callee)
+                memberCallee := ColumnarGenericCalleeFacts.CalleeExpressionNode(nodes, callee)
+                if receiverNode < 0 && ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) == 0 && memberCallee >= 0 && nodes.Kind(memberCallee) == ColumnarExpressionNodeKind.IdentifierExpression {
+                    inferredName := nodes.Text(source, memberCallee)
+                    siblingFacts: ColumnarSiblingCallFacts? = null
+                    if bindings.TryGetSiblingCallableAt(inferredName, nodes.SpanStart(memberCallee), out siblingFacts) && siblingFacts != null && !bindings.IsSiblingShadowedByValue(inferredName) {
+                        return TryAppendSiblingCall(nodes, source, node, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, inferredName, checkpoint, out ownership, out legacyWholeSubtreePlanning, out resultType)
+                    }
+                    enclosing := bindings.EnclosingTypeDefinition
+                    if enclosing != null {
+                        if TryAppendInferredGenericSourceStaticCall(nodes, source, node, enclosing.DeclaredTypeName, inferredName, enclosing, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out ownership, out legacyWholeSubtreePlanning, out resultType) {
+                            return true
+                        }
+                        if ownership == ColumnarDirectCallOwnership.OwnedRejected {
+                            return false
+                        }
+                    }
+                }
                 if TryAppendExplicitGenericSourceInstanceCall(nodes, source, node, callee, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out ownership, out legacyWholeSubtreePlanning, out resultType) {
                     return true
                 }
@@ -411,7 +431,7 @@ class ColumnarDirectCallPlanner {
             return TryAppendMemberCall(nodes, source, node, callee, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, checkpoint, out ownership, out legacyWholeSubtreePlanning, out resultType)
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -419,17 +439,17 @@ class ColumnarDirectCallPlanner {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
-        calleeName := nodes.Text(source, callee)
-        separator := calleeName.LastIndexOf(".", StringComparison.Ordinal)
-        if separator <= 0 || separator >= calleeName.Length - 1 {
+        receiverNode := ColumnarGenericCalleeFacts.ReceiverNode(nodes, callee)
+        memberCallee := ColumnarGenericCalleeFacts.CalleeExpressionNode(nodes, callee)
+        if receiverNode < 0 || memberCallee < 0 || nodes.Kind(memberCallee) != ColumnarExpressionNodeKind.MemberAccessExpression || nodes.ChildCount(memberCallee) != 1 {
             return false
         }
-        receiverName := calleeName.Substring(0, separator)
-        memberName := calleeName.Substring(separator + 1)
         receiverType := typeof(object)
-        if !TryGetNamedReceiverType(receiverName, bindings, out receiverType) {
+        receiverOwnership := ColumnarDirectCallOwnership.NotOwned
+        if !TryGetPlannableValueType(nodes, source, receiverNode, bindings, handles, depth + 1, ArgumentsAdmitPrimitiveBinary(), plan.IsMethodBodySchema(), out receiverType, out receiverOwnership) || receiverType == null {
             return false
         }
+        memberName := nodes.Text(source, memberCallee)
         definition := ColumnarNamedArgumentBinder.FindReceiverDefinition(receiverType, bindings.SourceTypeDefinitions)
         if definition == null {
             return false
@@ -517,7 +537,7 @@ class ColumnarDirectCallPlanner {
                 }
             }
         }
-        if selected == null || tied || !AppendNamedReceiver(receiverName, receiverType, definition.IsReference, bindings, plan) {
+        if selected == null || tied || !AppendExplicitReceiver(nodes, source, receiverNode, bindings, handles, plan, callFragment, depth + 1, receiverType, definition.IsReference) {
             return false
         }
         if !TryAppendBoundArguments(nodes, source, callNode, bindings, handles, plan, callFragment, depth + 1, argumentTypes, argumentFacts, selectedParameters, selected.ParamNames, selected.ParamDefaultKinds, selected.ParamDefaultTexts, selected.ParamModifierKinds) {
@@ -596,11 +616,18 @@ class ColumnarDirectCallPlanner {
         targetFacts.IsNullLiteral[targetIndex] = sourceFacts.IsNullLiteral[sourceIndex]
         targetFacts.IsByRefArgument[targetIndex] = sourceFacts.IsByRefArgument[sourceIndex]
         targetFacts.IsInArgument[targetIndex] = sourceFacts.IsInArgument[sourceIndex]
+        targetFacts.IsOutArgument[targetIndex] = sourceFacts.IsOutArgument[sourceIndex]
         targetFacts.IsIntegerConstantArrayLiteral[targetIndex] = sourceFacts.IsIntegerConstantArrayLiteral[sourceIndex]
         targetFacts.ArrayLiteralMinimumValues[targetIndex] = sourceFacts.ArrayLiteralMinimumValues[sourceIndex]
         targetFacts.ArrayLiteralMaximumValues[targetIndex] = sourceFacts.ArrayLiteralMaximumValues[sourceIndex]
         targetFacts.IsContextualGenericUnionConstruction[targetIndex] = sourceFacts.IsContextualGenericUnionConstruction[sourceIndex]
         targetFacts.ContextualGenericUnionBases[targetIndex] = sourceFacts.ContextualGenericUnionBases[sourceIndex]
+        targetFacts.IsContextualLambda[targetIndex] = sourceFacts.IsContextualLambda[sourceIndex]
+        targetFacts.ContextualLambdaParameterCounts[targetIndex] = sourceFacts.ContextualLambdaParameterCounts[sourceIndex]
+        targetFacts.ContextualLambdaReturnsVoid[targetIndex] = sourceFacts.ContextualLambdaReturnsVoid[sourceIndex]
+        targetFacts.ContextualLambdaReturnTypes[targetIndex] = sourceFacts.ContextualLambdaReturnTypes[sourceIndex]
+        targetFacts.ContextualLambdaParameterTypes[targetIndex] = sourceFacts.ContextualLambdaParameterTypes[sourceIndex]
+        targetFacts.ContextualLambdaInvocationArities[targetIndex] = sourceFacts.ContextualLambdaInvocationArities[sourceIndex]
     }
 
     static func TryAppendSparseNamedSiblingCall(nodes: ColumnarNodeTable, source: string, callNode: int, callee: int, calleeKind: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out resultType: Type): bool {
@@ -610,7 +637,7 @@ class ColumnarDirectCallPlanner {
         }
         name := nodes.Text(source, callee)
         facts: ColumnarSiblingCallFacts? = null
-        if !bindings.TryGetSiblingCallable(name, out facts) || facts == null || facts.TypeParameterCount != 0 || facts.ParameterTypes.Length <= argumentTypes.Length || facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length {
+        if !bindings.TryGetSiblingCallableAt(name, nodes.SpanStart(callee), out facts) || facts == null || facts.TypeParameterCount != 0 || facts.ParameterTypes.Length <= argumentTypes.Length || facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length {
             return false
         }
 
@@ -676,11 +703,18 @@ class ColumnarDirectCallPlanner {
         copy.IsNullLiteral[0] = sourceFacts.IsNullLiteral[index]
         copy.IsByRefArgument[0] = sourceFacts.IsByRefArgument[index]
         copy.IsInArgument[0] = sourceFacts.IsInArgument[index]
+        copy.IsOutArgument[0] = sourceFacts.IsOutArgument[index]
         copy.IsIntegerConstantArrayLiteral[0] = sourceFacts.IsIntegerConstantArrayLiteral[index]
         copy.ArrayLiteralMinimumValues[0] = sourceFacts.ArrayLiteralMinimumValues[index]
         copy.ArrayLiteralMaximumValues[0] = sourceFacts.ArrayLiteralMaximumValues[index]
         copy.IsContextualGenericUnionConstruction[0] = sourceFacts.IsContextualGenericUnionConstruction[index]
         copy.ContextualGenericUnionBases[0] = sourceFacts.ContextualGenericUnionBases[index]
+        copy.IsContextualLambda[0] = sourceFacts.IsContextualLambda[index]
+        copy.ContextualLambdaParameterCounts[0] = sourceFacts.ContextualLambdaParameterCounts[index]
+        copy.ContextualLambdaReturnsVoid[0] = sourceFacts.ContextualLambdaReturnsVoid[index]
+        copy.ContextualLambdaReturnTypes[0] = sourceFacts.ContextualLambdaReturnTypes[index]
+        copy.ContextualLambdaParameterTypes[0] = sourceFacts.ContextualLambdaParameterTypes[index]
+        copy.ContextualLambdaInvocationArities[0] = sourceFacts.ContextualLambdaInvocationArities[index]
         return copy
     }
 
@@ -1288,7 +1322,7 @@ class ColumnarDirectCallPlanner {
         if calleeKind == ColumnarExpressionNodeKind.IdentifierExpression {
             bareName := nodes.Text(source, callee)
             siblingFacts: ColumnarSiblingCallFacts? = null
-            if bindings.TryGetSiblingCallable(bareName, out siblingFacts) && siblingFacts != null {
+            if bindings.TryGetSiblingCallableAt(bareName, nodes.SpanStart(callee), out siblingFacts) && siblingFacts != null {
                 ColumnarNamedArgumentBinder.AddCandidate(candidates, siblingFacts.ParameterNames, arity)
             }
             ColumnarNamedArgumentBinder.CollectSourceInstanceParameterNames(bindings.ImplicitInstanceDefinition(), bareName, arity, candidates)
@@ -1299,7 +1333,7 @@ class ColumnarDirectCallPlanner {
         if calleeKind == 38 {
             genericName := nodes.Text(source, callee)
             siblingFacts: ColumnarSiblingCallFacts? = null
-            if genericName.IndexOf(".", StringComparison.Ordinal) < 0 && bindings.TryGetSiblingCallable(genericName, out siblingFacts) && siblingFacts != null && siblingFacts.TypeParameterCount == ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) {
+            if genericName.IndexOf(".", StringComparison.Ordinal) < 0 && bindings.TryGetSiblingCallableAt(genericName, GenericCalleeOffset(nodes, callee), out siblingFacts) && siblingFacts != null && siblingFacts.TypeParameterCount == ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) {
                 ColumnarNamedArgumentBinder.AddCandidate(candidates, siblingFacts.ParameterNames, arity)
             }
             return ColumnarNamedArgumentBinder.TryAgreedPlacement(nodes, source, callNode, 1, arity, candidates, out placement)
@@ -1363,7 +1397,7 @@ class ColumnarDirectCallPlanner {
         if calleeKind == ColumnarExpressionNodeKind.IdentifierExpression {
             bareName := nodes.Text(source, callee)
             siblingFacts: ColumnarSiblingCallFacts? = null
-            if bindings.TryGetSiblingCallable(bareName, out siblingFacts) && siblingFacts != null {
+            if bindings.TryGetSiblingCallableAt(bareName, nodes.SpanStart(callee), out siblingFacts) && siblingFacts != null {
                 ColumnarNamedArgumentBinder.AddTypedCandidate(candidates, siblingFacts.ParameterNames, siblingFacts.ParameterTypes, arity)
             }
 
@@ -1380,7 +1414,7 @@ class ColumnarDirectCallPlanner {
         if calleeKind == 38 {
             genericName := nodes.Text(source, callee)
             siblingFacts: ColumnarSiblingCallFacts? = null
-            if genericName.IndexOf(".", StringComparison.Ordinal) < 0 && bindings.TryGetSiblingCallable(genericName, out siblingFacts) && siblingFacts != null && siblingFacts.TypeParameterCount == ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) {
+            if genericName.IndexOf(".", StringComparison.Ordinal) < 0 && bindings.TryGetSiblingCallableAt(genericName, GenericCalleeOffset(nodes, callee), out siblingFacts) && siblingFacts != null && siblingFacts.TypeParameterCount == ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) {
                 ColumnarNamedArgumentBinder.AddTypedCandidate(candidates, siblingFacts.ParameterNames, siblingFacts.ParameterTypes, arity)
             }
             return ColumnarNamedArgumentBinder.TryBestPlacement(nodes, source, callNode, 1, argumentTypes, argumentFacts, candidates, out placement)
@@ -1705,18 +1739,39 @@ class ColumnarDirectCallPlanner {
     // imported-extension tiers run before this helper. Generic parameters are inferred receiver
     // first, then from already typed arguments, through the same unifier the explicit sibling path
     // uses; contextually typed lambdas remain with their dedicated inference path.
+    //
+    // A NAME CAN HAVE SEVERAL `this` FUNCTIONS, and the call means the one its receiver and arguments
+    // select — never simply the one written first. Every receiver-style declaration of the name is a
+    // candidate (`ColumnarSiblingCallFacts.Overloads`); a single candidate keeps the one-declaration
+    // path exactly as it was, and several are ranked by `SelectReceiverStyleOverload`.
     static func TryAppendReceiverStyleSiblingCall(nodes: ColumnarNodeTable, source: string, callNode: int, receiverNode: int, memberName: string, genericCallee: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, knownReceiverType: Type?, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
 
-        facts: ColumnarSiblingCallFacts? = null
-        if !bindings.TryGetSiblingCallable(memberName, out facts) || facts == null || facts.ParameterTypes.Length == 0 || facts.ParameterModifierKinds.Length != facts.ParameterTypes.Length || facts.ParameterModifierKinds[0] != 4 {
+        memberCallee := nodes.Child(callNode, 0)
+        if genericCallee >= 0 {
+            memberCallee = ColumnarGenericCalleeFacts.CalleeExpressionNode(nodes, genericCallee)
+        }
+        memberOffset := -1
+        if memberCallee >= 0 {
+            memberOffset = MemberAccessDotOffset(nodes, source, memberCallee)
+        }
+        primary: ColumnarSiblingCallFacts? = null
+        if !bindings.TryGetSiblingCallableAt(memberName, memberOffset, out primary) || primary == null {
+            if !bindings.TryGetSiblingCallableGroup(memberName, out primary) || primary == null {
+                return false
+            }
+        }
+        candidates := ReceiverStyleCandidates(primary)
+        if candidates.Count == 0 {
             return false
         }
-        if facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length || facts.Method == null || !facts.Method.IsStatic || facts.ParameterTypes[0] == null || facts.ParameterTypes[0].IsByRef {
-            legacyWholeSubtreePlanning = true
-            return false
+        for candidate in candidates {
+            if candidate.ParameterNames.Length != candidate.ParameterTypes.Length || candidate.ParameterDefaultKinds.Length != candidate.ParameterTypes.Length || candidate.ParameterDefaultTexts.Length != candidate.ParameterTypes.Length || candidate.Method == null || !candidate.Method.IsStatic || candidate.ParameterTypes[0] == null || candidate.ParameterTypes[0].IsByRef {
+                legacyWholeSubtreePlanning = true
+                return false
+            }
         }
 
         ownership = ColumnarDirectCallOwnership.OwnedRejected
@@ -1765,10 +1820,68 @@ class ColumnarDirectCallPlanner {
             }
         }
 
+        if candidates.Count > 1 {
+            return TryAppendReceiverStyleOverload(nodes, source, callNode, receiverNode, genericCallee, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, receiverType, candidates, out ownership, out legacyWholeSubtreePlanning, out resultType)
+        }
+
+        facts := candidates[0]
+        yieldsToLegacy := false
+        selectedMethod: MethodInfo? = null
+        closedParameterTypes := new Type[](0)
+        closedReturnType := typeof(object)
+        if !TryCloseReceiverStyleCandidate(nodes, source, callNode, genericCallee, receiverType, bindings, argumentTypes, argumentFacts, facts, out selectedMethod, out closedParameterTypes, out closedReturnType, out yieldsToLegacy) {
+            if yieldsToLegacy {
+                ownership = ColumnarDirectCallOwnership.NotOwned
+                legacyWholeSubtreePlanning = true
+            }
+            return false
+        }
+
+        checkpoint := plan.CreateCheckpoint()
+        if !AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, facts, out resultType, receiverNode, receiverType, selectedMethod, closedParameterTypes, closedReturnType) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        ownership = ColumnarDirectCallOwnership.Planned
+        return true
+    }
+
+    // The receiver-style declarations of a name: those whose first parameter is the `this` receiver.
+    static func ReceiverStyleCandidates(primary: ColumnarSiblingCallFacts): List<ColumnarSiblingCallFacts> {
+        candidates := new List<ColumnarSiblingCallFacts>()
+        overloads := primary.Overloads
+        if overloads == null {
+            if IsReceiverStyleSibling(primary) {
+                candidates.Add(primary)
+            }
+            return candidates
+        }
+        for candidate in overloads {
+            if IsReceiverStyleSibling(candidate) {
+                candidates.Add(candidate)
+            }
+        }
+        return candidates
+    }
+
+    static func IsReceiverStyleSibling(facts: ColumnarSiblingCallFacts): bool {
+        return facts.ParameterTypes.Length > 0 && facts.ParameterModifierKinds.Length == facts.ParameterTypes.Length && facts.ParameterModifierKinds[0] == 4
+    }
+
+    // One candidate's signature closed for this call: its type arguments (explicit or inferred from
+    // the receiver and the typed arguments), validated against its constraints and substituted into
+    // its parameters and return. `yieldsToLegacy` says the failure belongs to the emitter's own
+    // receiver-style owner rather than being a rejection of the candidate.
+    static func TryCloseReceiverStyleCandidate(nodes: ColumnarNodeTable, source: string, callNode: int, genericCallee: int, receiverType: Type, bindings: ColumnarFragmentBindings, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, facts: ColumnarSiblingCallFacts, out selectedMethod: MethodInfo?, out closedParameterTypes: Type[], out closedReturnType: Type, out yieldsToLegacy: bool): bool {
+        selectedMethod = null
+        closedParameterTypes = new Type[](0)
+        closedReturnType = typeof(object)
+        yieldsToLegacy = false
+
         typeParameters := facts.Method.GetGenericArguments()
         if typeParameters == null || typeParameters.Length != facts.TypeParameterCount {
-            legacyWholeSubtreePlanning = true
-            ownership = ColumnarDirectCallOwnership.NotOwned
+            yieldsToLegacy = true
             return false
         }
 
@@ -1779,8 +1892,7 @@ class ColumnarDirectCallPlanner {
             }
             scope := ColumnarBindingScopeFacts.Of(nodes)
             if scope == null {
-                ownership = ColumnarDirectCallOwnership.NotOwned
-                legacyWholeSubtreePlanning = true
+                yieldsToLegacy = true
                 return false
             }
             typeIndex := 0
@@ -1789,8 +1901,7 @@ class ColumnarDirectCallPlanner {
                 resolved := typeof(object)
                 claimed := false
                 if !ColumnarTypeOfPlanner.TryBuildTypeCanonical(nodes, source, ColumnarGenericCalleeFacts.TypeArgumentNode(nodes, genericCallee, typeIndex), 0, out canonical) || !scope.TryResolveExactExplicitTypeInContext(nodes.EnclosingTypeName, canonical, bindings, out resolved, out claimed) {
-                    ownership = ColumnarDirectCallOwnership.NotOwned
-                    legacyWholeSubtreePlanning = true
+                    yieldsToLegacy = true
                     return false
                 }
                 typeArguments[typeIndex] = resolved
@@ -1810,37 +1921,237 @@ class ColumnarDirectCallPlanner {
             }
         }
 
-        closedParameterTypes := new Type[](facts.ParameterTypes.Length)
+        closedParameters := new Type[](facts.ParameterTypes.Length)
         parameterIndex := 0
-        while parameterIndex < closedParameterTypes.Length {
+        while parameterIndex < closedParameters.Length {
             closedParameter := typeof(object)
             if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, facts.ParameterTypes[parameterIndex], out closedParameter) {
                 return false
             }
-            closedParameterTypes[parameterIndex] = closedParameter
+            closedParameters[parameterIndex] = closedParameter
             parameterIndex += 1
         }
-        closedReturnType := typeof(object)
-        if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, facts.ReturnType, out closedReturnType) {
+        closedReturn := typeof(object)
+        if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, facts.ReturnType, out closedReturn) {
             return false
         }
 
-        selectedMethod := facts.Method
+        method := facts.Method
         if typeArguments.Length > 0 {
             try {
-                selectedMethod = facts.Method.MakeGenericMethod(typeArguments)
+                method = facts.Method.MakeGenericMethod(typeArguments)
             } catch {
                 return false
             }
         }
 
-        checkpoint := plan.CreateCheckpoint()
-        if !AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, facts, out resultType, receiverNode, receiverType, selectedMethod, closedParameterTypes, closedReturnType) {
-            plan.Rollback(checkpoint)
-            return false
+        selectedMethod = method
+        closedParameterTypes = closedParameters
+        closedReturnType = closedReturn
+        return true
+    }
+
+    // SEVERAL `this` FUNCTIONS OF ONE NAME: the receiver is argument zero and takes part in the
+    // comparison exactly as a written argument does (website/docs/functions.md, "Which overload a call
+    // means"). Candidates whose parameter count matches the call are scored on the receiver and every
+    // argument; the best score wins, a tie goes to the more specific parameter list (so `this B` beats
+    // `this A` for a `B`), and a tie that survives that goes to the only non-generic candidate.
+    // Declaration order never decides. When no exact-count candidate applies, a candidate that the
+    // call can reach only by named arguments or trailing defaults is accepted if it is the only one.
+    static func TryAppendReceiverStyleOverload(nodes: ColumnarNodeTable, source: string, callNode: int, receiverNode: int, genericCallee: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, receiverType: Type, candidates: List<ColumnarSiblingCallFacts>, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
+        ownership = ColumnarDirectCallOwnership.OwnedRejected
+        legacyWholeSubtreePlanning = false
+        resultType = typeof(int)
+
+        closedFacts := new List<ColumnarSiblingCallFacts>()
+        closedMethods := new List<MethodInfo>()
+        closedParameterLists := new List<Type[]>()
+        closedReturns := new List<Type>()
+        anyYieldsToLegacy := false
+        for candidate in candidates {
+            yieldsToLegacy := false
+            selectedMethod: MethodInfo? = null
+            closedParameterTypes := new Type[](0)
+            closedReturnType := typeof(object)
+            if !TryCloseReceiverStyleCandidate(nodes, source, callNode, genericCallee, receiverType, bindings, argumentTypes, argumentFacts, candidate, out selectedMethod, out closedParameterTypes, out closedReturnType, out yieldsToLegacy) || selectedMethod == null {
+                if yieldsToLegacy {
+                    anyYieldsToLegacy = true
+                }
+                continue
+            }
+            closedFacts.Add(candidate)
+            closedMethods.Add(selectedMethod)
+            closedParameterLists.Add(closedParameterTypes)
+            closedReturns.Add(closedReturnType)
         }
 
-        ownership = ColumnarDirectCallOwnership.Planned
+        selected := SelectReceiverStyleOverload(nodes, callNode, receiverNode, receiverType, argumentTypes, argumentFacts, closedFacts, closedParameterLists)
+        if selected >= 0 {
+            checkpoint := plan.CreateCheckpoint()
+            if !AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, closedFacts[selected], out resultType, receiverNode, receiverType, closedMethods[selected], closedParameterLists[selected], closedReturns[selected]) {
+                plan.Rollback(checkpoint)
+                return false
+            }
+            ownership = ColumnarDirectCallOwnership.Planned
+            return true
+        }
+
+        // No exact-count candidate applied. A candidate reached through named arguments or trailing
+        // defaults is admitted only when it is the single one the call can bind.
+        if selected == -1 {
+            reachable := -1
+            index := 0
+            while index < closedFacts.Count {
+                if closedParameterLists[index].Length - 1 != argumentTypes.Length || ColumnarNamedArgumentBinder.HasNamedArgument(nodes, callNode, 1, argumentTypes.Length) {
+                    probe := plan.CreateCheckpoint()
+                    probeResult := typeof(int)
+                    if AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, closedFacts[index], out probeResult, receiverNode, receiverType, closedMethods[index], closedParameterLists[index], closedReturns[index]) {
+                        if reachable >= 0 {
+                            plan.Rollback(probe)
+                            return false
+                        }
+                        reachable = index
+                    }
+                    plan.Rollback(probe)
+                }
+                index += 1
+            }
+            if reachable >= 0 {
+                checkpoint := plan.CreateCheckpoint()
+                if !AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, closedFacts[reachable], out resultType, receiverNode, receiverType, closedMethods[reachable], closedParameterLists[reachable], closedReturns[reachable]) {
+                    plan.Rollback(checkpoint)
+                    return false
+                }
+                ownership = ColumnarDirectCallOwnership.Planned
+                return true
+            }
+        }
+
+        if anyYieldsToLegacy {
+            ownership = ColumnarDirectCallOwnership.NotOwned
+            legacyWholeSubtreePlanning = true
+        }
+        return false
+    }
+
+    // The index of the receiver-style candidate the call selects among those whose parameter count is
+    // the call's (receiver included); -1 when none applies, -2 when the best ones cannot be separated.
+    static func SelectReceiverStyleOverload(nodes: ColumnarNodeTable, callNode: int, receiverNode: int, receiverType: Type, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, candidates: List<ColumnarSiblingCallFacts>, parameterLists: List<Type[]>): int {
+        if ColumnarNamedArgumentBinder.HasNamedArgument(nodes, callNode, 1, argumentTypes.Length) {
+            return -1
+        }
+
+        actual := new Type[](argumentTypes.Length + 1)
+        actual[0] = receiverType
+        combinedFacts := ColumnarDirectCallArgumentFacts.Empty(argumentTypes.Length + 1)
+        combinedFacts.SourceTypeDefinitions = argumentFacts.SourceTypeDefinitions
+        combinedFacts.ArgumentNodes[0] = receiverNode
+        index := 0
+        while index < argumentTypes.Length {
+            actual[index + 1] = argumentTypes[index]
+            CopyArgumentFactInto(argumentFacts, index, combinedFacts, index + 1)
+            index += 1
+        }
+
+        bestScore := -1
+        tiedIndexes := new List<int>()
+        tiedParameters := new List<Type[]>()
+        candidateIndex := 0
+        while candidateIndex < candidates.Count {
+            parameters := parameterLists[candidateIndex]
+            modifierKinds := new int[](parameters.Length)
+            modifierIndex := 1
+            while modifierIndex < parameters.Length {
+                modifierKinds[modifierIndex] = candidates[candidateIndex].ParameterModifierKinds[modifierIndex]
+                modifierIndex += 1
+            }
+            score := -1
+            if parameters.Length == actual.Length {
+                score = ColumnarSourceDirectCallResolver.ArgumentsScoreWithFacts(parameters, actual, combinedFacts, modifierKinds)
+            }
+            if score > bestScore {
+                bestScore = score
+                tiedIndexes.Clear()
+                tiedParameters.Clear()
+                tiedIndexes.Add(candidateIndex)
+                tiedParameters.Add(parameters)
+            } else if score >= 0 && score == bestScore {
+                tiedIndexes.Add(candidateIndex)
+                tiedParameters.Add(parameters)
+            }
+            candidateIndex += 1
+        }
+
+        if tiedIndexes.Count == 0 {
+            return -1
+        }
+        if tiedIndexes.Count == 1 {
+            return tiedIndexes[0]
+        }
+
+        mostSpecific := ColumnarSourceDirectCallResolver.SelectMostSpecificParameters(tiedParameters, actual, combinedFacts)
+        if mostSpecific >= 0 {
+            return tiedIndexes[mostSpecific]
+        }
+
+        nonGeneric := -1
+        for tied in tiedIndexes {
+            if candidates[tied].TypeParameterCount == 0 {
+                if nonGeneric >= 0 {
+                    return -2
+                }
+                nonGeneric = tied
+            }
+        }
+        if nonGeneric >= 0 {
+            return nonGeneric
+        }
+        return SelectMostSpecificOpenParameters(candidates, tiedIndexes, parameterLists)
+    }
+
+    // GENERIC CANDIDATES THAT CLOSE TO THE SAME PARAMETER TYPES are separated by the types each
+    // declaration WROTE (ECMA-334 §12.6.4.3's last tie-break, `AnalyzerOpenTypeSpecificity`): for an
+    // `int[]` receiver, `Pick<T>(this T[])` and `Pick<T>(this T)` both close to `(int[])`, and C# calls
+    // `T[]` because it says more than a bare `T`. The rule applies only between candidates whose closed
+    // lists are identical; a pair that differs after substitution was already compared by conversion
+    // and stays a tie. -2 when no single candidate is the most specific.
+    static func SelectMostSpecificOpenParameters(candidates: List<ColumnarSiblingCallFacts>, tiedIndexes: List<int>, parameterLists: List<Type[]>): int {
+        count := tiedIndexes.Count
+        comparisons := new int[count * count]
+        row := 0
+        while row < count {
+            column := 0
+            while column < count {
+                if row != column {
+                    left := tiedIndexes[row]
+                    right := tiedIndexes[column]
+                    if SameClosedParameters(parameterLists[left], parameterLists[right]) {
+                        comparisons[row * count + column] = AnalyzerOpenTypeSpecificity.CompareReflectionParameterLists(candidates[left].ParameterTypes, candidates[right].ParameterTypes)
+                    }
+                }
+                column += 1
+            }
+            row += 1
+        }
+
+        maximal := AnalyzerOverloadSpecificity.FindMaximalIndexes(comparisons, count)
+        if maximal.Count != 1 {
+            return -2
+        }
+        return tiedIndexes[maximal[0]]
+    }
+
+    static func SameClosedParameters(left: Type[], right: Type[]): bool {
+        if left.Length != right.Length {
+            return false
+        }
+        index := 0
+        while index < left.Length {
+            if !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(left[index], right[index]) {
+                return false
+            }
+            index += 1
+        }
         return true
     }
 
@@ -1968,12 +2279,20 @@ class ColumnarDirectCallPlanner {
                 return false
             }
 
+            if TryAppendExplicitGenericRuntimeInstanceCall(nodes, source, callNode, callee, receiverNode, nodes.Text(source, memberCallee), bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out ownership, out resultType) {
+                return true
+            }
+
+            if TryAppendExplicitGenericExtensionCall(nodes, source, callNode, callee, receiverNode, nodes.Text(source, memberCallee), bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out ownership, out resultType) {
+                return true
+            }
+
             return TryAppendReceiverStyleSiblingCall(nodes, source, callNode, receiverNode, nodes.Text(source, memberCallee), callee, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, null, out ownership, out legacyWholeSubtreePlanning, out resultType)
         }
 
         name := nodes.Text(source, callee)
         facts: ColumnarSiblingCallFacts? = null
-        if name.IndexOf(".", StringComparison.Ordinal) >= 0 || !bindings.TryGetSiblingCallable(name, out facts) || facts == null || facts.TypeParameterCount != ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) || facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length || facts.ParameterModifierKinds.Length != facts.ParameterTypes.Length || bindings.IsSiblingShadowedByValue(name) {
+        if name.IndexOf(".", StringComparison.Ordinal) >= 0 || !bindings.TryGetSiblingCallableAt(name, GenericCalleeOffset(nodes, callee), out facts) || facts == null || facts.TypeParameterCount != ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee) || facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length || facts.ParameterModifierKinds.Length != facts.ParameterTypes.Length || bindings.IsSiblingShadowedByValue(name) {
             legacyWholeSubtreePlanning = true
             return false
         }
@@ -2026,6 +2345,115 @@ class ColumnarDirectCallPlanner {
         }
         ownership = ColumnarDirectCallOwnership.Planned
         return !IsVoidType(resultType) || callFragment == 0 || plan.IsMethodBodyRootFragment(callFragment)
+    }
+
+    // EXPLICIT TYPE ARGUMENTS ON AN INSTANCE METHOD FROM A REFERENCED GENERIC TYPE. The sibling
+    // route above owns source declarations; this route owns a closed runtime receiver such as
+    // `shelf.Echo<string>(...)`, including a generic type imported from another project. Selection
+    // and argument emission use the same runtime generic resolver and call-argument owner as an
+    // inferred external generic call.
+    static func TryAppendExplicitGenericRuntimeInstanceCall(nodes: ColumnarNodeTable, source: string, callNode: int, callee: int, receiverNode: int, memberName: string, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out ownership: ColumnarDirectCallOwnership, out resultType: Type): bool {
+        ownership = ColumnarDirectCallOwnership.NotOwned
+        resultType = typeof(int)
+        receiverType := typeof(object)
+        receiverOwnership := ColumnarDirectCallOwnership.NotOwned
+        if !TryGetPlannableValueType(nodes, source, receiverNode, bindings, handles, depth + 1, ArgumentsAdmitPrimitiveBinary(), plan.IsMethodBodySchema(), out receiverType, out receiverOwnership) || receiverType == null || ColumnarNamedArgumentBinder.FindReceiverDefinition(receiverType, bindings.SourceTypeDefinitions) != null {
+            return false
+        }
+
+        scope := ColumnarBindingScopeFacts.Of(nodes)
+        if scope == null {
+            return false
+        }
+        typeArguments := new Type[](ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee))
+        typeIndex := 0
+        while typeIndex < typeArguments.Length {
+            canonical := ""
+            resolved := typeof(object)
+            claimed := false
+            if !ColumnarTypeOfPlanner.TryBuildTypeCanonical(nodes, source, ColumnarGenericCalleeFacts.TypeArgumentNode(nodes, callee, typeIndex), 0, out canonical) || !scope.TryResolveExactExplicitTypeInContext(nodes.EnclosingTypeName, canonical, bindings, out resolved, out claimed) {
+                return false
+            }
+            typeArguments[typeIndex] = resolved
+            typeIndex += 1
+        }
+
+        selection := ColumnarExplicitRuntimeGenericMethodResolver.ResolveWithFacts(receiverType, memberName, typeArguments, argumentTypes, argumentFacts, false)
+        method := selection.Method
+        if !selection.IsSelected || method == null {
+            return false
+        }
+
+        checkpoint := plan.CreateCheckpoint()
+        try {
+            receiverIsReference := !receiverType.IsValueType
+            if !AppendExplicitReceiver(nodes, source, receiverNode, bindings, handles, plan, callFragment, depth + 1, receiverType, receiverIsReference) || !AppendArguments(nodes, source, callNode, bindings, handles, plan, callFragment, depth + 1, ArgumentsAdmitPrimitiveBinary(), argumentTypes, selection.ParameterTypes, argumentFacts, ColumnarOrdinaryRuntimeDirectCallResolver.ReflectedModifierKinds(method.GetParameters()), receiverType, true, receiverIsReference) {
+                plan.Rollback(checkpoint)
+                return false
+            }
+
+            declaringType := method.DeclaringType
+            if declaringType == null {
+                plan.Rollback(checkpoint)
+                return false
+            }
+            methodIndex := plan.AddMethodWithSignature(method, declaringType, selection.ParameterTypes, selection.ReturnType, false, method.IsAbstract)
+            plan.AppendMethodInstruction((short)(selection.UsesCallVirtual ? ColumnarCodePlanContract.Callvirt() : ColumnarCodePlanContract.Call()), methodIndex)
+            resultType = selection.ReturnType
+            ownership = ColumnarDirectCallOwnership.Planned
+            return !IsVoidType(resultType) || callFragment == 0 || plan.IsMethodBodyRootFragment(callFragment)
+        } catch ex: Exception {
+            plan.Rollback(checkpoint)
+            throw
+        }
+    }
+
+    // Explicitly typed LINQ and imported extension calls use the receiver syntax around a static
+    // generic method. Resolve the ordinary instance tier first, then this metadata-backed extension
+    // tier, and append its declared receiver plus arguments into the same resumable expression plan.
+    static func TryAppendExplicitGenericExtensionCall(nodes: ColumnarNodeTable, source: string, callNode: int, callee: int, receiverNode: int, memberName: string, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out ownership: ColumnarDirectCallOwnership, out resultType: Type): bool {
+        ownership = ColumnarDirectCallOwnership.NotOwned
+        resultType = typeof(int)
+        receiverType := typeof(object)
+        receiverOwnership := ColumnarDirectCallOwnership.NotOwned
+        if !TryGetPlannableValueType(nodes, source, receiverNode, bindings, handles, depth + 1, ArgumentsAdmitPrimitiveBinary(), plan.IsMethodBodySchema(), out receiverType, out receiverOwnership) || receiverType == null {
+            return false
+        }
+
+        scope := ColumnarBindingScopeFacts.Of(nodes)
+        if scope == null {
+            return false
+        }
+        typeArguments := new Type[](ColumnarGenericCalleeFacts.TypeArgumentCount(nodes, callee))
+        typeIndex := 0
+        while typeIndex < typeArguments.Length {
+            canonical := ""
+            resolved := typeof(object)
+            claimed := false
+            if !ColumnarTypeOfPlanner.TryBuildTypeCanonical(nodes, source, ColumnarGenericCalleeFacts.TypeArgumentNode(nodes, callee, typeIndex), 0, out canonical) || !scope.TryResolveExactExplicitTypeInContext(nodes.EnclosingTypeName, canonical, bindings, out resolved, out claimed) {
+                return false
+            }
+            typeArguments[typeIndex] = resolved
+            typeIndex += 1
+        }
+
+        selection := ColumnarExtensionMethodSelection.None()
+        if !scope.TryResolveExplicitExtensionMethod(receiverType, memberName, typeArguments, argumentTypes, argumentFacts, argumentTypes.Length, out selection, null) || selection == null || !selection.IsSelected {
+            return false
+        }
+
+        checkpoint := plan.CreateCheckpoint()
+        try {
+            if !AppendExtensionSelection(nodes, source, callNode, receiverNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, selection, out resultType) {
+                plan.Rollback(checkpoint)
+                return false
+            }
+            ownership = ColumnarDirectCallOwnership.Planned
+            return true
+        } catch {
+            plan.Rollback(checkpoint)
+            throw
+        }
     }
 
     // A trailing params array has three ordinary call shapes: a direct array, an omitted empty
@@ -2230,6 +2658,142 @@ class ColumnarDirectCallPlanner {
         return !IsVoidType(resultType) || callFragment == 0 || plan.IsMethodBodyRootFragment(callFragment)
     }
 
+    // A SOURCE static generic method whose type arguments are inferred from its arguments. This is
+    // the same inference and overload selection the bare generic sibling-call owner performs, with
+    // the declaring type's generic arguments substituted before method inference and the exact
+    // selected builder rebound to a constructed source owner afterward.
+    static func TryAppendInferredGenericSourceStaticCall(nodes: ColumnarNodeTable, source: string, callNode: int, ownerName: string, memberName: string, owner: ColumnarStructDef, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
+        ownership = ColumnarDirectCallOwnership.NotOwned
+        legacyWholeSubtreePlanning = false
+        resultType = typeof(int)
+        candidates: List<ColumnarStaticMethodDef>? = null
+        if !owner.StaticMethods.TryGetValue(memberName, out candidates) || candidates == null {
+            return false
+        }
+
+        ownerType: Type = owner.Builder
+        ownerParameters := owner.Builder.GetGenericArguments()
+        if ownerParameters.Length > 0 {
+            scope := ColumnarBindingScopeFacts.Of(nodes)
+            resolvedOwnerType := typeof(object)
+            claimed := false
+            if scope == null || !scope.TryResolveExactExplicitTypeInContext(nodes.EnclosingTypeName, ownerName, bindings, out resolvedOwnerType, out claimed) {
+                return false
+            }
+            ownerType = resolvedOwnerType
+        }
+        ownerArguments := ownerType.IsGenericType ? ownerType.GetGenericArguments() : new Type[](0)
+
+        selected: ColumnarStaticMethodDef? = null
+        selectedMethod: MethodInfo? = null
+        selectedParameters: Type[]? = null
+        selectedReturn: Type? = null
+        selectedUsesParams := false
+        bestScore := -1
+        tied := false
+        for candidate in candidates {
+            generics := candidate.Generics
+            if generics == null || generics.TypeParams.Length == 0 || candidate.ParamTypes.Length != argumentTypes.Length || candidate.ParamNames.Length != candidate.ParamTypes.Length || candidate.ParamDefaultKinds.Length != candidate.ParamTypes.Length || candidate.ParamDefaultTexts.Length != candidate.ParamTypes.Length || candidate.ParamModifierKinds.Length != candidate.ParamTypes.Length {
+                continue
+            }
+
+            ownership = ColumnarDirectCallOwnership.OwnedRejected
+            inferenceParameters := new Type[](candidate.ParamTypes.Length)
+            valid := true
+            parameterIndex := 0
+            while parameterIndex < inferenceParameters.Length {
+                inferredParameter: Type = null
+                if !ColumnarGenericConstraintPlanner.TrySubstituteGenericMemberType(ownerParameters, ownerArguments, generics.TypeParams, generics.TypeParams, candidate.ParamTypes[parameterIndex], out inferredParameter) {
+                    valid = false
+                    break
+                }
+                inferenceParameters[parameterIndex] = inferredParameter
+                parameterIndex += 1
+            }
+            if !valid {
+                continue
+            }
+
+            methodArguments := new Type[](generics.TypeParams.Length)
+            if !TryInferBareSiblingTypeArguments(generics.TypeParams, inferenceParameters, argumentTypes, argumentFacts, methodArguments) {
+                continue
+            }
+
+            sourceRegistry := new Dictionary<string, ColumnarStructDef>(StringComparer.Ordinal)
+            for sourceDefinition in bindings.SourceTypeDefinitions {
+                sourceRegistry[sourceDefinition.DeclaredTypeName] = sourceDefinition
+            }
+            if !ColumnarGenericConstraintPlanner.TryValidateGenericSiblingConstraints(generics.TypeParams, generics.SpecialConstraints, generics.BaseConstraints, generics.InterfaceConstraints, methodArguments, methodArguments, sourceRegistry) {
+                continue
+            }
+
+            closedParameters := new Type[](candidate.ParamTypes.Length)
+            parameterIndex = 0
+            while parameterIndex < closedParameters.Length {
+                closedParameter: Type = null
+                if !ColumnarGenericConstraintPlanner.TrySubstituteGenericMemberType(ownerParameters, ownerArguments, generics.TypeParams, methodArguments, candidate.ParamTypes[parameterIndex], out closedParameter) {
+                    valid = false
+                    break
+                }
+                closedParameters[parameterIndex] = closedParameter
+                parameterIndex += 1
+            }
+            closedReturn: Type = null
+            if !valid || !ColumnarGenericConstraintPlanner.TrySubstituteGenericMemberType(ownerParameters, ownerArguments, generics.TypeParams, methodArguments, candidate.ReturnType, out closedReturn) {
+                continue
+            }
+
+            score := -1
+            if !TryScoreExplicitGenericBoundArguments(nodes, source, callNode, bindings, argumentTypes, argumentFacts, closedParameters, candidate.ParamNames, candidate.ParamDefaultKinds, candidate.ParamDefaultTexts, candidate.ParamModifierKinds, out score) {
+                continue
+            }
+            closedMethod: MethodInfo = candidate.Builder
+            if ownerType.IsGenericType && !ownerType.IsGenericTypeDefinition {
+                closedMethod = ColumnarClosedGenericMemberResolver.ResolveMethod(ownerType, candidate.Builder)
+            }
+            try {
+                closedMethod = closedMethod.MakeGenericMethod(methodArguments)
+            } catch {
+                continue
+            }
+
+            if score > bestScore {
+                bestScore = score
+                selected = candidate
+                selectedMethod = closedMethod
+                selectedParameters = closedParameters
+                selectedReturn = closedReturn
+                selectedUsesParams = HasExplicitGenericParamsTail(candidate.ParamModifierKinds)
+                tied = false
+            } else if score == bestScore && selected != null && !Object.ReferenceEquals(selected.Builder, candidate.Builder) {
+                candidateUsesParams := HasExplicitGenericParamsTail(candidate.ParamModifierKinds)
+                if selectedParameters == null {
+                    continue
+                }
+                tieBreak := CompareExplicitGenericBoundTie(selectedUsesParams, selectedParameters.Length, candidateUsesParams, closedParameters.Length, argumentTypes.Length)
+                if tieBreak == AnalyzerOverloadSpecificity.RightIsBetter {
+                    selected = candidate
+                    selectedMethod = closedMethod
+                    selectedParameters = closedParameters
+                    selectedReturn = closedReturn
+                    selectedUsesParams = candidateUsesParams
+                    tied = false
+                } else if tieBreak == AnalyzerOverloadSpecificity.NeitherIsBetter {
+                    tied = true
+                }
+            }
+        }
+
+        if selected == null || tied || selectedMethod == null || selectedParameters == null || selectedReturn == null || !TryAppendBoundArguments(nodes, source, callNode, bindings, handles, plan, callFragment, depth + 1, argumentTypes, argumentFacts, selectedParameters, selected.ParamNames, selected.ParamDefaultKinds, selected.ParamDefaultTexts, selected.ParamModifierKinds) {
+            return false
+        }
+        methodIndex := plan.AddMethodWithSignature(selectedMethod, ownerType, selectedParameters, selectedReturn, true, false)
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), methodIndex)
+        resultType = selectedReturn
+        ownership = ColumnarDirectCallOwnership.Planned
+        return !IsVoidType(resultType) || callFragment == 0 || plan.IsMethodBodyRootFragment(callFragment)
+    }
+
     // The explicit generic callee stores its complete dotted value name and its type-reference
     // children. Resolve those facts before consulting the exact external catalog; unsupported
     // generic callees remain outside this fixed direct-call owner with a fully rolled-back plan.
@@ -2352,8 +2916,35 @@ class ColumnarDirectCallPlanner {
             }
         }
 
+        // A method type parameter in an async state machine is owned by a generated type, so the
+        // string-based external catalog cannot describe it. Keep the normal catalog as the owner
+        // for closed, concrete calls; for builder-bound type arguments, select the exact reflected
+        // generic method from the semantically resolved external owner and carry the open argument
+        // through the emitted call signature. Closed external calls remain owned by the reviewed
+        // call catalog; reflecting any generic method here would silently widen its accepted surface.
+        if HasBuilderBoundTypeArgument(typeArguments, bindings) {
+            if TryAppendExplicitGenericExternalStaticCall(nodes, source, callNode, rootName, ownerName, memberName, typeArguments, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out resultType) {
+                ownership = ColumnarDirectCallOwnership.Planned
+                return true
+            }
+            ownership = ColumnarDirectCallOwnership.OwnedRejected
+            plan.Rollback(checkpoint)
+            return false
+        }
+
         externalPlan := ColumnarExternalBindingPlans.GetExplicitGenericStaticCallPlan(ownerName, memberName, TypeNames(typeArguments), TypeNames(argumentTypes))
         if !externalPlan.IsSupported {
+            // A LAMBDA THE ANALYZER CONVERTED CARRIES THE ANALYZER'S DECISION. The catalog above
+            // describes closed calls by argument type names and has no row for a delegate a lambda
+            // became, so `Task.Run<int>(() => 11)` found nothing there. With the converted delegate as
+            // the argument's type, reflected selection over the semantically resolved owner picks the
+            // overload the analyzer chose, so it is not a second, independent guess.
+            if HasAnalyzerConvertedLambdaArgument(nodes, callNode, argumentTypes) {
+                if TryAppendExplicitGenericExternalStaticCall(nodes, source, callNode, rootName, ownerName, memberName, typeArguments, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out resultType) {
+                    ownership = ColumnarDirectCallOwnership.Planned
+                    return true
+                }
+            }
             plan.Rollback(checkpoint)
             return false
         }
@@ -2373,6 +2964,169 @@ class ColumnarDirectCallPlanner {
 
         ownership = ColumnarDirectCallOwnership.Planned
         return true
+    }
+
+    // THE CANDIDATES A CALL WITH AN ANALYZER-CONVERTED LAMBDA MAY BIND: the analyzer's selected
+    // declaration only. A converted delegate type still converts to more than one overload —
+    // `Func<Task<int>>` fits `Run(Func<Task>)` by variance, `Run<TResult>(Func<TResult>)` with
+    // `TResult = Task<int>` and `Run<TResult>(Func<Task<TResult>>)` — and the analyzer already chose
+    // among them by C#'s better-conversion rules. Any other call, or one whose selection matches
+    // none of `candidates`, keeps the full set.
+    static func AnalyzerSelectedRuntimeCandidates(nodes: ColumnarNodeTable, source: string, callNode: int, bindings: ColumnarFragmentBindings, argumentTypes: Type[], candidates: MethodInfo[]): MethodInfo[] {
+        if candidates.Length < 2 || !HasAnalyzerConvertedLambdaArgument(nodes, callNode, argumentTypes) {
+            return candidates
+        }
+        analyzerBinding: AnalyzerInvocationBinding? = null
+        found := TryGetAnalyzerInvocationBinding(nodes, source, callNode, bindings, out analyzerBinding)
+        if !found || analyzerBinding == null || analyzerBinding.ReflectedMethod == null {
+            return candidates
+        }
+        selected := new List<MethodInfo>()
+        for candidate in candidates {
+            matches := false
+            try {
+                matches = ColumnarAnalyzerCallSelection.IsSameDeclaration(candidate, analyzerBinding.ReflectedMethod)
+            } catch ex: NotSupportedException {
+                matches = false
+            } catch ex: InvalidOperationException {
+                matches = false
+            }
+            if matches {
+                selected.Add(candidate)
+            }
+        }
+        if selected.Count == 0 {
+            return candidates
+        }
+        return selected.ToArray()
+    }
+
+    // Whether `method` is one of `candidates` by declaration (a closed generic method is its definition).
+    static func IsAmongCandidates(method: MethodInfo?, candidates: MethodInfo[]): bool {
+        if method == null {
+            return false
+        }
+        for candidate in candidates {
+            matches := false
+            try {
+                matches = ColumnarAnalyzerCallSelection.IsSameDeclaration(method, candidate)
+            } catch ex: NotSupportedException {
+                matches = false
+            } catch ex: InvalidOperationException {
+                matches = false
+            }
+            if matches {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether some written argument is a lambda that `TryGetArgumentTypes` typed as the delegate the
+    // analyzer converted it to (rather than the contextual `Delegate` placeholder).
+    static func HasAnalyzerConvertedLambdaArgument(nodes: ColumnarNodeTable, callNode: int, argumentTypes: Type[]): bool {
+        index := 0
+        while index < argumentTypes.Length && index + 1 < nodes.ChildCount(callNode) {
+            argumentNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, ColumnarNamedArgumentBinder.ArgumentValueNode(nodes, nodes.Child(callNode, index + 1)))
+            argumentType := argumentTypes[index]
+            if argumentNode >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(argumentNode)) && argumentType != null && argumentType != typeof(Delegate) && typeof(Delegate).IsAssignableFrom(argumentType) {
+                return true
+            }
+            index += 1
+        }
+        return false
+    }
+
+    static func HasBuilderBoundTypeArgument(typeArguments: Type[], bindings: ColumnarFragmentBindings): bool {
+        iteratorEmitter := bindings == null ? null : bindings.IteratorMoveNextEmitter
+        if iteratorEmitter == null || !iteratorEmitter.IsAsync || iteratorEmitter.Context == null {
+            return false
+        }
+
+        genericParameters := iteratorEmitter.Context.GenericParameters
+        for typeArgument in typeArguments {
+            if typeArgument == null || ContainsActiveStateMachineGenericParameter(typeArgument, genericParameters) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func ContainsActiveStateMachineGenericParameter(valueType: Type, genericParameters: Type[]): bool {
+        if valueType == null || genericParameters == null {
+            return false
+        }
+        for genericParameter in genericParameters {
+            if Object.ReferenceEquals(valueType, genericParameter) {
+                return true
+            }
+        }
+
+        if ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(valueType) {
+            elementType := valueType.GetElementType()
+            return elementType != null && ContainsActiveStateMachineGenericParameter(elementType, genericParameters)
+        }
+
+        if !valueType.IsGenericType {
+            return false
+        }
+
+        for genericArgument in valueType.GetGenericArguments() {
+            if ContainsActiveStateMachineGenericParameter(genericArgument, genericParameters) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func TryAppendExplicitGenericExternalStaticCall(nodes: ColumnarNodeTable, source: string, callNode: int, rootName: string, ownerName: string, memberName: string, typeArguments: Type[], bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out resultType: Type): bool {
+        resultType = typeof(int)
+        checkpoint := plan.CreateCheckpoint()
+        scope := ColumnarBindingScopeFacts.Of(nodes)
+        ownerType := typeof(object)
+        if scope == null || !scope.TryResolveExternalStaticOwnerType(nodes.EnclosingTypeName, nodes.VisibleTypeParameterNames, rootName, ownerName, out ownerType) {
+            return false
+        }
+
+        selection := ColumnarExplicitRuntimeGenericMethodResolver.ResolveWithFacts(ownerType, memberName, typeArguments, argumentTypes, argumentFacts, true)
+        method := selection.Method
+        declaringType := method == null ? null : method.DeclaringType
+        if !selection.IsSelected || method == null || declaringType == null || method.IsAbstract {
+            return false
+        }
+
+        parameters := method.GetParameters()
+        if parameters == null || selection.ParameterTypes.Length != parameters.Length || argumentTypes.Length > parameters.Length {
+            return false
+        }
+        providedTypes := new Type[](argumentTypes.Length)
+        providedModifiers := new int[](argumentTypes.Length)
+        parameterModifiers := ColumnarOrdinaryRuntimeDirectCallResolver.ReflectedModifierKinds(parameters)
+        index := 0
+        while index < argumentTypes.Length {
+            providedTypes[index] = selection.ParameterTypes[index]
+            providedModifiers[index] = parameterModifiers[index]
+            index += 1
+        }
+
+        if !AppendArguments(nodes, source, callNode, bindings, handles, plan, callFragment, depth + 1, ArgumentsAdmitPrimitiveBinary(), argumentTypes, providedTypes, argumentFacts, providedModifiers, null, true, false) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        index = argumentTypes.Length
+        while index < parameters.Length {
+            if !ColumnarExtensionMethodResolver.TryAppendOptionalDefault(plan, parameters[index], selection.ParameterTypes[index]) {
+                plan.Rollback(checkpoint)
+                return false
+            }
+            index += 1
+        }
+
+        methodIndex := plan.AddMethodWithSignature(method, declaringType, selection.ParameterTypes, selection.ReturnType, true, false)
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), methodIndex)
+        resultType = selection.ReturnType
+        return !IsVoidType(resultType) || callFragment == 0 || plan.IsMethodBodyRootFragment(callFragment)
     }
 
     static func IsArrayEmptySourceElement(elementType: Type, sourceDefinitions: IEnumerable<ColumnarStructDef>): bool {
@@ -2559,6 +3313,16 @@ class ColumnarDirectCallPlanner {
         }
 
         if currentDefinition != null && ColumnarSourceDirectCallResolver.HasInstanceDeclarationAtArity(currentDefinition, memberName, argumentTypes.Length) {
+            // A contextual lambda's first parameter temporarily occupies ordinal zero while this
+            // binding still carries the enclosing instance. Explicit receiver and static calls are
+            // safe in that frame, but an implicit instance call would load the lambda parameter as
+            // `this`; leave just that call shape to the enclosing lambda emitter.
+            if bindings.CurrentInstance != null && bindings.HasParameterOrdinal(0) {
+                ownership = ColumnarDirectCallOwnership.NotOwned
+                legacyWholeSubtreePlanning = true
+                plan.Rollback(checkpoint)
+                return false
+            }
             ownership = ColumnarDirectCallOwnership.OwnedRejected
             if !explicitThis && bindings.IsValueBinding(memberName) {
                 plan.Rollback(checkpoint)
@@ -2616,6 +3380,12 @@ class ColumnarDirectCallPlanner {
                 externalBase = typeof(object)
             }
             if externalBase != null {
+                if bindings.CurrentInstance != null && bindings.HasParameterOrdinal(0) {
+                    ownership = ColumnarDirectCallOwnership.NotOwned
+                    legacyWholeSubtreePlanning = true
+                    plan.Rollback(checkpoint)
+                    return false
+                }
                 inherited := ColumnarOrdinaryRuntimeDirectCallResolver.ResolveInheritedWithFacts(externalBase, memberName, argumentTypes, argumentFacts, false)
 
                 if inherited.IsSelected {
@@ -2653,6 +3423,18 @@ class ColumnarDirectCallPlanner {
 
         enclosing := bindings.EnclosingTypeDefinition
         if enclosing == null || !ColumnarSourceDirectCallResolver.HasStaticDeclarationAtArity(enclosing, memberName, argumentTypes.Length) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        // The ordinary static selector owns fixed signatures. A generic static member referenced
+        // without an explicit type argument needs the same source owner with method arguments
+        // inferred from the already typed call operands, including when this call is in a state
+        // machine's MoveNext body.
+        if TryAppendInferredGenericSourceStaticCall(nodes, source, callNode, enclosing.DeclaredTypeName, memberName, enclosing, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out ownership, out legacyWholeSubtreePlanning, out resultType) {
+            return true
+        }
+        if ownership == ColumnarDirectCallOwnership.OwnedRejected {
             plan.Rollback(checkpoint)
             return false
         }
@@ -2778,8 +3560,13 @@ class ColumnarDirectCallPlanner {
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
 
+        callee := nodes.Child(callNode, 0)
+        calleeOffset := nodes.SpanStart(callee)
+        if nodes.Kind(callee) == ColumnarExpressionNodeKind.GenericCallee {
+            calleeOffset = GenericCalleeOffset(nodes, callee)
+        }
         facts: ColumnarSiblingCallFacts? = null
-        if !bindings.TryGetSiblingCallable(memberName, out facts) || facts == null {
+        if !bindings.TryGetSiblingCallableAt(memberName, calleeOffset, out facts) || facts == null {
             legacyWholeSubtreePlanning = true
             plan.Rollback(checkpoint)
             return false
@@ -2864,6 +3651,54 @@ class ColumnarDirectCallPlanner {
         return true
     }
 
+    // Where the analyzer records a member-access callee's binding: the `.` (or the `?` of `?.`) in
+    // front of the member name, the token the member-access expression is anchored on. The node
+    // keeps the member name's offset. A comment in the gap requires lexing the receiver-to-name
+    // span so a dot in the comment cannot be mistaken for the separator.
+    static func MemberAccessDotOffset(nodes: ColumnarNodeTable, source: string, memberAccess: int): int {
+        memberStart := nodes.ValueStart(memberAccess)
+        position := memberStart - 1
+        while position >= 0 && Char.IsWhiteSpace(source[position]) {
+            position = position - 1
+        }
+        if position >= 0 && source[position] == '.' {
+            if position > 0 && source[position - 1] == '?' {
+                return position - 1
+            }
+            return position
+        }
+        if nodes.ChildCount(memberAccess) != 1 {
+            return -1
+        }
+        receiver := nodes.Child(memberAccess, 0)
+        receiverEnd := nodes.SpanStart(receiver) + nodes.SpanLength(receiver)
+        if receiverEnd < 0 || receiverEnd >= memberStart {
+            return -1
+        }
+        between := source.Substring(receiverEnd, memberStart - receiverEnd)
+        lexer := new Lexer(between)
+        for token in lexer.Tokenize() {
+            if token.Type == TokenType.Dot || token.Type == TokenType.QuestionDot {
+                offset := 0
+                if CodeIntelligenceTextUtilities.TryGetEditorOffset(between, token.Line - 1, token.Column - 1, out offset) {
+                    return receiverEnd + offset
+                }
+            }
+        }
+        return -1
+    }
+
+    // Where the analyzer records a generic callee's binding: the callee EXPRESSION inside the
+    // `name<...>` wrapper, the position the host's own generic sibling arm reads.
+    static func GenericCalleeOffset(nodes: ColumnarNodeTable, callee: int): int {
+        calleeExpression := ColumnarGenericCalleeFacts.CalleeExpressionNode(nodes, callee)
+        if calleeExpression < 0 {
+            return -1
+        }
+
+        return nodes.SpanStart(calleeExpression)
+    }
+
     static func TryInferBareSiblingTypeArguments(typeParameters: Type[], parameterTypes: Type[], argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, typeArguments: Type[]): bool {
         if typeParameters == null || parameterTypes == null || argumentTypes == null || argumentFacts == null || typeArguments == null || parameterTypes.Length != argumentTypes.Length || argumentFacts.ArgumentNodes.Length != argumentTypes.Length || typeArguments.Length != typeParameters.Length {
             return false
@@ -2872,7 +3707,7 @@ class ColumnarDirectCallPlanner {
         argumentIndex := 0
         while argumentIndex < argumentTypes.Length {
             if !argumentFacts.IsContextualGenericUnionConstruction[argumentIndex] && !argumentFacts.IsNullLiteral[argumentIndex] {
-                if !ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgument(typeParameters, typeArguments, parameterTypes[argumentIndex], argumentTypes[argumentIndex]) {
+                if !ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(typeParameters, typeArguments, parameterTypes[argumentIndex], argumentTypes[argumentIndex]) {
                     return false
                 }
             }
@@ -2905,7 +3740,8 @@ class ColumnarDirectCallPlanner {
         resultType = typeof(int)
 
         delegateType := typeof(object)
-        if !ColumnarBoundIdentifierPlanner.TryGetBoundType(nodes, source, callee, bindings, out delegateType) || !IsDelegateValueType(delegateType) {
+        let hasBoundDelegateType: bool = ColumnarBoundIdentifierPlanner.TryGetBoundType(nodes, source, callee, bindings, out delegateType)
+        if !hasBoundDelegateType || !IsDelegateValueType(delegateType) {
             legacyWholeSubtreePlanning = true
             plan.Rollback(checkpoint)
             return false
@@ -2920,11 +3756,15 @@ class ColumnarDirectCallPlanner {
 
         selection := ColumnarOrdinaryRuntimeDirectCallResolver.ResolveWithFacts(delegateType, "Invoke", argumentTypes, argumentFacts, false)
 
-        if !selection.IsSelected || !AppendOrdinaryRuntimeSelection(nodes, source, callNode, calleeCandidate, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, selection, out resultType) {
+        ordinaryResultType := typeof(int)
+        appendSucceeded := selection.IsSelected && AppendOrdinaryRuntimeSelection(nodes, source, callNode, calleeCandidate, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, selection, out ordinaryResultType)
+
+        if !appendSucceeded {
             legacyWholeSubtreePlanning = true
             plan.Rollback(checkpoint)
             return false
         }
+        resultType = ordinaryResultType
 
         ownership = ColumnarDirectCallOwnership.Planned
         return true
@@ -2949,7 +3789,16 @@ class ColumnarDirectCallPlanner {
         }
 
         try {
-            return typeof(Delegate).IsAssignableFrom(candidate)
+            if typeof(Delegate).IsAssignableFrom(candidate) {
+                return true
+            }
+            // External overload signatures come from the compilation MetadataLoadContext. Its
+            // MulticastDelegate is a distinct reflection Type from the runtime's, so CLR assignability
+            // returns false even though the delegate's declared base slot is the exact framework type.
+            // Compare that slot through the reference identity already used for metadata/runtime
+            // member binding.
+            baseType := candidate.BaseType
+            return baseType != null && ExternalAssemblyScan.HasExactTypeIdentity(baseType, typeof(MulticastDelegate).AssemblyQualifiedName ?? "")
         } catch ex: NotSupportedException {
             return false
         } catch ex: NotImplementedException {
@@ -3012,11 +3861,24 @@ class ColumnarDirectCallPlanner {
             return false
         }
 
+        // Async local-function wrappers are instance methods on the parent state-machine struct.
+        // Their source call has no receiver syntax, so the active MoveNext supplies its own `this`.
+        if receiverNode < 0 && !method.IsStatic && !plan.IteratorTypeDiscovery {
+            iteratorEmitter := bindings.IteratorMoveNextEmitter
+            if iteratorEmitter == null {
+                return false
+            }
+            plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), iteratorEmitter.ThisArg)
+        }
+
         if receiverNode >= 0 {
             if receiverType == null || parameterTypes.Length == 0 {
                 return false
             }
-            if receiverType.IsValueType {
+            // A value-type receiver, and a type-parameter one (which may be a value type once
+            // instantiated), is passed exactly like a written argument, so it is boxed or converted
+            // to the `this` parameter's type. Only a known reference receiver loads as it stands.
+            if receiverType.IsValueType || receiverType.IsGenericParameter {
                 if !AppendReceiverSiblingArgument(nodes, source, receiverNode, receiverType, parameterTypes[0], bindings, handles, plan, callFragment, depth + 1) {
                     return false
                 }
@@ -3066,7 +3928,7 @@ class ColumnarDirectCallPlanner {
             return false
         }
 
-        methodIndex := plan.AddMethodWithSignature(method, declaringType, parameterTypes, returnType, true, false)
+        methodIndex := plan.AddMethodWithSignature(method, declaringType, parameterTypes, returnType, method.IsStatic, false)
 
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), methodIndex)
         resultType = returnType
@@ -3130,10 +3992,24 @@ class ColumnarDirectCallPlanner {
                                 return true
                             }
 
+                            inferredOwnership := ColumnarDirectCallOwnership.NotOwned
+                            inferredLegacy := false
+                            if TryAppendInferredGenericSourceStaticCall(nodes, source, callNode, ownerName, memberName, constructedSourceOwner, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out inferredOwnership, out inferredLegacy, out resultType) {
+                                ownership = inferredOwnership
+                                legacyWholeSubtreePlanning = inferredLegacy
+                                return true
+                            }
+                            if inferredOwnership == ColumnarDirectCallOwnership.OwnedRejected {
+                                ownership = inferredOwnership
+                                plan.Rollback(checkpoint)
+                                return false
+                            }
+
                             // An EXCLUDED static shape on the constructed owner — a generic method,
                             // a params/by-ref/varargs declaration — has no fixed handle this planner
-                            // can bind, exactly as on a non-constructed source owner. Leave the whole
-                            // subtree to the owner that closes it rather than claiming and rejecting.
+                            // can bind, exactly as on a non-constructed source owner. The inference
+                            // tier above has already handled generic declarations; other excluded
+                            // shapes remain with their dedicated owner.
                             if HasExcludedStaticOwnerAtArity(constructedSourceOwner, memberName, argumentTypes.Length) {
                                 ownership = ColumnarDirectCallOwnership.NotOwned
                                 legacyWholeSubtreePlanning = true
@@ -3159,6 +4035,15 @@ class ColumnarDirectCallPlanner {
 
         staticSyntax := qualifiedOwner && !bindings.IsValueBinding(rootName) && !bindings.IsCallable(rootName) && !bindings.Enums.ContainsKey(ownerName) && !bindings.Enums.ContainsKey(rootName)
         scope := ColumnarBindingScopeFacts.Of(nodes)
+        contextualEmitter := bindings.IteratorMoveNextEmitter
+        nestedAliasValueReceiver := scope != null && ownerName != rootName && scope.IsTypeAliasRoot(rootName) && contextualEmitter != null && contextualEmitter.IsAsync
+        if nestedAliasValueReceiver {
+            // `Alias.Shared.Rent()` has a static value member as its receiver, so it is an ordinary
+            // instance call after `Alias.Shared` is planned. A normal method body may yield the full
+            // chain to its composed-expression emitter, but an async state-machine body has no
+            // legacy body emitter to resume through; keep the receiver value in this owner instead.
+            staticSyntax = false
+        }
 
         if staticSyntax {
 
@@ -3218,6 +4103,18 @@ class ColumnarDirectCallPlanner {
                 sourceSelection := ColumnarSourceDirectCallResolver.ResolveClassifiedStaticInCompilation(sourceOwner, sourceOwner.Builder, memberName, argumentTypes, argumentFacts, bindings.EnclosingTypeDefinition)
 
                 if !sourceSelection.IsSelected {
+                    inferredOwnership := ColumnarDirectCallOwnership.NotOwned
+                    inferredLegacy := false
+                    if TryAppendInferredGenericSourceStaticCall(nodes, source, callNode, ownerName, memberName, sourceOwner, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out inferredOwnership, out inferredLegacy, out resultType) {
+                        ownership = inferredOwnership
+                        legacyWholeSubtreePlanning = inferredLegacy
+                        return true
+                    }
+                    if inferredOwnership == ColumnarDirectCallOwnership.OwnedRejected {
+                        ownership = inferredOwnership
+                        plan.Rollback(checkpoint)
+                        return false
+                    }
                     if HasExcludedStaticOwnerAtArity(sourceOwner, memberName, argumentTypes.Length) {
                         ownership = ColumnarDirectCallOwnership.NotOwned
                         legacyWholeSubtreePlanning = true
@@ -3299,6 +4196,11 @@ class ColumnarDirectCallPlanner {
             // complete applicable set. An ambiguous generic family can still contain members that
             // a non-generic overload beats, and vice versa.
             normalStatic := ordinary
+            allStaticCandidates := runtimeCandidates.Length
+            runtimeCandidates = AnalyzerSelectedRuntimeCandidates(nodes, source, callNode, bindings, argumentTypes, runtimeCandidates)
+            if runtimeCandidates.Length != allStaticCandidates && !IsAmongCandidates(ordinary.Method, runtimeCandidates) {
+                normalStatic = ColumnarOrdinaryRuntimeDirectCallResolver.Empty(ColumnarOrdinaryRuntimeDirectCallStatus.Excluded, lookupType, true)
+            }
             if runtimeCandidates.Length > 0 {
                 combinedStatic := ColumnarRuntimeGenericMethodResolver.ResolveCombinedWithMethodCandidates(lookupType, memberName, argumentTypes, argumentFacts, true, runtimeCandidates)
                 if combinedStatic.IsSelected || combinedStatic.IsAmbiguous {
@@ -3405,6 +4307,46 @@ class ColumnarDirectCallPlanner {
 
     // THE RECEIVER-IS-A-VALUE HALF of a member call, reached both by an ordinary `value.Member(...)`
     // and by a dotted chain whose head the scope could not name as a type (see the static arm above).
+    // THE NORMAL-FORM INSTANCE SELECTION OF ONE CALL SITE, ASKED ONCE PER RECEIVER TYPE. A call is
+    // planned again each time an enclosing link of its chain types or appends it, and the overload
+    // resolution below is the bulk of that work. Its inputs are the receiver type, the member name and
+    // the argument types and facts — the last three a function of the call node under one binding set
+    // and depth budget — so the selection recorded for the same node, depth, receiver and argument
+    // types is the selection the resolvers would return again.
+    static func ResolveNormalRuntimeInstance(nodes: ColumnarNodeTable, source: string, callNode: int, receiverType: Type, memberName: string, bindings: ColumnarFragmentBindings, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out runtimeCandidates: MethodInfo[], out ordinaryInstance: ColumnarOrdinaryRuntimeDirectCallSelection): ColumnarOrdinaryRuntimeDirectCallSelection {
+        bindings.ScopePlanningMemos(nodes, source)
+        key := callNode.ToString() + ":" + depth.ToString()
+        memo := bindings.RuntimeInstanceSelectionMemo
+        let cached: ColumnarRuntimeInstanceSelectionMemoEntry? = null
+        if memo.TryGetValue(key, out cached) && cached != null && cached.Matches(receiverType, memberName, argumentTypes) {
+            runtimeCandidates = cached.RuntimeCandidates
+            ordinaryInstance = cached.OrdinarySelection
+            return cached.Selection
+        }
+
+        ordinaryInstance = ColumnarOrdinaryRuntimeDirectCallResolver.ResolveWithCandidateMethods(receiverType, memberName, argumentTypes, argumentFacts, false, out runtimeCandidates)
+
+        // A GENERIC instance method definition, closed by inference from the arguments, before the
+        // fallbacks below: it is an ordinary member of the receiver's own type and must win against an
+        // extension of the same name exactly as a non-generic instance member does. Generic and
+        // non-generic methods are ranked together after each applicable declaration has been closed.
+        normalInstance := ordinaryInstance
+        allInstanceCandidates := runtimeCandidates.Length
+        runtimeCandidates = AnalyzerSelectedRuntimeCandidates(nodes, source, callNode, bindings, argumentTypes, runtimeCandidates)
+        if runtimeCandidates.Length != allInstanceCandidates && !IsAmongCandidates(ordinaryInstance.Method, runtimeCandidates) {
+            normalInstance = ColumnarOrdinaryRuntimeDirectCallResolver.Empty(ColumnarOrdinaryRuntimeDirectCallStatus.Excluded, receiverType, false)
+        }
+        if runtimeCandidates.Length > 0 {
+            combinedInstance := ColumnarRuntimeGenericMethodResolver.ResolveCombinedWithMethodCandidates(receiverType, memberName, argumentTypes, argumentFacts, false, runtimeCandidates)
+            if combinedInstance.IsSelected || combinedInstance.IsAmbiguous {
+                normalInstance = combinedInstance
+            }
+        }
+
+        memo[key] = new ColumnarRuntimeInstanceSelectionMemoEntry(receiverType, memberName, argumentTypes, runtimeCandidates, ordinaryInstance, normalInstance)
+        return normalInstance
+    }
+
     static func TryAppendValueReceiverMemberCall(nodes: ColumnarNodeTable, source: string, callNode: int, receiverNode: int, memberName: string, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, checkpoint: ColumnarCodePlanCheckpoint, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
@@ -3412,20 +4354,10 @@ class ColumnarDirectCallPlanner {
         scope := ColumnarBindingScopeFacts.Of(nodes)
         receiverType := typeof(int)
         receiverOwnership := ColumnarDirectCallOwnership.NotOwned
-        // The RECEIVER surface stays the plain one: its append side (`AppendReceiver`) is the plain
-        // dispatcher, and a type side that admitted more than the append side would only manufacture
-        // declines one step later. What it DOES gain from `015-B9` is the enclosing frame, so a receiver
-        // types in the position it is appended into exactly as an argument does.
-        //
-        // ⚠ 015-B13 — THIS LINE IS THE PAIR-HALF OF **TWO** APPEND SITES, AND THEY ARE PINNED TOGETHER
-        // RATHER THAN LEFT AS UNEXPLAINED PLAIN CALLS. `AppendExtensionReceiver` and
-        // `AppendExplicitReceiver` are the two append sides this `false` is matched with; a slice that
-        // widens either one must widen this reading in the SAME slice, or it recreates on the receiver
-        // side exactly the type-side/append-side disagreement `015-B13` removed from the delegate-invoke
-        // argument loop above. `015-B12`'s census listed all three as one family of "hard-coded PLAIN
-        // inner positions"; they are two families — an argument site that had no matching decision, and
-        // a receiver PAIR that has one and states it here.
-        if !TryGetPlannableValueType(nodes, source, receiverNode, bindings, handles, depth + 1, false, plan.IsMethodBodySchema(), out receiverType, out receiverOwnership) || IsVoidType(receiverType) {
+        // Method-body plans own the entire receiver expression. Standalone expression plans keep
+        // their narrower claim so the host still owns their computed receivers.
+        methodBody := plan.IsMethodBodySchema()
+        if !TryGetPlannableValueType(nodes, source, receiverNode, bindings, handles, depth + 1, methodBody, methodBody, out receiverType, out receiverOwnership) || IsVoidType(receiverType) {
             if receiverOwnership == ColumnarDirectCallOwnership.OwnedRejected {
                 ownership = ColumnarDirectCallOwnership.OwnedRejected
             } else {
@@ -3434,6 +4366,13 @@ class ColumnarDirectCallPlanner {
 
             plan.Rollback(checkpoint)
             return false
+        }
+
+        if receiverType.IsGenericParameter {
+            if TryAppendGenericParameterConstrainedCall(nodes, source, callNode, receiverNode, memberName, receiverType, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out resultType) || TryAppendGenericParameterObjectCall(nodes, source, callNode, receiverNode, memberName, receiverType, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, out resultType) {
+                ownership = ColumnarDirectCallOwnership.Planned
+                return true
+            }
         }
 
         sourceInstance := ColumnarSourceDirectCallResolver.ResolveExplicitInstanceInCompilation(receiverType, memberName, argumentTypes, bindings.SourceTypeDefinitions, argumentFacts, bindings.EnclosingTypeDefinition)
@@ -3483,7 +4422,8 @@ class ColumnarDirectCallPlanner {
                     return true
                 }
 
-                legacyWholeSubtreePlanning = true
+                siblingOwnership := ownership
+                YieldAfterReceiverStyleSibling(nodes, callNode, siblingOwnership, out ownership, out legacyWholeSubtreePlanning)
                 plan.Rollback(checkpoint)
                 return false
             }
@@ -3559,19 +4499,8 @@ class ColumnarDirectCallPlanner {
         }
 
         runtimeCandidates := new MethodInfo[](0)
-        ordinaryInstance := ColumnarOrdinaryRuntimeDirectCallResolver.ResolveWithCandidateMethods(receiverType, memberName, argumentTypes, argumentFacts, false, out runtimeCandidates)
-
-        // A GENERIC instance method definition, closed by inference from the arguments, before the
-        // fallbacks below: it is an ordinary member of the receiver's own type and must win against an
-        // extension of the same name exactly as a non-generic instance member does. Generic and
-        // non-generic methods are ranked together after each applicable declaration has been closed.
-        normalInstance := ordinaryInstance
-        if runtimeCandidates.Length > 0 {
-            combinedInstance := ColumnarRuntimeGenericMethodResolver.ResolveCombinedWithMethodCandidates(receiverType, memberName, argumentTypes, argumentFacts, false, runtimeCandidates)
-            if combinedInstance.IsSelected || combinedInstance.IsAmbiguous {
-                normalInstance = combinedInstance
-            }
-        }
+        ordinaryInstance := ColumnarOrdinaryRuntimeDirectCallResolver.Empty(ColumnarOrdinaryRuntimeDirectCallStatus.NotFound, receiverType, false)
+        normalInstance := ResolveNormalRuntimeInstance(nodes, source, callNode, receiverType, memberName, bindings, depth, argumentTypes, argumentFacts, out runtimeCandidates, out ordinaryInstance)
 
         if normalInstance.IsAmbiguous {
             ownership = ColumnarDirectCallOwnership.OwnedRejected
@@ -3681,11 +4610,130 @@ class ColumnarDirectCallPlanner {
                 legacyWholeSubtreePlanning = false
             }
         } else {
-            legacyWholeSubtreePlanning = true
+            siblingOwnership := ownership
+            YieldAfterReceiverStyleSibling(nodes, callNode, siblingOwnership, out ownership, out legacyWholeSubtreePlanning)
         }
 
         plan.Rollback(checkpoint)
         return false
+    }
+
+    // WHAT A MEMBER CALL LEAVES BEHIND WHEN THE RECEIVER-STYLE SIBLING TIER DID NOT PLAN IT. That
+    // tier reports `OwnedRejected` once it found receiver-style declarations of the name and chose
+    // among them, and its rejection is terminal like every other N#-owned rejection: handing the call
+    // to the whole-subtree queue as well would claim both outcomes at once, which
+    // `ValidateOwnershipBoundary` refuses. Only a contextual lambda argument, whose type this owner
+    // cannot read on its own, still goes to the emitter's contextual pass. When the tier found no
+    // receiver-style declaration at all, the call was never owned and the queue takes it.
+    static func YieldAfterReceiverStyleSibling(nodes: ColumnarNodeTable, callNode: int, siblingOwnership: ColumnarDirectCallOwnership, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool) {
+        if siblingOwnership == ColumnarDirectCallOwnership.OwnedRejected && !HasContextualLambdaArgument(nodes, callNode) {
+            ownership = ColumnarDirectCallOwnership.OwnedRejected
+            legacyWholeSubtreePlanning = false
+            return
+        }
+        ownership = ColumnarDirectCallOwnership.NotOwned
+        legacyWholeSubtreePlanning = true
+    }
+
+    // A constrained type parameter exposes the instance members of each declared constraint.
+    // Emit interface/base dispatch against the exact constrained storage location so struct
+    // instantiations mutate the field in place and class instantiations retain virtual dispatch.
+    static func TryAppendGenericParameterConstrainedCall(nodes: ColumnarNodeTable, source: string, callNode: int, receiverNode: int, memberName: string, receiverType: Type, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out resultType: Type): bool {
+        resultType = typeof(int)
+        if receiverType == null || !receiverType.IsGenericParameter {
+            return false
+        }
+
+        constraints := ColumnarGenericConstraintPlanner.ResolveCallConstraints(bindings.GenericInterfaceConstraints, receiverType)
+        selected: ColumnarOrdinaryRuntimeDirectCallSelection? = null
+        selectedConstraint: Type? = null
+        for constraint in constraints {
+            if constraint == null || constraint.IsGenericParameter {
+                continue
+            }
+            candidate := ColumnarOrdinaryRuntimeDirectCallResolver.ResolveWithFacts(constraint, memberName, argumentTypes, argumentFacts, false)
+            if !candidate.IsSelected || candidate.Method == null {
+                continue
+            }
+            if selected != null && !Object.ReferenceEquals(selected.Method, candidate.Method) {
+                return false
+            }
+            selected = candidate
+            selectedConstraint = constraint
+        }
+
+        if selected == null || selected.Method == null || selected.IsStatic || selected.DeclaringType == null {
+            return false
+        }
+
+        checkpoint := plan.CreateCheckpoint()
+        actualReceiverType := typeof(object)
+        if !ColumnarBoundIdentifierPlanner.TryAppendAddressOf(nodes, source, receiverNode, bindings, plan, out actualReceiverType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(actualReceiverType, receiverType) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        method := selected.Method
+        parameters := method.GetParameters()
+        if parameters == null || !AppendArguments(nodes, source, callNode, bindings, handles, plan, callFragment, depth + 1, ArgumentsAdmitPrimitiveBinary(), argumentTypes, selected.ParameterTypes, argumentFacts, ColumnarOrdinaryRuntimeDirectCallResolver.ReflectedModifierKinds(parameters), receiverType, true, false) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        methodIndex := plan.AddMethodWithSignature(method, selected.DeclaringType, selected.ParameterTypes, selected.ReturnType, false, method.IsAbstract)
+        receiverTypeIndex := plan.AddType(receiverType)
+        if selectedConstraint != null {
+            plan.RecordGenericParameterConstraint(receiverType, selectedConstraint)
+        }
+        plan.AppendTypeInstruction(ColumnarCodePlanContract.Constrained(), receiverTypeIndex)
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), methodIndex)
+        resultType = selected.ReturnType
+        return !ColumnarCodePlanExecutor.IsVoidType(resultType) || callFragment == 0 || plan.IsMethodBodyRootFragment(callFragment)
+    }
+
+    // A generic parameter inherits the public instance members of `object`. Keep its exact storage
+    // address and use constrained. callvirt so value-type instantiations dispatch without boxing and
+    // reference-type instantiations retain their ordinary virtual dispatch.
+    static func TryAppendGenericParameterObjectCall(nodes: ColumnarNodeTable, source: string, callNode: int, receiverNode: int, memberName: string, receiverType: Type, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out resultType: Type): bool {
+        resultType = typeof(int)
+        if receiverType == null || !receiverType.IsGenericParameter {
+            return false
+        }
+
+        selection := ColumnarOrdinaryRuntimeDirectCallResolver.ResolveWithFacts(typeof(object), memberName, argumentTypes, argumentFacts, false)
+        method := selection.Method
+        if !selection.IsSelected || method == null {
+            return false
+        }
+
+        checkpoint := plan.CreateCheckpoint()
+        try {
+            actualReceiverType := typeof(object)
+            if !ColumnarBoundIdentifierPlanner.TryAppendAddressOf(nodes, source, receiverNode, bindings, plan, out actualReceiverType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(actualReceiverType, receiverType) {
+                plan.Rollback(checkpoint)
+                return false
+            }
+
+            if !AppendArguments(nodes, source, callNode, bindings, handles, plan, callFragment, depth + 1, ArgumentsAdmitPrimitiveBinary(), argumentTypes, selection.ParameterTypes, argumentFacts, ColumnarOrdinaryRuntimeDirectCallResolver.ReflectedModifierKinds(method.GetParameters()), receiverType, true, false) {
+                plan.Rollback(checkpoint)
+                return false
+            }
+
+            declaringType := selection.DeclaringType
+            if declaringType == null {
+                plan.Rollback(checkpoint)
+                return false
+            }
+            methodIndex := plan.AddMethodWithSignature(method, declaringType, selection.ParameterTypes, selection.ReturnType, false, method.IsAbstract)
+            receiverTypeIndex := plan.AddType(receiverType)
+            plan.AppendTypeInstruction(ColumnarCodePlanContract.Constrained(), receiverTypeIndex)
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), methodIndex)
+            resultType = selection.ReturnType
+            return true
+        } catch ex: Exception {
+            plan.Rollback(checkpoint)
+            throw
+        }
     }
 
     static func HasContextualLambdaArgument(nodes: ColumnarNodeTable, callNode: int): bool {
@@ -3760,11 +4808,20 @@ class ColumnarDirectCallPlanner {
     // argument is emitted. Only reference receivers reach this owner, so no receiver address is taken.
     static func AppendExtensionReceiver(nodes: ColumnarNodeTable, source: string, receiverNode: int, expectedType: Type, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int): bool {
         emittedType := typeof(int)
-        if !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, receiverNode, bindings, handles, plan, callFragment, depth, out emittedType) {
+        if !TryAppendReceiverValue(nodes, source, receiverNode, bindings, handles, plan, callFragment, depth, out emittedType) {
             return false
         }
 
-        return !IsVoidType(emittedType) && ColumnarExtensionMethodResolver.ReferenceAssignableFrom(expectedType, emittedType)
+        if IsVoidType(emittedType) || !ColumnarExtensionMethodResolver.ReferenceAssignableFrom(expectedType, emittedType) {
+            return false
+        }
+        if RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(emittedType, expectedType) {
+            return true
+        }
+
+        targetIndex := plan.AddType(expectedType)
+        plan.AppendTypeInstruction(ColumnarCodePlanContract.Castclass(), targetIndex)
+        return true
     }
 
     // Emit a trailing-optional instance/static runtime call: emit the receiver (instance only), emit
@@ -3893,39 +4950,33 @@ class ColumnarDirectCallPlanner {
                 // written somewhere else in the list, and `ref`/`out` is matched against the parameter
                 // it binds to, not the position it was typed at.
                 argumentNode := argumentFacts.ArgumentNodes[index]
-                if ReflectedParameterDirection.IsReadOnlyReference(parameters[index]) {
-                    // A READ-ONLY REFERENCE: an `in` takes its argument bare or spelled `in`, as a source
-                    // `in` does; a `ref readonly` asks for a location spelled `ref` or `in`.
-                    // `AppendArgumentSlot` passes the storage's address every way. `out` names a
-                    // direction neither callee has.
-                    candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, argumentNode)
-                    if candidate < 0 {
-                        return false
-                    }
-                    readOnlyLocation := ReflectedParameterDirection.IsReadOnlyLocation(parameters[index])
-                    if nodes.Kind(candidate) == ColumnarExpressionNodeKind.RefOutArgument {
-                        modifier := nodes.ChildCount(candidate) == 1 ? nodes.Text(source, candidate) : ""
-                        if modifier != "in" && !(modifier == "ref" && readOnlyLocation) {
-                            return false
-                        }
-                    } else if readOnlyLocation {
-                        return false
-                    }
-                } else if parameters[index].ParameterType.IsByRef {
-                    candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, argumentNode)
-                    if candidate < 0 || nodes.Kind(candidate) != ColumnarExpressionNodeKind.RefOutArgument || nodes.ChildCount(candidate) != 1 {
-                        return false
-                    }
+                candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, argumentNode)
+                if candidate < 0 {
+                    return false
+                }
 
-                    modifier := nodes.Text(source, candidate)
-                    if parameters[index].IsOut {
-                        if modifier != "out" {
-                            return false
-                        }
-                    } else if modifier != "ref" {
+                modifier := ArgumentModifier.None
+                if nodes.Kind(candidate) == ColumnarExpressionNodeKind.RefOutArgument {
+                    if nodes.ChildCount(candidate) != 1 {
                         return false
                     }
-                } else if ByRefArgumentTarget(nodes, source, argumentNode) >= 0 {
+                    modifierText := nodes.Text(source, candidate)
+                    if modifierText == "ref" {
+                        modifier = ArgumentModifier.Ref
+                    } else if modifierText == "out" {
+                        modifier = ArgumentModifier.Out
+                    } else if modifierText == "in" {
+                        modifier = ArgumentModifier.In
+                    } else {
+                        return false
+                    }
+                }
+
+                if RefKindCompatibilityFacts.ClassifyReflectedParameter(parameters[index], modifier) == RefKindCompatibilityResult.Incompatible {
+                    return false
+                }
+
+                if !parameters[index].ParameterType.IsByRef && ByRefArgumentTarget(nodes, source, argumentNode) >= 0 {
                     return false
                 }
 
@@ -4071,7 +5122,7 @@ class ColumnarDirectCallPlanner {
             throw new InvalidOperationException("A captured receiver must be the instance the selected member dispatches on.")
         }
 
-        machineIndex := ColumnarBoundIdentifierPlanner.GetOrAddArgument(plan, 0, current.ExactType, false)
+        machineIndex := ColumnarBoundIdentifierPlanner.GetOrAddArgument(plan, 0, current.ExactType, !current.IsReference)
 
         plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), machineIndex)
         receiverFieldIndex := plan.AddField(captured)
@@ -4087,8 +5138,17 @@ class ColumnarDirectCallPlanner {
         receiverType := typeof(int)
         directStorage := false
         byRefParameter := false
-        if !receiverIsReference && ColumnarInstanceMemberPlanner.TryAppendAddressableValueReceiver(nodes, source, receiverNode, bindings, plan, parentFragment, expectedType) {
-            return true
+        // A VALUE-TYPE RECEIVER THAT IS A VARIABLE is called through its own address, so a mutating
+        // method changes the variable; only a receiver with no storage of its own is copied below.
+        if !receiverIsReference {
+            addressCheckpoint := plan.CreateCheckpoint()
+            storageType := typeof(int)
+            if ColumnarInstanceMemberPlanner.TryAppendValueStorageAddress(nodes, source, receiverNode, bindings, handles, plan, parentFragment, depth, out storageType) {
+                if RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(storageType, expectedType) {
+                    return true
+                }
+                plan.Rollback(addressCheckpoint)
+            }
         }
 
         if ColumnarBoundIdentifierPlanner.TryGetReceiverType(nodes, source, receiverNode, bindings, out receiverType, out directStorage, out byRefParameter) {
@@ -4121,7 +5181,7 @@ class ColumnarDirectCallPlanner {
             return true
         }
 
-        if !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, receiverNode, bindings, handles, plan, parentFragment, depth, out receiverType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(receiverType, expectedType) {
+        if !TryAppendReceiverValue(nodes, source, receiverNode, bindings, handles, plan, parentFragment, depth, out receiverType) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(receiverType, expectedType) {
             return false
         }
 
@@ -4130,6 +5190,11 @@ class ColumnarDirectCallPlanner {
         }
 
         return true
+    }
+
+    static func TryAppendReceiverValue(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, out resultType: Type): bool {
+        nestedOwnership := ColumnarDirectCallOwnership.NotOwned
+        return ColumnarRangeIndexPlanner.TryAppendPlannableValueCore(nodes, source, node, bindings, handles, plan, parentFragment, depth, plan.IsMethodBodySchema(), out resultType, out nestedOwnership)
     }
 
     // THE ARGUMENT VALUE SURFACE, DECIDED ONCE (015-B9).
@@ -4152,7 +5217,7 @@ class ColumnarDirectCallPlanner {
     }
 
     static func AppendArguments(nodes: ColumnarNodeTable, source: string, callNode: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, allowPrimitiveBinary: bool, inferredTypes: Type[], parameterTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, parameterModifierKinds: int[]?, receiverType: Type?, receiverIsOnStack: bool, receiverIsReference: bool): bool {
-        if inferredTypes.Length != parameterTypes.Length || nodes.ChildCount(callNode) - 1 != parameterTypes.Length || argumentFacts == null || argumentFacts.IsUnsuffixedIntegerLiteral.Length != parameterTypes.Length || argumentFacts.IsNegativeIntegerLiteral.Length != parameterTypes.Length || argumentFacts.IntegerLiteralValues.Length != parameterTypes.Length || argumentFacts.IsNullLiteral.Length != parameterTypes.Length || argumentFacts.IsIntegerConstantArrayLiteral.Length != parameterTypes.Length || argumentFacts.ArrayLiteralMinimumValues.Length != parameterTypes.Length || argumentFacts.ArrayLiteralMaximumValues.Length != parameterTypes.Length || argumentFacts.ArgumentNodes.Length != parameterTypes.Length || argumentFacts.WrittenOrderSlots.Length != parameterTypes.Length {
+        if inferredTypes.Length != parameterTypes.Length || nodes.ChildCount(callNode) - 1 != parameterTypes.Length || argumentFacts == null || argumentFacts.IsUnsuffixedIntegerLiteral.Length != parameterTypes.Length || argumentFacts.IsNegativeIntegerLiteral.Length != parameterTypes.Length || argumentFacts.IntegerLiteralValues.Length != parameterTypes.Length || argumentFacts.IsNullLiteral.Length != parameterTypes.Length || argumentFacts.IsIntegerConstantArrayLiteral.Length != parameterTypes.Length || argumentFacts.ArrayLiteralMinimumValues.Length != parameterTypes.Length || argumentFacts.ArrayLiteralMaximumValues.Length != parameterTypes.Length || argumentFacts.IsContextualLambda.Length != parameterTypes.Length || argumentFacts.ContextualLambdaParameterCounts.Length != parameterTypes.Length || argumentFacts.ContextualLambdaReturnsVoid.Length != parameterTypes.Length || argumentFacts.ContextualLambdaParameterTypes.Length != parameterTypes.Length || argumentFacts.ContextualLambdaInvocationArities.Length != parameterTypes.Length || argumentFacts.ArgumentNodes.Length != parameterTypes.Length || argumentFacts.WrittenOrderSlots.Length != parameterTypes.Length {
             return false
         }
         if parameterModifierKinds != null && parameterModifierKinds.Length != 0 && parameterModifierKinds.Length != parameterTypes.Length {
@@ -4164,7 +5229,10 @@ class ColumnarDirectCallPlanner {
         // In an async iterator, evaluate the written order into machine fields and reload in parameter
         // order after every argument has completed. The fields are classified with the call node.
         iteratorEmitter := bindings.IteratorMoveNextEmitter
-        if iteratorEmitter != null && HasAwaitedArgument(nodes, argumentFacts) {
+        // Type-discovery plans model each await as a typed placeholder. They must not allocate the
+        // live machine's spill fields or advance its spill numbering; the real append below will
+        // evaluate in written order and spill the arguments across each actual suspension.
+        if iteratorEmitter != null && !plan.IteratorTypeDiscovery && HasAwaitedArgument(nodes, argumentFacts) {
             return AppendAwaitSpilledArguments(nodes, source, bindings, handles, plan, parentFragment, depth, allowPrimitiveBinary, inferredTypes, parameterTypes, argumentFacts, parameterModifierKinds, iteratorEmitter, receiverType, receiverIsOnStack, receiverIsReference)
         }
 
@@ -4426,6 +5494,29 @@ class ColumnarDirectCallPlanner {
         // when nothing was named: a named argument was placed by its name, and the row carrying
         // it moved with it.
         argumentNode := argumentFacts.ArgumentNodes[index]
+        lambdaCandidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, argumentNode)
+        if lambdaCandidate >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(lambdaCandidate)) {
+            // Signature discovery builds a throwaway plan and must not synthesize a closure or add an
+            // async-lambda request to the live owner. A delegate placeholder is enough to validate
+            // the selected call in that scratch. The actual append creates the closure against the
+            // selected parameter type and registers its nested state machine with the live owner.
+            if plan.IteratorTypeDiscovery {
+                if !IsDelegateValueType(parameterTypes[index]) {
+                    return false
+                }
+                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ldnull())
+                return true
+            }
+
+            iteratorEmitter := bindings.IteratorMoveNextEmitter
+            if iteratorEmitter == null || !Object.ReferenceEquals(nodes, iteratorEmitter.Context.Nodes) {
+                return false
+            }
+            if !ColumnarIteratorBodyPlanner.AppendLambda(iteratorEmitter, lambdaCandidate, parameterTypes[index], bindings, plan) {
+                return false
+            }
+            return true
+        }
 
         // A `ref`/`out` ARGUMENT PASSES STORAGE, NOT A VALUE. The written `ref x` is a modifier
         // node over the name, and what goes on the stack is the name's managed address, so this
@@ -4441,7 +5532,7 @@ class ColumnarDirectCallPlanner {
             syntacticStorage := ColumnarByRefCallArgumentFacts.TryGetAddressableArgumentTarget(nodes, source, argumentNode, out byRefTarget, out writtenModifierKind)
             byRefElement := typeof(int)
             addressCheckpoint := plan.CreateCheckpoint()
-            mayPassAddress := ColumnarByRefCallArgumentFacts.DirectionAllowsArgument(parameterModifierKind, writtenModifierKind)
+            mayPassAddress := ColumnarByRefCallArgumentFacts.DirectionAllowsArgument(parameterModifierKind, writtenModifierKind, parameterTypes[index].IsByRef)
             hasAddress := syntacticStorage && mayPassAddress && parameterTypes[index].IsByRef && ColumnarBoundIdentifierPlanner.TryAppendAddressOf(nodes, source, byRefTarget, bindings, plan, out byRefElement)
             expectedElement := parameterTypes[index].IsByRef ? parameterTypes[index].GetElementType() : null
             if hasAddress && expectedElement != null && RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(expectedElement, byRefElement) {
@@ -4599,17 +5690,28 @@ class ColumnarDirectCallPlanner {
             return true
         }
 
-        if parameterType == typeof(long) && actualType != typeof(uint) {
+        // A `uint` widens by ZERO-extension (`conv.u8`), never by sign-extension, so 4294967295 stays
+        // 4294967295.
+        if (parameterType == typeof(long) || parameterType == typeof(ulong)) && actualType == typeof(uint) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
+            return true
+        }
+
+        if parameterType == typeof(long) || parameterType == typeof(ulong) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
             return true
         }
 
-        if parameterType == typeof(float) && actualType != typeof(uint) && actualType != typeof(ulong) {
+        if (parameterType == typeof(float) || parameterType == typeof(double)) && (actualType == typeof(uint) || actualType == typeof(ulong)) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+        }
+
+        if parameterType == typeof(float) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
             return true
         }
 
-        if parameterType == typeof(double) && actualType != typeof(uint) && actualType != typeof(ulong) {
+        if parameterType == typeof(double) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
             return true
         }
@@ -4686,12 +5788,416 @@ class ColumnarDirectCallPlanner {
         return false
     }
 
+    // The lambda's body is evaluated only when its delegate is invoked, so it must not contribute
+    // an ordinary value type during this call's argument walk. This shape has a well-defined natural
+    // delegate type without needing overload context: an async block with no value-producing return
+    // is Func<Task>. Returned-value lambdas continue through the target-type-specific lambda path.
+    static func IsAsyncUnitLambda(nodes: ColumnarNodeTable, node: int): bool {
+        if nodes == null || node < 0 || node >= nodes.Kinds.Length || !ColumnarLambdaNodeFacts.IsAsyncLambda(nodes.Kind(node)) || nodes.ChildCount(node) != 1 {
+            return false
+        }
+
+        bodyNode := nodes.Child(node, nodes.ChildCount(node) - 1)
+        return nodes.Kind(bodyNode) == ColumnarStatementNodeKind.BlockStatement && !ContainsValueReturnOutsideNestedLambdas(nodes, bodyNode, 0)
+    }
+
+    // Contextual lambdas whose parameter types were resolved by analysis must keep those types while
+    // the planner ranks external overloads. Their delegate arity and return shape alone cannot
+    // distinguish overloads such as `Func<HttpContext, Func<Task>, Task>` and
+    // `Func<HttpContext, RequestDelegate, Task>`.
+    static func ResolveContextualLambdaParameterTypes(nodes: ColumnarNodeTable, source: string, lambdaNode: int, bindings: ColumnarFragmentBindings): Type[] {
+        empty := new Type[](0)
+        if nodes == null || source == null || bindings == null || bindings.SemanticModel == null || lambdaNode < 0 || lambdaNode >= nodes.Kinds.Length {
+            return empty
+        }
+
+        parameterCount := nodes.ChildCount(lambdaNode) - 1
+        if parameterCount <= 0 {
+            return empty
+        }
+        if !LambdaHasExplicitParameterTypes(nodes, source, lambdaNode, parameterCount) {
+            return empty
+        }
+        bodyNode := nodes.Child(lambdaNode, parameterCount)
+        position := nodes.SpanStart(bodyNode)
+        if position < 0 || position > source.Length {
+            return empty
+        }
+
+        line := 1
+        column := 1
+        offset := 0
+        while offset < position {
+            if source[offset] == '\n' {
+                line += 1
+                column = 1
+            } else {
+                column += 1
+            }
+            offset += 1
+        }
+
+        visible := bindings.SemanticModel.GetVisibleVariablesAtPosition(line, column)
+        result := new Type[](parameterCount)
+        index := 0
+        while index < parameterCount {
+            name := nodes.Text(source, nodes.Child(lambdaNode, index))
+            parameterInfo: TypeInfo = null
+            parameterType: Type = null
+            if !visible.TryGetValue(name, out parameterInfo) || parameterInfo == null || !TryResolveContextualParameterType(bindings, parameterInfo, out parameterType) || parameterType == null {
+                return empty
+            }
+            // An inferred lambda parameter's visible type is candidate-dependent. Keeping it here
+            // would force the planner to accept the earlier candidate's view (for example
+            // `Func<Task>`) even when the body invokes that parameter with an argument, which only
+            // the `RequestDelegate` overload can accept. The lambda's own call-shape facts below
+            // resolve that candidate without treating inferred types as written annotations.
+            if parameterInfo is FunctionTypeInfo {
+                return empty
+            }
+            result[index] = parameterType
+            index += 1
+        }
+        return result
+    }
+
+    // A visible variable can already carry a candidate-inferred type for an implicit lambda
+    // parameter. Only a type annotation written immediately after a parameter name is a fixed input
+    // to overload resolution; inferred parameter types must be resolved independently for each
+    // candidate.
+    static func LambdaHasExplicitParameterTypes(nodes: ColumnarNodeTable, source: string, lambdaNode: int, parameterCount: int): bool {
+        if nodes == null || source == null || parameterCount <= 0 || nodes.ChildCount(lambdaNode) < parameterCount + 1 {
+            return false
+        }
+        index := 0
+        while index < parameterCount {
+            parameterNode := nodes.Child(lambdaNode, index)
+            parameterStart := nodes.SpanStart(parameterNode)
+            parameterLength := nodes.SpanLength(parameterNode)
+            cursor := parameterStart + parameterLength
+            if parameterStart < 0 || parameterLength < 0 || cursor > source.Length {
+                return false
+            }
+            while cursor < source.Length && (source[cursor] == ' ' || source[cursor] == '\t' || source[cursor] == '\r' || source[cursor] == '\n') {
+                cursor += 1
+            }
+            if cursor >= source.Length || source[cursor] != ':' {
+                return false
+            }
+            index += 1
+        }
+        return true
+    }
+
+    // Encode each direct call of a lambda parameter as `(parameter index, supplied argument count)`
+    // pairs. Candidate scoring uses these facts only to rule out delegate signatures the body could
+    // not call. Calls within nested lambdas remain visible because captured parameters keep the
+    // same contextual type; a nested declaration that shadows an outer parameter is not legal N#
+    // lambda syntax and therefore needs no separate shadow table.
+    static func ResolveContextualLambdaInvocationArities(nodes: ColumnarNodeTable, source: string, lambdaNode: int): int[] {
+        if nodes == null || source == null || lambdaNode < 0 || lambdaNode >= nodes.Kinds.Length || !ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(lambdaNode)) {
+            return new int[](0)
+        }
+        parameterCount := nodes.ChildCount(lambdaNode) - 1
+        if parameterCount <= 0 {
+            return new int[](0)
+        }
+        parameterNames := new string[](parameterCount)
+        index := 0
+        while index < parameterCount {
+            parameterNames[index] = nodes.Text(source, nodes.Child(lambdaNode, index))
+            index += 1
+        }
+        facts := new List<int>()
+        CollectContextualLambdaInvocationArities(nodes, source, nodes.Child(lambdaNode, parameterCount), parameterNames, facts)
+        return facts.ToArray()
+    }
+
+    static func CollectContextualLambdaInvocationArities(nodes: ColumnarNodeTable, source: string, node: int, parameterNames: string[], facts: List<int>) {
+        if nodes.Kind(node) == ColumnarExpressionNodeKind.CallExpression && nodes.ChildCount(node) > 0 {
+            callee := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(node, 0))
+            if callee >= 0 && nodes.Kind(callee) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ChildCount(callee) == 0 {
+                calleeName := nodes.Text(source, callee)
+                parameterIndex := 0
+                while parameterIndex < parameterNames.Length {
+                    if parameterNames[parameterIndex] == calleeName {
+                        facts.Add(parameterIndex)
+                        facts.Add(nodes.ChildCount(node) - 1)
+                        break
+                    }
+                    parameterIndex += 1
+                }
+            }
+        }
+        child := 0
+        while child < nodes.ChildCount(node) {
+            CollectContextualLambdaInvocationArities(nodes, source, nodes.Child(node, child), parameterNames, facts)
+            child += 1
+        }
+    }
+
+    static func TryResolveContextualParameterType(bindings: ColumnarFragmentBindings, typeInfo: TypeInfo, out runtimeType: Type): bool {
+        runtimeType = null
+        if bindings == null || typeInfo == null {
+            return false
+        }
+        function := typeInfo as FunctionTypeInfo
+        if function != null {
+            functionParameters := function.ParameterTypes
+            functionReturn := function.ReturnType
+            if functionParameters == null || functionReturn == null {
+                return false
+            }
+            runtimeParameters := new Type[](functionParameters.Count)
+            parameterIndex := 0
+            while parameterIndex < runtimeParameters.Length {
+                parameterType: Type = null
+                if !TryResolveContextualParameterType(bindings, functionParameters[parameterIndex], out parameterType) || parameterType == null {
+                    return false
+                }
+                runtimeParameters[parameterIndex] = parameterType
+                parameterIndex += 1
+            }
+            returnType: Type = null
+            if !TryResolveContextualParameterType(bindings, functionReturn, out returnType) || returnType == null {
+                return false
+            }
+            voidType := ColumnarTypeOfPlanner.RequiredVoidType()
+            delegateName := returnType == voidType ? "System.Action`" + runtimeParameters.Length.ToString() : "System.Func`" + (runtimeParameters.Length + 1).ToString()
+            if returnType == voidType && runtimeParameters.Length == 0 {
+                runtimeType = typeof(Action)
+                return true
+            }
+            delegateDefinition := typeof(Action<int>).Assembly.GetType(delegateName)
+            if delegateDefinition == null || !delegateDefinition.IsGenericTypeDefinition {
+                return false
+            }
+            if returnType == voidType {
+                runtimeType = delegateDefinition.MakeGenericType(runtimeParameters)
+                return runtimeType != null
+            }
+            delegateArguments := new Type[](runtimeParameters.Length + 1)
+            Array.Copy(runtimeParameters, delegateArguments, runtimeParameters.Length)
+            delegateArguments[runtimeParameters.Length] = returnType
+            try {
+                runtimeType = delegateDefinition.MakeGenericType(delegateArguments)
+                return runtimeType != null
+            } catch failure: ArgumentException {
+                runtimeType = null
+                return false
+            }
+        }
+        reflected := typeInfo as ReflectionTypeInfo
+        if reflected != null {
+            runtimeType = reflected.Type
+            return runtimeType != null
+        }
+        builtIn := AnalyzerWellKnownTypeFacts.BuiltInRuntimeClrType(typeInfo)
+        if builtIn != null {
+            runtimeType = builtIn
+            return true
+        }
+        simple := typeInfo as SimpleTypeInfo
+        if simple != null && bindings.TryGetTypeParameter(simple.Name, out runtimeType) {
+            return runtimeType != null
+        }
+        generic := typeInfo as GenericTypeInfo
+        if generic != null {
+            genericDefinition: Type = null
+            definitionInfo := generic.GenericDefinition
+            if definitionInfo != null {
+                if !TryResolveContextualParameterType(bindings, definitionInfo, out genericDefinition) {
+                    return false
+                }
+            } else if !bindings.ExactSourceTypes.TryGetValue(generic.Name, out genericDefinition) {
+                return false
+            }
+            if genericDefinition.IsGenericType && !genericDefinition.IsGenericTypeDefinition {
+                genericDefinition = genericDefinition.GetGenericTypeDefinition()
+            }
+            if !genericDefinition.IsGenericTypeDefinition {
+                return false
+            }
+            arguments := new Type[](generic.TypeArguments.Count)
+            index := 0
+            while index < arguments.Length {
+                argumentType: Type = null
+                if !TryResolveContextualParameterType(bindings, generic.TypeArguments[index], out argumentType) || argumentType == null {
+                    return false
+                }
+                arguments[index] = argumentType
+                index += 1
+            }
+            try {
+                runtimeType = genericDefinition.MakeGenericType(arguments)
+                return runtimeType != null
+            } catch failure: ArgumentException {
+                runtimeType = null
+                return false
+            }
+        }
+        array := typeInfo as ArrayTypeInfo
+        if array != null {
+            elementType: Type = null
+            if !TryResolveContextualParameterType(bindings, array.ElementType, out elementType) || elementType == null {
+                return false
+            }
+            runtimeType = elementType.MakeArrayType()
+            return runtimeType != null
+        }
+        name := typeInfo.ToString()
+        if bindings.ExactSourceTypes.TryGetValue(name, out runtimeType) && runtimeType != null {
+            return true
+        }
+        for definition in bindings.SourceTypeDefinitions {
+            if definition != null && definition.DeclaredTypeName == name {
+                runtimeType = definition.Builder
+                return runtimeType != null
+            }
+        }
+        return false
+    }
+
+    static func ContainsValueReturnOutsideNestedLambdas(nodes: ColumnarNodeTable, node: int, depth: int): bool {
+        if node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+            return false
+        }
+        kind := nodes.Kind(node)
+        if kind == ColumnarStatementNodeKind.ReturnStatement {
+            return nodes.ChildCount(node) > 0
+        }
+        if ColumnarLambdaNodeFacts.IsLambda(kind) {
+            return false
+        }
+        child := 0
+        while child < nodes.ChildCount(node) {
+            if ContainsValueReturnOutsideNestedLambdas(nodes, nodes.Child(node, child), depth + 1) {
+                return true
+            }
+            child += 1
+        }
+        return false
+    }
+
+    // The analyzer's binding for this call. Inside a state-machine body the node table may be an
+    // interpolation hole's, whose spans start at the hole; the move-next emitter knows that offset
+    // and the whole file the analyzer's positions count in.
+    static func TryGetAnalyzerInvocationBinding(nodes: ColumnarNodeTable, source: string, callNode: int, bindings: ColumnarFragmentBindings, out binding: AnalyzerInvocationBinding?): bool {
+        binding = null
+        if bindings == null || bindings.SemanticModel == null {
+            return false
+        }
+        sourceOffset := 0
+        fileSource := source
+        emitter := bindings.IteratorMoveNextEmitter
+        if emitter != null && emitter.ExpressionSource != null && Object.ReferenceEquals(emitter.ExpressionSource, source) {
+            sourceOffset = emitter.ExpressionSourceOffset
+            fileSource = emitter.Context.Source
+        }
+        return ColumnarAnalyzerCallSelection.TryGetInvocationBinding(bindings.SemanticModel, nodes, source, sourceOffset, fileSource, callNode, out binding)
+    }
+
+    // The runtime delegate type the analyzer converted written argument `argumentIndex` to, when it
+    // has one and this compilation can name it.
+    static func TryResolveAnalyzerConvertedLambdaType(bindings: ColumnarFragmentBindings, scope: ColumnarBindingScopeFacts?, binding: AnalyzerInvocationBinding?, argumentIndex: int, out runtimeType: Type): bool {
+        runtimeType = typeof(int)
+        converted := ColumnarAnalyzerCallSelection.ArgumentParameterType(binding, argumentIndex)
+        if converted == null {
+            return false
+        }
+        resolved: Type = null
+        if !TryResolveAnalyzerRuntimeType(bindings, scope, converted, out resolved) || resolved == null || !IsDelegateValueType(resolved) || resolved.ContainsGenericParameters {
+            return false
+        }
+        runtimeType = resolved
+        return true
+    }
+
+    // An analyzer type as the runtime type the body planner binds against. The analyzer reads
+    // referenced metadata through its `MetadataLoadContext`, so a `ReflectionTypeInfo` (and the
+    // definition of a constructed one) can be a metadata-only copy; it is mapped to the runtime's own
+    // type by assembly-qualified identity before anything is constructed over it, because a generic
+    // definition from one universe cannot be closed over arguments from another. Everything else —
+    // built-in, source and type-parameter types — resolves exactly as a contextual parameter does.
+    static func TryResolveAnalyzerRuntimeType(bindings: ColumnarFragmentBindings, scope: ColumnarBindingScopeFacts?, typeInfo: TypeInfo, out runtimeType: Type): bool {
+        runtimeType = null
+        if typeInfo == null {
+            return false
+        }
+        reflected := typeInfo as ReflectionTypeInfo
+        if reflected != null {
+            metadataType := reflected.Type
+            if metadataType == null {
+                return false
+            }
+            mapped := ColumnarAnalyzerCallSelection.RuntimeTypeOf(metadataType, scope)
+            if mapped == null {
+                return false
+            }
+            runtimeType = mapped
+            return true
+        }
+        // `T?` over a reference type is the same runtime type as `T`; over a value type it is
+        // `Nullable<T>`.
+        nullable := typeInfo as NullableTypeInfo
+        if nullable != null {
+            inner: Type = null
+            innerFound := TryResolveAnalyzerRuntimeType(bindings, scope, nullable.InnerType, out inner)
+            if !innerFound || inner == null {
+                return false
+            }
+            if !inner.IsValueType || inner.IsGenericParameter {
+                runtimeType = inner
+                return true
+            }
+            nullableArguments := new Type[](1)
+            nullableArguments[0] = inner
+            runtimeType = ColumnarTypeOfPlanner.RequiredNullableDefinition().MakeGenericType(nullableArguments)
+            return true
+        }
+        generic := typeInfo as GenericTypeInfo
+        if generic != null && generic.GenericDefinition != null {
+            definition: Type = null
+            definitionFound := TryResolveAnalyzerRuntimeType(bindings, scope, generic.GenericDefinition, out definition)
+            if !definitionFound || definition == null {
+                return false
+            }
+            if definition.IsGenericType && !definition.IsGenericTypeDefinition {
+                definition = definition.GetGenericTypeDefinition()
+            }
+            if !definition.IsGenericTypeDefinition {
+                return false
+            }
+            arguments := new Type[](generic.TypeArguments.Count)
+            index := 0
+            while index < arguments.Length {
+                argument: Type = null
+                argumentFound := TryResolveAnalyzerRuntimeType(bindings, scope, generic.TypeArguments[index], out argument)
+                if !argumentFound || argument == null {
+                    return false
+                }
+                arguments[index] = argument
+                index += 1
+            }
+            try {
+                runtimeType = definition.MakeGenericType(arguments)
+                return runtimeType != null
+            } catch failure: ArgumentException {
+                runtimeType = null
+                return false
+            }
+        }
+        return TryResolveContextualParameterType(bindings, typeInfo, out runtimeType)
+    }
+
     static func TryGetArgumentTypes(nodes: ColumnarNodeTable, source: string, callNode: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
         if argumentFacts == null || argumentFacts.IsUnsuffixedIntegerLiteral.Length != argumentTypes.Length || argumentFacts.IsNegativeIntegerLiteral.Length != argumentTypes.Length || argumentFacts.IntegerLiteralValues.Length != argumentTypes.Length || argumentFacts.IsNullLiteral.Length != argumentTypes.Length {
             throw new InvalidOperationException("Direct-call argument syntax facts must match the argument type slots.")
         }
 
+        analyzerBinding: AnalyzerInvocationBinding? = null
+        analyzerBindingRead := false
         index := 0
         while index < argumentTypes.Length {
 
@@ -4701,6 +6207,68 @@ class ColumnarDirectCallPlanner {
             argumentNode := ColumnarNamedArgumentBinder.ArgumentValueNode(nodes, nodes.Child(callNode, index + 1))
             argumentFacts.ArgumentNodes[index] = argumentNode
             argumentCandidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, argumentNode)
+
+            // A LAMBDA THE ANALYZER HAS ALREADY CONVERTED IS AN ARGUMENT OF THAT DELEGATE TYPE. The
+            // analyzer chose this call's overload with the lambda's body in hand, and the delegate it
+            // converted the lambda to is the whole of that decision: with it the lambda is an ordinary
+            // typed argument, so the overload scorers below select the same member, method type
+            // inference closes `Func<TResult>` from `Func<int>` exactly as it would for a typed local,
+            // and `AppendArgumentSlot` builds the closure against the selected parameter. The
+            // contextual facts below remain for a call the analyzer recorded nothing for.
+            if argumentCandidate >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(argumentCandidate)) && bindings.IteratorMoveNextEmitter != null {
+                if !analyzerBindingRead {
+                    analyzerBindingRead = true
+                    TryGetAnalyzerInvocationBinding(nodes, source, callNode, bindings, out analyzerBinding)
+                }
+                convertedType := typeof(int)
+                if TryResolveAnalyzerConvertedLambdaType(bindings, ColumnarBindingScopeFacts.Of(nodes), analyzerBinding, index, out convertedType) {
+                    argumentTypes[index] = convertedType
+                    index += 1
+                    continue
+                }
+            }
+            if argumentCandidate >= 0 && IsAsyncUnitLambda(nodes, argumentCandidate) {
+                // A block-bodied async lambda with no value return has the natural delegate shape
+                // Func<Task>. Carry that shape into ordinary overload resolution so an overload
+                // pair such as Action / Func<Task> selects the task-returning member. The selected
+                // parameter type is still used to emit the lambda below; this provisional type is
+                // solely the argument's overload-resolution input.
+                argumentTypes[index] = typeof(Func<Task>)
+                index += 1
+                continue
+            }
+            if argumentCandidate >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(argumentCandidate)) {
+                if bindings.IteratorMoveNextEmitter == null {
+                    return false
+                }
+                // A lambda has no standalone runtime type. Carry its syntax as a contextual
+                // argument so overload scoring can consider delegate parameters; the selected
+                // signature supplies the real type when AppendArgumentSlot emits the closure.
+                argumentTypes[index] = typeof(Delegate)
+                argumentFacts.IsContextualLambda[index] = true
+                argumentFacts.ContextualLambdaParameterCounts[index] = nodes.ChildCount(argumentCandidate) - 1
+                argumentFacts.ContextualLambdaParameterTypes[index] = ResolveContextualLambdaParameterTypes(nodes, source, argumentCandidate, bindings)
+                argumentFacts.ContextualLambdaInvocationArities[index] = ResolveContextualLambdaInvocationArities(nodes, source, argumentCandidate)
+                if !ColumnarLambdaNodeFacts.IsAsyncLambda(nodes.Kind(argumentCandidate)) {
+                    lambdaBody := nodes.Child(argumentCandidate, nodes.ChildCount(argumentCandidate) - 1)
+                    if nodes.Kind(lambdaBody) == ColumnarStatementNodeKind.BlockStatement {
+                        argumentFacts.ContextualLambdaReturnsVoid[index] = !ContainsValueReturnOutsideNestedLambdas(nodes, lambdaBody, 0)
+                    } else if bindings.IteratorMoveNextEmitter != null {
+                        lambdaReturnType := typeof(int)
+                        scope := bindings.IteratorMoveNextEmitter.Context.RequiredScope()
+                        if scope.TryDiscoverExpressionType(nodes, source, lambdaBody, out lambdaReturnType) {
+                            argumentFacts.ContextualLambdaReturnsVoid[index] = IsVoidType(lambdaReturnType)
+                            // Only a lambda with no parameters of its own: its body reads nothing but
+                            // the enclosing scope, which is the scope that typed it.
+                            if !IsVoidType(lambdaReturnType) && argumentFacts.ContextualLambdaParameterCounts[index] == 0 {
+                                argumentFacts.ContextualLambdaReturnTypes[index] = lambdaReturnType
+                            }
+                        }
+                    }
+                }
+                index += 1
+                continue
+            }
             if argumentCandidate >= 0 && nodes.Kind(argumentCandidate) == ColumnarExpressionNodeKind.NullLiteralExpression {
                 argumentTypes[index] = typeof(object)
                 argumentFacts.IsNullLiteral[index] = true
@@ -4727,6 +6295,7 @@ class ColumnarDirectCallPlanner {
                 argumentTypes[index] = byRefStorageType
                 argumentFacts.IsByRefArgument[index] = true
                 argumentFacts.IsInArgument[index] = IsInArgumentNode(nodes, source, argumentNode)
+                argumentFacts.IsOutArgument[index] = IsOutArgumentNode(nodes, source, argumentNode)
                 index += 1
                 continue
             }
@@ -4766,9 +6335,8 @@ class ColumnarDirectCallPlanner {
     // THE NAME UNDER A `ref x` / `out x` ARGUMENT, or -1 when the argument is not one.
     //
     // Kind 54 is the argument-modifier node: the keyword lives in its value span and it has exactly
-    // one child, the storage being passed. `in` is NOT answered here — it is a read-only reference
-    // with its own overload-resolution rules, and admitting it through the `ref`/`out` door would bind
-    // the wrong overload.
+    // one child, the storage being passed. `ref`, `out` and `in` all identify the same storage shape;
+    // their applicability is carried separately to the shared ref-kind compatibility rule.
     static func ByRefArgumentTarget(nodes: ColumnarNodeTable, source: string, argumentNode: int): int {
         targetNode := -1
         modifierKind := 0
@@ -4779,13 +6347,18 @@ class ColumnarDirectCallPlanner {
         return -1
     }
 
-    // Whether the modifier word on a by-reference argument is `in`. Asked beside `ByRefArgumentTarget`
-    // rather than folded into it, because the two answer different questions: one is "is there storage
-    // here", the other is "which direction did the caller ask for".
+    // Whether the modifier word on a by-reference argument is `in`. Direction is kept separately from
+    // the storage target and is interpreted with the selected parameter by the shared rule.
     static func IsInArgumentNode(nodes: ColumnarNodeTable, source: string, argumentNode: int): bool {
         targetNode := -1
         modifierKind := 0
         return ColumnarByRefCallArgumentFacts.TryGetAddressableArgumentTarget(nodes, source, argumentNode, out targetNode, out modifierKind) && modifierKind == 5
+    }
+
+    static func IsOutArgumentNode(nodes: ColumnarNodeTable, source: string, argumentNode: int): bool {
+        targetNode := -1
+        modifierKind := 0
+        return ColumnarByRefCallArgumentFacts.TryGetAddressableArgumentTarget(nodes, source, argumentNode, out targetNode, out modifierKind) && modifierKind == 2
     }
 
     static func TryGetTargetTypedIntegerArgumentValue(nodes: ColumnarNodeTable, source: string, node: int, out value: long, out isNegative: bool): bool {
@@ -4872,12 +6445,98 @@ class ColumnarDirectCallPlanner {
     // position the value can never occupy and refused `f(arr[0])` at the TYPE step while the APPEND step
     // admitted it. The two sides now ask the same question. `015-B8` measured the old refusal from the
     // outside as "the owner declines an index access in argument position"; there was never such a rule.
+    //
+    // THE ANSWER IS MEMOIZED PER BINDING SET. A receiver is typed here and then appended for real by
+    // its call, and both the scratch append below and the real one type the receiver's OWN receiver
+    // through this function again — so a call chain or a nested call `f(f(f(x)))` re-ran the scratch
+    // of every inner link once per enclosing link, doubling compile time per link (#438). The scratch
+    // is a pure function of the node and the inputs `ValueTypeDiscoveryKey` lists, so a repeated
+    // question takes the recorded answer. In a state machine, discovery uses await placeholders
+    // and does not reserve spill fields or emit suspensions; the memo is scoped to that machine.
     static func TryGetPlannableValueType(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
+        if nodes == null || bindings == null {
+            return TryGetPlannableValueTypeUncached(nodes, source, node, bindings, handles, depth, allowPrimitiveBinary, methodBodySchema, out resultType, out nestedOwnership)
+        }
+
+        bindings.ScopePlanningMemos(nodes, source)
+        key := ValueTypeDiscoveryKey(bindings, node, depth, allowPrimitiveBinary, methodBodySchema)
+        memo := bindings.ValueTypeDiscoveryMemo
+        let cached: ColumnarValueTypeDiscovery? = null
+        if memo.TryGetValue(key, out cached) && cached != null {
+            resultType = cached.ResultType
+            nestedOwnership = cached.Ownership
+            return cached.Planned
+        }
+
+        revision := nodes.ChildRevision
+        planned := TryGetPlannableValueTypeUncached(nodes, source, node, bindings, handles, depth, allowPrimitiveBinary, methodBodySchema, out resultType, out nestedOwnership)
+        if nodes.ChildRevision != revision {
+            return planned
+        }
+        // Only an answer the plain scratch produced may stand in for the subtree inside another
+        // scratch: a branch-merge types through its own owner's scratch, whose schema rules differ.
+        standsIn := planned && resultType != null && !IsVoidType(resultType) && !resultType.IsByRef && !ColumnarConditionalPlanner.IsBranchMergeValue(nodes, source, node)
+        memo[key] = new ColumnarValueTypeDiscovery(planned, resultType, nestedOwnership, standsIn)
+        return planned
+    }
+
+    // THE ANSWER ALREADY RECORDED for a nested value a type-discovery scratch is about to append, when
+    // the scratch's own planning of that node has been asked under the same inputs. The scratch then
+    // loads a typed stand-in instead of re-appending the subtree (`ColumnarCodePlan.AppendTypedStandIn`):
+    // the recorded answer is what appending it in a nested-value frame produced, so the enclosing value
+    // is typed exactly as before, once per node instead of once per enclosing level.
+    static func TryGetDiscoveredValueType(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool, out discovered: ColumnarValueTypeDiscovery?): bool {
+        discovered = null
+        if bindings == null {
+            return false
+        }
+        bindings.ScopePlanningMemos(nodes, source)
+        let cached: ColumnarValueTypeDiscovery? = null
+        if !bindings.ValueTypeDiscoveryMemo.TryGetValue(ValueTypeDiscoveryKey(bindings, node, depth, allowPrimitiveBinary, methodBodySchema), out cached) || cached == null || !cached.StandsIn {
+            return false
+        }
+        discovered = cached
+        return true
+    }
+
+    // Every input the type-discovery scratch reads that can differ between two questions about the
+    // same node under one binding set: the depth budget the node is typed at, the two dispatch flags,
+    // the checked context, and how many plan locals the method-body driver has published so far (the
+    // scratch mirrors them).
+    static func ValueTypeDiscoveryKey(bindings: ColumnarFragmentBindings, node: int, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool): string {
+        flags := 0
+        if allowPrimitiveBinary {
+            flags = flags + 1
+        }
+        if methodBodySchema {
+            flags = flags + 2
+        }
+        if bindings.OverflowCheckingEnabled {
+            flags = flags + 4
+        }
+        return node.ToString() + ":" + depth.ToString() + ":" + flags.ToString() + ":" + bindings.PlanLocals.Count.ToString()
+    }
+
+    static func TryGetPlannableValueTypeUncached(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int, allowPrimitiveBinary: bool, methodBodySchema: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
-        syntaxAdmitted := IsAdmittedValueSyntax(nodes, source, node, depth)
+        if bindings != null && bindings.IteratorMoveNextEmitter != null && nodes != null && node >= 0 && node < nodes.Kinds.Length && nodes.Kind(node) == ColumnarExpressionNodeKind.StringLiteralExpression {
+            literal := ""
+            parts := new List<ColumnarInterpolationPart>()
+            holeNodes := new ColumnarNodeTable[](0)
+            holeSources := new string[](0)
+            holeRoots := new int[](0)
+            if ColumnarIteratorPlanner.TryParseInterpolatedExpression(nodes, source, node, out literal, out parts, out holeNodes, out holeSources, out holeRoots) {
+                // Interpolation is always a string. Type discovery must not lower its holes into a
+                // schema-v3 scratch; the live async expression planner emits them in source order.
+                resultType = typeof(string)
+                return true
+            }
+        }
+
+        syntaxAdmitted := IsAdmittedValueSyntaxWith(nodes, source, node, depth, bindings != null && bindings.IteratorMoveNextEmitter != null)
         if allowPrimitiveBinary && !syntaxAdmitted {
-            syntaxAdmitted = ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth)
+            syntaxAdmitted = ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth, bindings)
         }
         if allowPrimitiveBinary && !syntaxAdmitted && ColumnarConstructionPlanner.MayPlanRoot(nodes, node) {
             syntaxAdmitted = ColumnarConstructionPlanner.IsAdmittedConstructionValueSyntax(nodes, source, node, bindings, handles, depth)
@@ -4907,24 +6566,72 @@ class ColumnarDirectCallPlanner {
         scratch := new ColumnarCodePlan()
         scratch.EnablePlanLocalMirror(bindings.PlanLocalMirrorTypes())
         scratch.EnableNestedValueFrame()
-        scratch.PrepareV3()
         // The argument type walk is speculative and has no state-machine frame of its own. Await
         // there only to learn the result type; the live append below performs the suspension once
         // the call has been selected.
         scratch.IteratorTypeDiscovery = true
         valuePlanned := false
-        if allowPrimitiveBinary {
-            valuePlanned = ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, node, bindings, handles, scratch, -1, depth, out resultType, out nestedOwnership)
+        requiresMethodBodyScratch := methodBodySchema && (ContainsAsExpression(nodes, node, 0) || ContainsMustExpression(nodes, node, 0))
+        if requiresMethodBodyScratch {
+            scratch.PrepareMethodBody()
+            fragment := scratch.BeginFragment(-1, nodes.Kind(ColumnarPlannerSupport.UnwrapParentheses(nodes, node)), ColumnarPlannerSupport.UnwrapParentheses(nodes, node))
+            valuePlanned = ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, node, bindings, handles, scratch, fragment, depth, out resultType, out nestedOwnership)
+            if valuePlanned {
+                scratch.CompleteFragment(fragment, resultType)
+                scratch.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ret())
+                scratch.CompleteMethodBody(resultType)
+            }
         } else {
-            valuePlanned = ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, node, bindings, handles, scratch, -1, depth, out resultType, out nestedOwnership)
+            scratch.PrepareV3()
+            if allowPrimitiveBinary {
+                valuePlanned = ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, node, bindings, handles, scratch, -1, depth, out resultType, out nestedOwnership)
+            } else {
+                valuePlanned = ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, node, bindings, handles, scratch, -1, depth, out resultType, out nestedOwnership)
+            }
         }
         if !valuePlanned {
             return false
         }
 
-        scratch.CompleteV3(resultType)
+        if !requiresMethodBodyScratch {
+            scratch.CompleteV3(resultType)
+        }
         ColumnarCodePlanExecutor.Validate(scratch)
         return true
+    }
+
+    static func ContainsAsExpression(nodes: ColumnarNodeTable, node: int, depth: int): bool {
+        if nodes == null || node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+            return false
+        }
+        if nodes.Kind(node) == ColumnarExpressionNodeKind.AsExpression {
+            return true
+        }
+        childIndex := 0
+        while childIndex < nodes.ChildCount(node) {
+            if ContainsAsExpression(nodes, nodes.Child(node, childIndex), depth + 1) {
+                return true
+            }
+            childIndex += 1
+        }
+        return false
+    }
+
+    static func ContainsMustExpression(nodes: ColumnarNodeTable, node: int, depth: int): bool {
+        if nodes == null || node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+            return false
+        }
+        if nodes.Kind(node) == ColumnarExpressionNodeKind.MustExpression {
+            return true
+        }
+        childIndex := 0
+        while childIndex < nodes.ChildCount(node) {
+            if ContainsMustExpression(nodes, nodes.Child(node, childIndex), depth + 1) {
+                return true
+            }
+            childIndex += 1
+        }
+        return false
     }
 
     // THE GATE TAKES `source` BECAUSE THREE VALUE FORMS ARE SPELLED IN THE SOURCE TEXT, NOT IN THE KIND.
@@ -4932,8 +6639,19 @@ class ColumnarDirectCallPlanner {
     // from `a + b`, and it lives in the source span, so a gate with no `source` could not tell a
     // branch-merge from an arithmetic binary and refused all of them. The ternary (kind 13) needs no
     // text, but it belongs to the same owner and is admitted beside them.
+    //
+    // A LAMBDA ARGUMENT IS ADMITTED INSIDE A STATE-MACHINE BODY (`admitLambdaArguments`). There the
+    // call owner is the only owner — no residual emitter follows it — and it types a lambda from the
+    // analyzer's conversion and builds its closure on the machine, so a call that takes one is as
+    // plannable as a value as it is as a statement: `Enumerable.Range(0, 3).Select(v => v + 1).Sum()`
+    // and `await source.Where(x => x > 0).ToListAsync()` have such a call as a RECEIVER. In an
+    // ordinary body the residual emitter still owns those calls, so the gate stays closed there.
     static func IsAdmittedValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if depth > 200 || node < 0 || node >= nodes.Kinds.Length {
+        return IsAdmittedValueSyntaxWith(nodes, source, node, depth, false)
+    }
+
+    static func IsAdmittedValueSyntaxWith(nodes: ColumnarNodeTable, source: string, node: int, depth: int, admitLambdaArguments: bool): bool {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
 
@@ -4950,15 +6668,26 @@ class ColumnarDirectCallPlanner {
             return target >= 0 && nodes.Kind(target) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ChildCount(target) == 0
         }
 
-        // Await is admitted as nested value syntax only so the recursive planner can ask the live
-        // scope whether blocking await is enabled. With the default disabled binding the append is
-        // atomic and the ordinary emitter retains ownership.
+        // Await is admitted as nested value syntax so the recursive planner can preserve it while
+        // describing argument evaluation. Async bodies route the expression through the shared
+        // state-machine spill planner; a synchronous body is rejected earlier by NL353.
         if kind == ColumnarExpressionNodeKind.AwaitExpression {
-            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
+            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 0), depth + 1, admitLambdaArguments)
         }
 
         if kind == ColumnarExpressionNodeKind.ParenthesizedExpression {
-            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
+            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 0), depth + 1, admitLambdaArguments)
+        }
+
+        if kind == ColumnarExpressionNodeKind.MustExpression {
+            return nodes.ChildCount(node) == 1 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 0), depth + 1, admitLambdaArguments)
+        }
+
+        // `checked(expr)` / `unchecked(expr)` is its one child under an overflow context; the value
+        // dispatcher owns the flag flip, so the preflight only has to admit the child — which is
+        // almost always arithmetic, hence the wider operand question.
+        if kind == ColumnarExpressionNodeKind.CheckedContextExpression {
+            return nodes.ChildCount(node) == 1 && IsAdmittedBranchOperandSyntax(nodes, source, nodes.Child(node, 0), depth + 1)
         }
 
         if kind == ColumnarExpressionNodeKind.NewExpression || kind == ColumnarExpressionNodeKind.ObjectInitializerExpression || kind == ColumnarExpressionNodeKind.ArrayLiteralExpression {
@@ -4968,7 +6697,14 @@ class ColumnarDirectCallPlanner {
         // A cast's first child is a TYPE subtree in the type-kernel encoding, so only the operand
         // participates in expression-syntax admission.
         if kind == ColumnarExpressionNodeKind.CastExpression {
-            return nodes.ChildCount(node) == 2 && IsAdmittedValueSyntax(nodes, source, nodes.Child(node, 1), depth + 1)
+            return nodes.ChildCount(node) == 2 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 1), depth + 1, admitLambdaArguments)
+        }
+
+        // A safe cast's right child is a type, not an operand. The type-test planner resolves and
+        // validates that target when it appends the value; admitting its value child here lets an
+        // `as` expression participate in a containing equality such as `candidate as Error != null`.
+        if kind == ColumnarExpressionNodeKind.AsExpression {
+            return nodes.ChildCount(node) == 2 && IsAdmittedValueSyntaxWith(nodes, source, nodes.Child(node, 0), depth + 1, admitLambdaArguments)
         }
 
         if kind == ColumnarExpressionNodeKind.IntLiteralExpression || kind == ColumnarExpressionNodeKind.FloatLiteralExpression || kind == ColumnarExpressionNodeKind.CharLiteralExpression || kind == ColumnarExpressionNodeKind.StringLiteralExpression || kind == ColumnarExpressionNodeKind.BoolLiteralExpression || kind == ColumnarExpressionNodeKind.NullLiteralExpression || kind == ColumnarExpressionNodeKind.IdentifierExpression || kind == ColumnarExpressionNodeKind.BaseMemberExpression || kind == ColumnarExpressionNodeKind.NameOfExpression || kind == ColumnarExpressionNodeKind.TypeOfExpression || kind == ColumnarExpressionNodeKind.ThisExpression || kind == ColumnarExpressionNodeKind.RangeExpression || kind == ColumnarExpressionNodeKind.IndexAccessExpression || kind == ColumnarExpressionNodeKind.UnaryExpression || kind == ColumnarExpressionNodeKind.MemberAccessExpression {
@@ -5022,7 +6758,10 @@ class ColumnarDirectCallPlanner {
 
             // A `name:` wrapper is placement rather than value syntax: what has to be admitted is the
             // argument underneath the name.
-            if !IsAdmittedValueSyntax(nodes, source, ColumnarNamedArgumentBinder.ArgumentValueNode(nodes, nodes.Child(node, index)), depth + 1) {
+            argumentValue := ColumnarNamedArgumentBinder.ArgumentValueNode(nodes, nodes.Child(node, index))
+            lambdaArgument := ColumnarPlannerSupport.UnwrapParentheses(nodes, argumentValue)
+            admittedLambda := admitLambdaArguments && lambdaArgument >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(lambdaArgument))
+            if !admittedLambda && !IsAdmittedValueSyntaxWith(nodes, source, argumentValue, depth + 1, admitLambdaArguments) {
                 return false
             }
 
@@ -5198,8 +6937,10 @@ class ColumnarDirectCallPlanner {
         return false
     }
 
+    // `void` is never a constructed generic, and a constructed generic over a source type builds its
+    // whole name on every `FullName` read, so that shape is answered before the name is asked for.
     static func IsVoidType(valueType: Type): bool {
-        return valueType != null && valueType.FullName == "System.Void"
+        return valueType != null && !valueType.IsConstructedGenericType && valueType.FullName == "System.Void"
     }
 
     static func ValidateInputs(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan) {

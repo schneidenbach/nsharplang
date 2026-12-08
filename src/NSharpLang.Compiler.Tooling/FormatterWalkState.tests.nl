@@ -50,6 +50,9 @@ func FwsComment(line: int, text: string): CommentTrivia {
     return new CommentTrivia(line, 1, text, false)
 }
 
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage C-tuple-array-literal); this spelling waits only on
+// the pinned seed and can be collapsed to `[(1, "a"), (2, "b")]` at the next reseed.
+//
 // A comment stream from a list of (line, text) pairs spelled as two parallel arrays, because an
 // array literal of tuples is not a shape this toolset emits.
 func FwsComments(lines: int[], texts: string[]): List<CommentTrivia> {

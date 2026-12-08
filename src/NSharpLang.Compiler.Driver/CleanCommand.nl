@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import NSharpLang.Cli
+import NSharpLang.Compiler
 
 class CleanCommand {
     static func Execute(args: string[]): int {
@@ -45,7 +46,10 @@ class CleanCommand {
 
             return 0
         } catch ex: Exception {
-            return CommandOutputKernels.Error(CleanCommandKernels.GetCleanFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CommandOutputKernels.Error(CleanCommandKernels.GetCleanFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 

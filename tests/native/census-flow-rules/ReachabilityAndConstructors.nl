@@ -136,3 +136,19 @@ class Box<T> {
     Label: string => label
     Item: T => item
 }
+
+class BranchLabel {
+    Name: string
+    Make: Func<int>
+
+    constructor(positive: bool) {
+        if positive {
+            Name = "positive"
+        } else {
+            this.Name = "negative"
+        }
+        Make = () => {
+            return 42
+        }
+    }
+}

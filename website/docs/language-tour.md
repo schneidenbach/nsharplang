@@ -32,7 +32,8 @@ let maxRetries := 3
 `default` is the zero value of whatever type the position it is written in expects — `0` for a
 number, `false` for a `bool`, the null reference for a class, string or array, an all-zero struct,
 and, inside a generic body, whichever of those the type argument turns out to be. It carries no type
-of its own, so it is written bare and the target supplies the type:
+of its own, so it is written bare and the target supplies the type. Use a nullable type when the default
+would be a null reference:
 
 ```n#
 count: int = default              // 0
@@ -90,6 +91,21 @@ func main() {
     print connect("localhost")  // localhost:8080
 }
 ```
+
+### The entry point: `main`
+
+A program starts at its top-level `func main`. The runtime accepts only a few shapes for it, and any
+other is a compile-time error ([NL416](./errors/NL416.md)) rather than a crash at start-up:
+
+| Shape | Meaning |
+|---|---|
+| `func main()` | No arguments, exit code 0. |
+| `func main(args: string[])` | The command-line arguments. |
+| `func main(): int` / `func main(args: string[]): int` | The returned value is the process exit code. |
+| `async func main()` / `async func main(args: string[])` | Awaited to completion; a `Task<int>` result is the exit code. |
+
+`main` cannot be generic and takes no other parameters. A library project has no entry point, so
+there a `main` is an ordinary function of any shape.
 
 ### Named arguments
 
@@ -611,6 +627,10 @@ class Circle : IShape {
 }
 ```
 
+`Circle` inherits the default body of `Describe`. A class can supply its own implementation.
+The same applies to a method or property with a default body in a referenced C# interface.
+A referenced interface can also declare static members with their own bodies.
+
 ### Value Members in an Interface
 
 An interface may declare a **value member** — the same bare `Name: Type` spelling a class uses for
@@ -1054,6 +1074,8 @@ it. This keeps ordinary `(result, err)` control flow off the expensive exception
 ## Async/Await
 
 Async functions are declared with `async func`. The return type is automatically wrapped in `Task` or `ValueTask`.
+An async call runs until its first incomplete await and then returns a task while the operation
+continues; the state machine resumes when the awaited operation completes.
 
 ```n#
 import System.Threading.Tasks
@@ -1134,6 +1156,9 @@ There is **no `async void`**: a lambda whose target returns `void` (an `Action`)
 its task, so N# reports [`NL334`](./errors/NL334.md) and asks you to drop the keyword or give the
 target a task-like return. That page explains why N# departs from C# here, and what it buys.
 
+`await` must appear in an async function or lambda. A direct `await` in an ordinary body is
+[`NL353`](./errors/NL353.md).
+
 ### Async Streams
 
 Use `async func*` for async iterators and `await foreach` to consume them.
@@ -1192,6 +1217,25 @@ func counter(): Func<int> {
 next := counter()
 print next()    // 1
 print next()    // 2
+```
+
+A **struct** is written by more than `=`: a method called on it changes its fields in place, and so
+does a member assignment. Either one, on either side of the lambda, changes the one shared variable,
+exactly as in C#:
+
+```n#
+struct Tally {
+    count: int
+    func Inc() { count = count + 1 }
+}
+
+tally := new Tally()
+bump := () => tally.Inc()
+bump()
+bump()
+tally.count += 10
+read := () => tally.count
+print read()    // 12
 ```
 
 **A zero-parameter lambda needs no target to take a shape from.** Its return type is whatever the body
@@ -1902,9 +1946,12 @@ func main() {
 ## Indexers
 
 Give a type `[]` access with an indexer. Declare it as `func this[key: K]: V` with `get`
-and `set` accessors.
+and `set` accessors. Omit `set` for a read-only indexer. In a setter, `value` is the
+assigned value and the index parameter is available to both accessors.
 
 ```n#
+import System.Collections.Generic
+
 class Grid {
     storage: Dictionary<string, int> = new()
 
@@ -2859,9 +2906,39 @@ func main() {
 ## Reflection Operators
 
 `nameof` and `typeof` are compile-time operators. `typeof` resolves type names through the current
-source scope, imports, aliases, and referenced assembly catalog. External classes, structs,
-interfaces, enums, and closed generic types do not need a separate compiler allow-list; for example,
-`typeof(Guid)`, `typeof(Math)`, and `typeof(Queue<int>)` use their resolved type identities.
+source scope, imports, aliases, and referenced assembly catalog. Supported operands include
+classes, structs, records, unions, interfaces, enums, delegates, static classes, `Nullable<T>`
+and `int?`, tuples, arrays, nested types such as `Environment.SpecialFolder`, and closed generic
+types. For example, `typeof(Guid)`, `typeof(Math)`, `typeof(Regex)` and
+`typeof(Queue<int>)` use their resolved CLR type identities.
+
+A `typeof` operand is checked like any other written type. A name that does not resolve is
+[NL201](errors/NL201.md) at the operand. Wrong generic arity, ref-like array elements, and ref-like
+arguments to generic parameters that do not allow them are reported as NL207.
+
+### Unbound generic names
+
+Inside `typeof`, and only there, a generic name may leave its arguments out: `typeof(List<>)` and
+`typeof(Dictionary<,>)` name the generic type **definition**, the type reflection reports as
+`IsGenericTypeDefinition`. The number of commas is the arity, so `Func<,>` is `Func<T, TResult>`.
+This is the same rule as C#: the whole argument list is empty or none of it is, so
+`Dictionary<string,>`, `List<List<>>` and `List<>[]` are parse errors, and an unbound name is not a
+type a binding, field or parameter can be declared with.
+
+```n#
+import System.Collections.Generic
+
+func main() {
+    open := typeof(Dictionary<,>)
+    print open.IsGenericTypeDefinition                                   // True
+    print open == new Dictionary<string, int>().GetType().GetGenericTypeDefinition()   // True
+    print open.MakeGenericType(typeof(string), typeof(int)).Name         // Dictionary`2
+}
+```
+
+Unbound names work for your own generic types too (`typeof(Box<>)`), qualified ones
+(`typeof(System.Collections.Generic.List<>)`), and as attribute arguments
+(`[Handler(typeof(Repository<>))]`).
 
 ```n#
 class Person {
@@ -3181,6 +3258,19 @@ print $"Next year: {age + 1}"
 print $"Pi: {3.14159:F2}"             // Pi: 3.14
 ```
 
+A hole holds any expression: a comparison, a conditional in parentheses, an indexer, a call with
+several arguments, `?.` and `??`. After the expression, an optional `,alignment` (a constant integer)
+pads the value to that width, right-aligned when positive and left-aligned when negative, and an
+optional `:format` applies a .NET format string. The alignment comes before the format, as in C#.
+
+```n#
+n := 5
+scores := [90, 75]
+name: string? = "Ann"
+print $"{n == 5} {(n > 3 ? "big" : "small")} {scores[1]} {name?.Length ?? 0}"   // True big 75 3
+print $"[{name,-6}] [{n,4}] [{n,6:D3}]"                                         // [Ann   ] [   5] [   005]
+```
+
 ### Escape Sequences
 
 Inside a `"..."` or `$"..."` literal (and inside a character literal), a backslash begins an escape.
@@ -3223,6 +3313,8 @@ rejected.
 
 Triple-quoted raw strings (`"""..."""`) span multiple lines and have no escapes at all —
 quotes, backslashes and every sequence in the table above are taken literally. Prefix with `$` to interpolate.
+The value preserves line breaks and indentation, including the newline after an opening delimiter
+on its own line and the whitespace before the closing delimiter.
 
 ```n#
 name := "Ada"

@@ -744,9 +744,12 @@ static class QueryCommand {
         try {
             requests = BatchQueryRunner.LoadRequests(path)
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             Console.Write(OutputFormatter.ErrorToJson(
                 "batch",
-                ex.Message,
+                CompilerFault.CommandFailureText(ex),
                 GetProjectRoot(options),
                 "invalidRequestsFile",
                 QueryErrorDetailKernels.Requests(path)
@@ -918,6 +921,10 @@ static class QueryCommand {
                 return 1
             }
 
+            // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-omit-default-free-instance-static);
+            // this spelling waits only on the pinned seed and can be collapsed to call omitting a defaulted
+            // parameter (free, instance, static; constructor: S-omit-default-ctor-local) at the next reseed.
+            //
             // All three arguments are written out: omitting a defaulted parameter at a
             // same-compilation call site declines on the bootstrap SDK that builds this project
             // (census-briefs/CLI2-COMPILER-BLOCKERS.md, entry 18).
@@ -1245,7 +1252,10 @@ static class QueryCommand {
             )
             return Service.LoadProjectIncludingTests(projectDir, config, null)
         } catch ex: Exception {
-            Console.Error.WriteLine(QueryCommandKernels.GetFailedAnalyzeProjectMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            Console.Error.WriteLine(QueryCommandKernels.GetFailedAnalyzeProjectMessage(CompilerFault.CommandFailureText(ex)))
             return null
         }
     }

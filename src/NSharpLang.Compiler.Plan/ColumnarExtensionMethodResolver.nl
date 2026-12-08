@@ -20,6 +20,13 @@ class ColumnarExtensionMethodCandidate {
     ParameterTypes: Type[]
     ReturnType: Type
 
+    // THE `params` ARRAY'S EXPANDED FORM. When this candidate stands for `M(a, params T[] rest)` called
+    // with its trailing arguments written one by one, `ParameterTypes` carries one slot PER WRITTEN
+    // ARGUMENT — the fixed parameters, then `T` once for every element — and this is where the
+    // elements begin, so the call site gathers them into the `T[]` the method declares. -1 is the
+    // normal form, whose slots are the declared parameters themselves.
+    ExpandedParamsStart: int
+
     ReceiverParameterType: Type => ParameterTypes[0]
 
     constructor(method: MethodInfo, declaringType: Type, parameterTypes: Type[], returnType: Type) {
@@ -31,6 +38,7 @@ class ColumnarExtensionMethodCandidate {
         DeclaringType = declaringType
         ParameterTypes = parameterTypes
         ReturnType = returnType
+        ExpandedParamsStart = -1
     }
 }
 
@@ -632,6 +640,7 @@ class ColumnarExtensionMethodResolver {
             result.IsNullLiteral[target] = argumentFacts.IsNullLiteral[index]
             result.IsByRefArgument[target] = argumentFacts.IsByRefArgument[index]
             result.IsInArgument[target] = argumentFacts.IsInArgument[index]
+            result.IsOutArgument[target] = argumentFacts.IsOutArgument[index]
             result.IsIntegerConstantArrayLiteral[target] = argumentFacts.IsIntegerConstantArrayLiteral[index]
             result.ArrayLiteralMinimumValues[target] = argumentFacts.ArrayLiteralMinimumValues[index]
             result.ArrayLiteralMaximumValues[target] = argumentFacts.ArrayLiteralMaximumValues[index]

@@ -117,6 +117,11 @@ Targeted suppression is available via `// nlc:ignore <code>` and `.editorconfig`
   file/line/column. The `CompilerError.FileName`, `Line`, `Column`, and `Length` fields point at the declined source
   span when the backend can map it. Set `NSHARP_COLUMNAR_DECLINE_LOG=1` to dump the full columnar decline trace to
   stderr; `NSHARP_DEBUG_LOG=1` also mirrors the trace into `compile-debug.log`.
+  **An exception inside a stage is not an NL103.** The parse, plan and emit fault boundaries record a `CompilerFault`
+  (stage, member, exception type and message, and `CompilerFault.ExceptionReport`: type, message and stack of the exception and each inner one, spelled out rather than `ToString()`, which a type may override), and the driver reports it as **NL924**
+  (`ColumnarEmissionDiagnostics.InternalCompilerError`), outranking every decline in the trace. It used to be an NL103
+  `emit.internal-error` carrying `ex.Message` alone, which blamed the code generator even for a parser fault (#444)
+  and kept no type or stack (#464). See `memory/components/cli-toolchain.md` "Stage fault boundaries".
   **The SUBJECT of a call decline is the member, not the chain that reaches it.** A callee written with explicit type
   arguments carries its whole dotted spelling as its text, so `emit.call.generic-unresolved` and
   `emit.call.generic-shadowed` used to print the entire receiver where the reader looks for a name — about 1,400
@@ -183,6 +188,7 @@ Targeted suppression is available via `// nlc:ignore <code>` and `.editorconfig`
 ### Compiler Diagnostics (900-999)
 
 Under the near-zero-warnings policy these are build-blocking **errors**, not warnings:
+- `NL908`: RefArgumentForInWarning — the one active warning in this range; a `ref` argument for an `in` parameter is accepted under C# 12 rules, and the call reports the warning after overload selection. `NL904` remains retired as ObsoleteUsage and is never reused.
 - `NL903`: VisibilityConvention (promoted from warning to error)
 - `NL905`: PossibleNullAccess — flow-based; unguarded nullable dereference/index/call is an error. Emitted from semantic analysis (visible through `nlc check`, `nlc query diagnostics`, and LSP), not the linter.
 - `NL907`: Nullability — nullability mismatch (promoted from warning to error)

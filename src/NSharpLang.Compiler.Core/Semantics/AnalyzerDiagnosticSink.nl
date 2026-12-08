@@ -25,6 +25,9 @@ class AnalyzerDiagnosticSink {
     sourceTextValue: string?
     // NL010's ledger, for the one report that is also a USE: a name a namespace declared and refused.
     importUsageCreditValue: AnalyzerImportUsageCredit?
+    // The reports that are a `return` value failing to convert to the enclosing body's return type.
+    // Held by identity: a withdrawn report is never in the list again, so a stale entry matches nothing.
+    returnConversionFailuresValue: List<CompilerError>
 
     CurrentFilePath: string? => currentFilePathValue
 
@@ -41,6 +44,7 @@ class AnalyzerDiagnosticSink {
         currentFilePathValue = null
         sourceTextValue = null
         importUsageCreditValue = null
+        returnConversionFailuresValue = new List<CompilerError>()
     }
 
     func SetImportUsageCredit(credit: AnalyzerImportUsageCredit?) {
@@ -126,6 +130,82 @@ class AnalyzerDiagnosticSink {
         while errorsValue.Count > count {
             errorsValue.RemoveAt(errorsValue.Count - 1)
         }
+    }
+
+    // THE REPORTS SINCE A MARK ARE A `return` WHOSE VALUE DOES NOT CONVERT. The return-statement
+    // check calls this right after it reports, so a lambda analysed against one candidate delegate
+    // can be told apart from one whose body has some unrelated error.
+    func MarkReturnConversionFailuresSince(count: int) {
+        index := count
+        if index < 0 {
+            index = 0
+        }
+
+        while index < errorsValue.Count {
+            returnConversionFailuresValue.Add(errorsValue[index])
+            index += 1
+        }
+    }
+
+    func IsReturnConversionFailure(error: CompilerError): bool {
+        for marked in returnConversionFailuresValue {
+            if Object.ReferenceEquals(marked, error) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    // WHETHER A TARGET-TYPED LAMBDA MADE AN INNER INVOCATION INAPPLICABLE FOR ONE REFLECTED
+    // OVERLOAD. The candidate walk asks this immediately after that lambda is analysed: invocation
+    // binding failures can disqualify the candidate and allow another delegate overload to bind,
+    // while warnings and body diagnostics such as NL309/NL323 stay attached to the selected lambda.
+    // The caller captures the mark at the lambda boundary, so sibling arguments do not participate.
+    func HasLambdaInvocationBindingFailureSince(count: int): bool {
+        index := count
+        if index < 0 {
+            index = 0
+        }
+
+        while index < errorsValue.Count {
+            error := errorsValue[index]
+            if error.Severity == ErrorSeverity.Error {
+                code := error.Code
+                if code == ErrorCode.WrongArgumentCount || code == ErrorCode.NoMatchingOverload || code == ErrorCode.MemberNotCallable || code == ErrorCode.AmbiguousCall || code == ErrorCode.TypeNotCallable {
+                    return true
+                }
+
+                // A RETURNED VALUE THAT DOES NOT CONVERT TO THE DELEGATE'S RETURN TYPE means the lambda
+                // is not convertible to that delegate at all (ECMA-334 §10.7.1), so the candidate is
+                // not applicable: `Task.Run(() => { return 7 })` is not a `Func<Task>`.
+                if IsReturnConversionFailure(error) {
+                    return true
+                }
+            }
+            index = index + 1
+        }
+
+        return false
+    }
+
+    // A reflected overload candidate can be withdrawn because its target-typed lambda body did not
+    // bind. Preserve that candidate's diagnostics before rollback so a later generic no-overload
+    // report cannot erase the unresolved name or the inner invocation that explains the failure.
+    func CandidateDiagnosticsSince(count: int): List<CompilerError> {
+        result := new List<CompilerError>()
+        index := count
+        if index < 0 {
+            index = 0
+        }
+        while index < errorsValue.Count {
+            error := errorsValue[index]
+            if error.Severity == ErrorSeverity.Error {
+                result.Add(error)
+            }
+            index += 1
+        }
+        return result
     }
 
     // HAS THIS EXACT REPORT ALREADY BEEN MADE? Identity is code + line + column + message, and

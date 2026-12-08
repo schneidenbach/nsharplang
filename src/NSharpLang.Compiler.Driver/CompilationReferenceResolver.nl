@@ -6,11 +6,31 @@ import System.IO
 import System.IO.Compression
 import System.Net.Http
 import System.Reflection
+import System.Runtime.ExceptionServices
 import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 import System.Xml.Linq
 import NSharpLang.Compiler
+import NSharpLang.Compiler.CodeIntelligence
+
+// A failed reference build can carry compiler faults that the enclosing command must serialize.
+// The message remains the reference failure text used by existing text callers.
+sealed class ProjectReferenceCompilerFault: InvalidOperationException {
+    Errors: List<CompilerError>
+
+    constructor(message: string, errors: List<CompilerError>): base(message) {
+        Errors = errors
+    }
+
+    func Diagnostics(projectRoot: string): List<DiagnosticResult> {
+        results := new List<DiagnosticResult>()
+        for error in Errors {
+            results.Add(CodeIntelligenceDiagnostics.FromCompilerError(error, projectRoot, null))
+        }
+        return results
+    }
+}
 
 sealed class CompilationReferenceResolver {
     private static readonly HttpClient: HttpClient = CreateHttpClient()
@@ -225,9 +245,9 @@ sealed class CompilationReferenceResolver {
         }
 
         if context.CacheProjectFailures {
-            let cachedFailure: string? = null
+            let cachedFailure: ExceptionDispatchInfo? = null
             if context.ProjectFailures.TryGetValue(projectRoot, out cachedFailure) && cachedFailure != null {
-                throw new InvalidOperationException(cachedFailure)
+                cachedFailure.Throw()
             }
         }
 
@@ -268,6 +288,7 @@ sealed class CompilationReferenceResolver {
             )
             compiler := new MultiFileCompiler(projectRoot, config)
             compiler.AotMode = options.AotMode
+            compiler.EmitReferenceAssembly = options.EmitReferenceAssembly
             if context.CompilesConcurrently {
                 compiler.Workers = 1
             }
@@ -286,15 +307,18 @@ sealed class CompilationReferenceResolver {
                 builtAssemblyPath
             ) {
                 failedProjectYml := CompilationReferenceResolverKernels.GetProjectYmlPath(projectRoot)
-                formattedDiagnostics := FormatCompilerDiagnostics(compilationResult.Errors)
-                throw new InvalidOperationException(
-                    CompilationReferenceResolverKernels.GetProjectReferenceBuildFailedMessage(
-                        failedProjectYml,
-                        CompilationReferenceResolverKernels.GetCompilerDiagnosticsText(
-                            formattedDiagnostics
-                        )
-                    )
+                errors := new List<CompilerError>(compilationResult.Errors)
+                formattedDiagnostics := FormatCompilerDiagnostics(errors)
+                message := CompilationReferenceResolverKernels.GetProjectReferenceBuildFailedMessage(
+                    failedProjectYml,
+                    CompilationReferenceResolverKernels.GetCompilerDiagnosticsText(formattedDiagnostics)
                 )
+                for error in errors {
+                    if error.InternalFault != null {
+                        throw new ProjectReferenceCompilerFault(message, errors)
+                    }
+                }
+                throw new InvalidOperationException(message)
             }
 
             if CompilationReferenceResolverKernels.IsExecutableOutputType(config.OutputType) {
@@ -312,8 +336,8 @@ sealed class CompilationReferenceResolver {
             // Workspace members can share a failing transitive project reference. Remember the
             // failure for this resolution context so every dependent receives the same result
             // without rebuilding the same project graph (and producing the same diagnostics) again.
-            if context.CacheProjectFailures {
-                context.ProjectFailures[projectRoot] = ex.Message
+            if context.CacheProjectFailures && !CompilerFault.IsNotConverted(ex) {
+                context.ProjectFailures[projectRoot] = ExceptionDispatchInfo.Capture(ex)
             }
             throw
         } finally {
@@ -785,8 +809,21 @@ sealed class CompilationReferenceResolver {
     private static func GetLatestPackageVersion(packageName: string): string {
         indexUrl := CompilationReferenceResolverKernels.GetNuGetIndexUrl(packageName)
         client := CompilationReferenceResolver.HttpClient
-        responseTask := client.GetStringAsync(indexUrl)
-        responseText := await responseTask
+        request := new HttpRequestMessage(HttpMethod.Get, indexUrl)
+        response := client.Send(request)
+        let responseText: string = ""
+        try {
+            response.EnsureSuccessStatusCode()
+            reader := new StreamReader(response.Content.ReadAsStream())
+            try {
+                responseText = reader.ReadToEnd()
+            } finally {
+                reader.Dispose()
+            }
+        } finally {
+            response.Dispose()
+            request.Dispose()
+        }
         document := JsonDocument.Parse(responseText)
         let latestVersion: string = null
         try {
@@ -836,8 +873,24 @@ sealed class CompilationReferenceResolver {
         try {
             Directory.CreateDirectory(tempDirectory)
             client := CompilationReferenceResolver.HttpClient
-            bytesTask := client.GetByteArrayAsync(url)
-            bytes := await bytesTask
+            request := new HttpRequestMessage(HttpMethod.Get, url)
+            response := client.Send(request)
+            let bytes: byte[] = new byte[](0)
+            try {
+                response.EnsureSuccessStatusCode()
+                contentStream := response.Content.ReadAsStream()
+                memory := new MemoryStream()
+                try {
+                    contentStream.CopyTo(memory)
+                    bytes = memory.ToArray()
+                } finally {
+                    memory.Dispose()
+                    contentStream.Dispose()
+                }
+            } finally {
+                response.Dispose()
+                request.Dispose()
+            }
             File.WriteAllBytes(packagePath, bytes)
 
             parentDirectory := CompilationReferenceResolverKernels.GetNuGetPackageParentDirectory(

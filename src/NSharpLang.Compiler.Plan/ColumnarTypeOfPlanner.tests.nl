@@ -5,6 +5,7 @@ import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
 import System.Text
+import System.Threading.Tasks
 
 enum ColumnarTypeOfProbeEnum {
     None = 0,
@@ -1296,6 +1297,27 @@ test "an external generic over a type parameter is a storable type, and a source
     assert !ColumnarTypeOfPlanner.IsSupportedType(typeof(Span<int>).GetGenericTypeDefinition().MakeGenericType(oneArgument))
 }
 
+test "Task and delegates retain nested owner parameters in Reflection.Emit signatures" {
+    assembly := AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("ColumnarTypeOfPlannerOpenTaskProbe"), AssemblyBuilderAccess.Run)
+    module := assembly.DefineDynamicModule("ColumnarTypeOfPlannerOpenTaskProbe")
+    owner := module.DefineType("ColumnarTypeOfPlannerOpenTaskOwner", TypeAttributes.Public)
+    parameter := owner.DefineGenericParameters(["T"])[0]
+    taskDefinition := typeof(Task<int>).GetGenericTypeDefinition()
+    taskArgument := taskDefinition.MakeGenericType([parameter])
+
+    // Reflection.Emit may label these constructed shapes as generic definitions. Their actual
+    // definitions and arguments show that they are Task<T> and Func<Task<T>, Task<T>> signatures.
+    assert !Object.ReferenceEquals(taskArgument, taskDefinition)
+    assert ColumnarTypeOfPlanner.IsSupportedType(taskArgument)
+
+    funcDefinition := typeof(Func<int, int>).GetGenericTypeDefinition()
+    delegateArguments := new Type[](2)
+    delegateArguments[0] = taskArgument
+    delegateArguments[1] = taskArgument
+    delegateType := funcDefinition.MakeGenericType(delegateArguments)
+    assert ColumnarTypeOfPlanner.IsSupportedType(delegateType)
+}
+
 // ── `typeof` IS THE ONE TYPE POSITION THAT ADMITS `void` ───────────────────────────────────────
 //
 // `AnalyzerTypeReferenceFacts` states the split the language already had: `void` is a built-in
@@ -1351,4 +1373,33 @@ test "typeof admits void while every storage position still refuses it" {
     typedMetadataOnly := ColumnarCodePlanExecutor.MetadataOnlyTypePoolRows(typedPlan)
     assert typedMetadataOnly.Length == 1
     assert typedMetadataOnly[0]
+}
+
+test "467 typeof target admission is CLR well-formedness, not a list of names" {
+    listDefinition := typeof(List<int>).GetGenericTypeDefinition()
+    spanOfInt := typeof(Span<int>)
+    funcDefinition := typeof(Func<int>).GetGenericTypeDefinition()
+
+    // Static classes, enums, interfaces, delegates, generic definitions and constructions over a
+    // by-ref-like argument whose parameter says `allows ref struct` are all ordinary metadata tokens.
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(Console))
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(ConsoleColor))
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(IDisposable))
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(Action))
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(listDefinition)
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(spanOfInt)
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(funcDefinition.MakeGenericType(spanOfInt))
+
+    // The refusals are the shapes the CLR itself cannot load: a by-ref target.
+    assert !ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(int).MakeByRefType())
+
+    // An unbound generic name (one empty argument leaf per omitted slot) canonicalises to the C#
+    // spelling the binding scope resolves to the definition, while written arguments keep theirs.
+    unbound := TypeOfGenericTree("List", "")
+    canonical := ""
+    assert ColumnarTypeOfPlanner.TryBuildTypeCanonical(unbound.Nodes, unbound.Source, unbound.Nodes.Child(unbound.Root, 0), 0, out canonical)
+    assert canonical == "List<>", canonical
+    closed := TypeOfGenericTree("Dictionary", "string", "int")
+    assert ColumnarTypeOfPlanner.TryBuildTypeCanonical(closed.Nodes, closed.Source, closed.Nodes.Child(closed.Root, 0), 0, out canonical)
+    assert canonical == "Dictionary<string,int>", canonical
 }

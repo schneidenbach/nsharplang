@@ -3808,6 +3808,7 @@ test "schema v3 executor generalizes ceq while preserving its Boolean literal-ze
     ExecutorAssertBinaryValidates(ColumnarCodePlanContract.Ceq(), typeof(float), typeof(float), typeof(bool))
     ExecutorAssertBinaryValidates(ColumnarCodePlanContract.Ceq(), typeof(double), typeof(double), typeof(bool))
     ExecutorAssertBinaryValidates(ColumnarCodePlanContract.Ceq(), typeof(byte), typeof(short), typeof(bool))
+    ExecutorAssertBinaryValidates(ColumnarCodePlanContract.Ceq(), typeof(object), typeof(object), typeof(bool))
     ExecutorAssertBinaryRejected(ColumnarCodePlanContract.Ceq(), typeof(string), typeof(string), typeof(bool))
 
     boolZero := ExecutorV3CeqBoolZeroPlan()
@@ -4638,6 +4639,43 @@ test "an executor refuses to replay a plan that mirrors plan locals" {
         executeMessage = ex.Message
     }
     assert executeMessage.Contains("type-discovery scratch and cannot be executed")
+}
+
+// A TYPED STAND-IN (#438, #439) is the scratch's load of a nested value whose type the same binding
+// set already discovered. It validates like a mirror — read without a store, never required to be read
+// again — so a scratch can type the expression around it, and like a mirror it bars replay. Only a
+// nested-value-framed scratch may hold one: an emitted plan never asks for it and is refused if it does.
+test "a typed stand-in validates in a type-discovery scratch and bars replay" {
+    scratch := new ColumnarCodePlan()
+    scratch.EnableNestedValueFrame()
+    scratch.PrepareV3()
+    root := scratch.BeginFragment(-1, 1905, 0)
+    operand := scratch.BeginFragment(root, 1906, 1)
+    scratch.AppendTypedStandIn(typeof(long))
+    scratch.CompleteFragment(operand, typeof(long))
+    scratch.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI4())
+    scratch.CompleteFragment(root, typeof(int))
+    scratch.CompleteV3(typeof(int))
+    assert scratch.HasTypedStandIn()
+    assert scratch.PlanLocalIsMirror[0]
+    assert scratch.Types[scratch.PlanLocalTypeIndices[0]] == typeof(long)
+    ColumnarCodePlanExecutor.Validate(scratch)
+
+    executeMessage := ""
+    try {
+        ExecutorRunV3ScalarPlan(scratch, typeof(int))
+    } catch ex: InvalidOperationException {
+        executeMessage = ex.Message
+    }
+    assert executeMessage.Contains("type-discovery scratch and cannot be executed")
+
+    plain := new ColumnarCodePlan()
+    plain.PrepareV3()
+    plain.BeginFragment(-1, 1907, 0)
+    assert throws InvalidOperationException {
+        plain.AppendTypedStandIn(typeof(int))
+    }
+    assert !plain.HasTypedStandIn()
 }
 
 test "managed-pointer spill locals preserve addresses and reject invalid local operations" {

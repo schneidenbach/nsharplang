@@ -91,6 +91,41 @@ func ExternalMemberRequiredBinding(
     )
 }
 
+func ExternalMemberRequiredStaticBinding(
+    lookupContext: Type,
+    memberName: string,
+    returnType: Type,
+    parameterTypes: Type[],
+    table: ColumnarStructuralTypeReferenceTable
+): ColumnarExternalInterfaceMethodBinding {
+    declaration := new ColumnarMethodOverrideDeclaration(
+        150,
+        false,
+        "Worker",
+        memberName,
+        "external",
+        new string[](0)
+    )
+    interfaces := new List<Type>()
+    interfaces.Add(lookupContext)
+    ColumnarExternalInterfaceMethodResolver.AddMatchingTargets(
+        declaration,
+        interfaces,
+        memberName,
+        returnType,
+        parameterTypes,
+        table,
+        ColumnarExternalInterfaceMethodMatch.EmptyTypeParameters()
+    )
+    completion := declaration.Complete(null, returnType, parameterTypes)
+    targets := completion.Targets
+    if targets.Length != 1 || targets[0].ExternalInterfaceBinding == null {
+        throw new InvalidOperationException("The external-member fixture did not retain one static binding.")
+    }
+    bindingObject: object? = targets[0].ExternalInterfaceBinding
+    return (ColumnarExternalInterfaceMethodBinding)bindingObject
+}
+
 // The GENERIC form: the implementation's own type parameter list, which the match unifies with the
 // slot's by position. A fixture that hands back the slot's own parameters is asking for the identity
 // substitution, which is what an implementation written against that exact slot produces.
@@ -491,7 +526,7 @@ test "external generic methods retain authoritative MVAR owner and open custom m
     additionParameters := new Type[](2)
     additionParameters[0] = typeof(int)
     additionParameters[1] = typeof(int)
-    additionBinding := ExternalMemberRequiredBinding(
+    additionBinding := ExternalMemberRequiredStaticBinding(
         additionType,
         "op_Addition",
         typeof(int),
@@ -596,7 +631,7 @@ test "external descriptors snapshot required and optional custom modifier order"
     assert StructuralImmutabilityAssertDeclaredFieldsInitOnly(typeof(ColumnarExternalMethodCustomModifierDescriptor))
 }
 
-test "external selection and completeness retain declared iteration and first Methods policy" {
+test "external selection keeps declared iteration and matches the exact source slot overload" {
     externalInterfaceUnsatisfied := ""
     voidType := ExecutorVoidType()
     noParameters := new Type[](0)
@@ -605,14 +640,14 @@ test "external selection and completeness retain declared iteration and first Me
         "Run",
         voidType,
         noParameters,
-        (MethodAttributes)454
+        (MethodAttributes)1478
     )
     right := ExternalMemberBakeInterface(
         "ExternalMemberOrderRight",
         "Run",
         voidType,
         noParameters,
-        (MethodAttributes)454
+        (MethodAttributes)1478
     )
     table := new ColumnarStructuralTypeReferenceTable()
     declaration := DeclarationPlanOverrideDeclaration("Run", "void", false)
@@ -676,6 +711,9 @@ test "external selection and completeness retain declared iteration and first Me
         out externalInterfaceUnsatisfied
     )
 
+    // The compatibility `Methods` row points at the first same-name method, whose return type does
+    // not implement the interface slot. The complete overload table still contains the exact
+    // `void Run()` implementation, which is the source member selected for interface mapping.
     firstOnly := SourceCallDefinition("ExternalMemberFirstOnly", true)
     _wrongFirst := SourceCallDefineInstance(
         firstOnly,
@@ -693,7 +731,7 @@ test "external selection and completeness retain declared iteration and first Me
         voidType,
         (MethodAttributes)6
     )
-    assert !ColumnarExternalInterfaceMethodResolver.InterfacesSatisfied(
+    assert ColumnarExternalInterfaceMethodResolver.InterfacesSatisfied(
         firstOnly,
         ExternalMemberInterfaceList(left, null),
         out externalInterfaceUnsatisfied
@@ -703,6 +741,18 @@ test "external selection and completeness retain declared iteration and first Me
     assert !ColumnarExternalInterfaceMethodResolver.InterfacesSatisfied(
         missingDefault,
         ExternalMemberInterfaceList(left, null),
+        out externalInterfaceUnsatisfied
+    )
+    defaultInterface := ExternalMemberBakeInterface(
+        "ExternalMemberDefaultMethod",
+        "Run",
+        voidType,
+        noParameters,
+        (MethodAttributes)454
+    )
+    assert ColumnarExternalInterfaceMethodResolver.InterfacesSatisfied(
+        missingDefault,
+        ExternalMemberInterfaceList(defaultInterface, null),
         out externalInterfaceUnsatisfied
     )
 

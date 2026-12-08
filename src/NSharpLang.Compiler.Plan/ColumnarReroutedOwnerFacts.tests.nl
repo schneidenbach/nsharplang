@@ -131,8 +131,10 @@ test "JSON external value identities use general catalog admission" {
     assert ColumnarTypeOfPlanner.IsSupportedType(ReroutedJsonType("System.Text.Json.JsonException"))
     assert ColumnarTypeOfPlanner.IsSupportedType(typeof(string))
     assert ColumnarTypeOfPlanner.IsSupportedType(typeof(int))
-    // This structural array guard is unchanged by admitting external identities.
-    assert !ColumnarTypeOfPlanner.IsSupportedType(typeof(JsonElement).MakeArrayType())
+    // An array of a closed non-generic external struct is admitted by the same element rule as
+    // `decimal[]` (#322); the array of a constructed generic struct is still refused.
+    assert ColumnarTypeOfPlanner.IsSupportedType(typeof(JsonElement).MakeArrayType())
+    assert !ColumnarTypeOfPlanner.IsSupportedType(typeof(KeyValuePair<string, JsonElement>).MakeArrayType())
 }
 
 // Both the SHORT and the fully-qualified spelling of each modeled external head resolve to the same

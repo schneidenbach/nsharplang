@@ -572,7 +572,7 @@ test "an assignment to a target with NO stable path records nothing" {
     harness := NullFlowDefault()
     target := new CallExpression(NfName("Get"), new List<Argument>(), null, 4, 7)
 
-    harness.Owner.UpdateNullStateAfterAssignment(target, NfNull(), BuiltInTypes.String, BuiltInTypes.Null)
+    harness.Owner.UpdateNullStateAfterAssignment(target, NfNull(), BuiltInTypes.String, BuiltInTypes.Null, AssignmentOperator.Assign, NullState.Unknown)
 
     assert !harness.Scopes.HasNullState("Get")
 }
@@ -583,7 +583,9 @@ test "assigning null records NULL for the target's path" {
         NfName("x"),
         NfNull(),
         NfNullable(BuiltInTypes.String),
-        BuiltInTypes.Null
+        BuiltInTypes.Null,
+        AssignmentOperator.Assign,
+        NullState.Unknown
     )
 
     assert harness.Scopes.NullStateOrUnknown("x") == NullState.Null
@@ -596,7 +598,9 @@ test "assigning a NEW records NOT-NULL even into a nullable target" {
         NfName("x"),
         newExpr,
         NfNullable(BuiltInTypes.String),
-        BuiltInTypes.String
+        BuiltInTypes.String,
+        AssignmentOperator.Assign,
+        NullState.Unknown
     )
 
     assert harness.Scopes.NullStateOrUnknown("x") == NullState.NotNull
@@ -608,7 +612,9 @@ test "an UNKNOWN value state falls back to the TARGET type's default, not the va
         NfName("x"),
         NfName("src"),
         NfNullable(BuiltInTypes.String),
-        BuiltInTypes.Unknown
+        BuiltInTypes.Unknown,
+        AssignmentOperator.Assign,
+        NullState.Unknown
     )
 
     assert harness.Scopes.NullStateOrUnknown("x") == NullState.MaybeNull
@@ -621,7 +627,9 @@ test "a recorded fact for the VALUE's path flows to the target" {
         NfName("x"),
         NfName("src"),
         BuiltInTypes.String,
-        BuiltInTypes.String
+        BuiltInTypes.String,
+        AssignmentOperator.Assign,
+        NullState.Unknown
     )
 
     assert harness.Scopes.NullStateOrUnknown("x") == NullState.MaybeNull
@@ -635,7 +643,9 @@ test "an assignment INVALIDATES the facts derived from the target's path" {
         NfName("box"),
         NfNull(),
         NfNullable(BuiltInTypes.String),
-        BuiltInTypes.Null
+        BuiltInTypes.Null,
+        AssignmentOperator.Assign,
+        NullState.Unknown
     )
 
     assert harness.Scopes.NullStateOrUnknown("box") == NullState.Null

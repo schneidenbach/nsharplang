@@ -1069,11 +1069,11 @@ func ColumnarStructDeclarationMetadataModifierFlagsAt(tokenKinds: int[], declara
     flags := 0
     while modifierIndex >= 0 && ParserDeclarationMemberModifierKind(tokenKinds[modifierIndex]) != 0 {
         modifierFlag := ParserDeclarationMemberModifierFlag(tokenKinds[modifierIndex])
-        // The words that reach METADATA: the four visibility words, `sealed` (128), `abstract` (64)
+        // The words that reach METADATA: visibility, `static` (16), `sealed` (128), `abstract` (64)
         // and `readonly` (512). `abstract` is here because `abstract class C` is a
         // TypeAttributes bit the CLR itself enforces — it refuses to load a type that declares an
         // abstract method without it — not merely a source-level promise the analyzer checks.
-        if modifierFlag == 1 || modifierFlag == 2 || modifierFlag == 4 || modifierFlag == 8 || modifierFlag == 64 || modifierFlag == 128 || modifierFlag == 512 {
+        if modifierFlag == 1 || modifierFlag == 2 || modifierFlag == 4 || modifierFlag == 8 || modifierFlag == 16 || modifierFlag == 64 || modifierFlag == 128 || modifierFlag == 512 {
             flags = flags | modifierFlag
         }
         modifierIndex = modifierIndex - 1
@@ -1755,7 +1755,7 @@ func TopLevelFunctionPreamblesAreValidCore(source: string, tokens: ParserDeclara
         if preceding >= 0 && tokens.Kinds[preceding] != 130 {
             if tokens.Kinds[preceding] == 4 {
                 if preceding - 1 < 0 || tokens.Kinds[preceding - 1] != 17 {
-                    if i == 0 || TopLevelExpressionBodiedFunctionEndsAt(source, tokens, count, indices.Indices[i - 1], funcIndex) == 0 {
+                    if i == 0 || TopLevelUnbracedFunctionEndsAt(source, tokens, count, indices.Indices[i - 1], funcIndex) == 0 {
                         return 0
                     }
                 }
@@ -1784,7 +1784,7 @@ func TopLevelFunctionPreamblesAreValidCore(source: string, tokens: ParserDeclara
             isAliasedFileImportHeader := headerWalk >= 0 && tokens.Kinds[headerWalk] == 4 && headerWalk - 1 >= 0 && tokens.Kinds[headerWalk - 1] == 17
 
             if headerWalk == preceding || headerWalk < 0 || (tokens.Kinds[headerWalk] != 15 && tokens.Kinds[headerWalk] != 17 && tokens.Kinds[headerWalk] != 18 && !isAliasedFileImportHeader) {
-                if i == 0 || TopLevelExpressionBodiedFunctionEndsAt(source, tokens, count, indices.Indices[i - 1], funcIndex) == 0 {
+                if i == 0 || TopLevelUnbracedFunctionEndsAt(source, tokens, count, indices.Indices[i - 1], funcIndex) == 0 {
                     return 0
                 }
             }
@@ -1802,22 +1802,25 @@ func TopLevelFunctionPreamblesAreValidCore(source: string, tokens: ParserDeclara
 // Measuring to the keyword alone made every arrow-bodied function followed by a modified one look
 // like an unterminated body; measuring to a BACKWARD-walked preamble start read the `]` of an
 // indexer body (`=> items[0]`) as an attribute group's close and declined the file the same way.
-func TopLevelExpressionBodiedFunctionEndsAt(source: string, tokens: ParserDeclarationTokenTable, count: int, funcIndex: int, nextFuncIndex: int): int {
+func TopLevelUnbracedFunctionEndsAt(source: string, tokens: ParserDeclarationTokenTable, count: int, funcIndex: int, nextFuncIndex: int): int {
     if funcIndex < 0 || funcIndex >= count || nextFuncIndex <= funcIndex || nextFuncIndex > count || tokens.Kinds[funcIndex] != 7 {
         return 0
     }
 
     signatureEnd := ParseDeclarationFunctionSignatureEndCore(source, tokens, count, funcIndex)
-    if signatureEnd < 0 || signatureEnd >= count || tokens.Kinds[signatureEnd] != 120 {
+    if signatureEnd < 0 || signatureEnd >= count {
         return 0
     }
 
-    expressionEnd := ParseDeclarationExpressionBodyEndCore(source, tokens, count, signatureEnd)
-    if expressionEnd < 0 {
+    pos := signatureEnd
+    if tokens.Kinds[signatureEnd] == 120 {
+        pos = ParseDeclarationExpressionBodyEndCore(source, tokens, count, signatureEnd)
+        if pos < 0 {
+            return 0
+        }
+    } else if !ColumnarHasNativeImportAttribute(source, tokens, funcIndex) {
         return 0
     }
-
-    pos := expressionEnd
     if pos < count && tokens.Kinds[pos] == 133 {
         pos = pos + 1
     }

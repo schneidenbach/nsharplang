@@ -123,7 +123,7 @@ class AnalyzerDefiniteAssignment {
             expressionStatement := stmt as ExpressionStatement
             if expressionStatement != null {
                 assignment := expressionStatement.Expression as AssignmentExpression
-                if assignment != null {
+                if assignment != null && assignment.Operator == AssignmentOperator.Assign {
                     memberAccess := assignment.Target as MemberAccessExpression
                     identifier := assignment.Target as IdentifierExpression
                     if memberAccess != null {
@@ -182,6 +182,10 @@ class AnalyzerDefiniteAssignment {
     // switch) and treating loop bodies conservatively (they may run zero times).
     // The squiggle lands on the offending READ of the variable.
     func CheckLocals(body: BlockStatement, declaration: FunctionDeclaration?) {
+        CheckLocalsWithParameters(body, declaration, null)
+    }
+
+    func CheckLocalsWithParameters(body: BlockStatement, declaration: FunctionDeclaration?, bodyParameters: List<Parameter>?) {
         state := new DefiniteAssignmentState()
 
         // AN `out` PARAMETER ARRIVES UNASSIGNED AND MUST LEAVE ASSIGNED. It is seeded as a CANDIDATE,
@@ -191,11 +195,15 @@ class AnalyzerDefiniteAssignment {
         anchorLine := body.Line
         anchorColumn := body.Column
         anchorLength := 1
+        parameters := bodyParameters
         if declaration != null {
             anchorLine = declaration.Line
             anchorColumn = declaration.Column
             anchorLength = Math.Max(1, declaration.Name.Length)
-            for parameter in declaration.Parameters {
+            parameters = declaration.Parameters
+        }
+        if parameters != null {
+            for parameter in parameters {
                 if parameter.Modifier == ParameterModifier.Out {
                     state.Candidates.Add(parameter.Name)
                     state.Assigned.Remove(parameter.Name)
@@ -213,8 +221,8 @@ class AnalyzerDefiniteAssignment {
         // `return` at all reaches its caller with the slot still empty, so the last exit is checked
         // too. There is no statement to point at, so the squiggle goes on the PARAMETER that was
         // never filled — the one thing on the line the reader has to change.
-        if declaration != null {
-            for parameter in declaration.Parameters {
+        if parameters != null {
+            for parameter in parameters {
                 if parameter.Modifier == ParameterModifier.Out && !state.Assigned.Contains(parameter.Name) && parameter.Line > 0 {
                     anchorLine = parameter.Line
                     anchorColumn = parameter.Column
@@ -323,18 +331,13 @@ class AnalyzerDefiniteAssignment {
             return true
         }
 
-        breakStmt := stmt as BreakStatement
-        if breakStmt != null {
-            switchBreaks := state.SwitchBreakSets
-            if switchBreaks != null {
-                switchBreaks.Add(CopyNames(state.Assigned))
-            }
-
+        if (stmt as BreakStatement) != null {
+            state.BreakPaths?.Add(state.Assigned)
             return true
         }
 
-        continueStmt := stmt as ContinueStatement
-        if continueStmt != null {
+        if (stmt as ContinueStatement) != null {
+            state.ContinuePaths?.Add(state.Assigned)
             return true
         }
 
@@ -345,8 +348,10 @@ class AnalyzerDefiniteAssignment {
 
         whileStmt := stmt as WhileStatement
         if whileStmt != null {
-            AnalyzeExpression(whileStmt.Condition, state)
+            condition := AnalyzeCondition(whileStmt.Condition, state)
+            state.Assigned = condition.WhenTrue
             AnalyzeLoopBody(whileStmt.Body, state, null)
+            state.Assigned.IntersectWith(condition.WhenFalse)
             return false
         }
 
@@ -356,11 +361,10 @@ class AnalyzerDefiniteAssignment {
                 AnalyzeStatement(forStmt.Initializer, state)
             }
 
-            if forStmt.Condition != null {
-                AnalyzeExpression(forStmt.Condition, state)
-            }
-
+            condition := AnalyzeCondition(forStmt.Condition, state)
+            state.Assigned = condition.WhenTrue
             AnalyzeLoopBody(forStmt.Body, state, forStmt.Iterator)
+            state.Assigned.IntersectWith(condition.WhenFalse)
             return false
         }
 
@@ -411,17 +415,15 @@ class AnalyzerDefiniteAssignment {
         lockStmt := stmt as LockStatement
         if lockStmt != null {
             AnalyzeExpression(lockStmt.LockObject, state)
-            AnalyzeBlock(lockStmt.Body, state)
-            return false
+            return AnalyzeBlock(lockStmt.Body, state)
         }
 
         assertStmt := stmt as AssertStatement
         if assertStmt != null {
-            AnalyzeExpression(assertStmt.Condition, state)
-            if assertStmt.Message != null {
-                AnalyzeExpression(assertStmt.Message, state)
-            }
-
+            condition := AnalyzeCondition(assertStmt.Condition, state)
+            state.Assigned = condition.WhenFalse
+            AnalyzeExpression(assertStmt.Message, state)
+            state.Assigned = condition.WhenTrue
             return false
         }
 
@@ -445,81 +447,75 @@ class AnalyzerDefiniteAssignment {
     }
 
     func AnalyzeIf(ifStmt: IfStatement, state: DefiniteAssignmentState): bool {
-        AnalyzeExpression(ifStmt.Condition, state)
+        condition := AnalyzeCondition(ifStmt.Condition, state)
 
-        beforeBranches := CopyNames(state.Assigned)
-
+        state.Assigned = CopyNames(condition.WhenTrue)
         thenAlwaysExits := AnalyzeStatement(ifStmt.ThenStatement, state)
-        afterThen := CopyNames(state.Assigned)
+        afterThen := state.Assigned
 
-        // Reset to pre-branch state for the else path.
-        state.Assigned.Clear()
-        state.Assigned.UnionWith(beforeBranches)
-
+        state.Assigned = CopyNames(condition.WhenFalse)
         elseAlwaysExits := false
-        afterElse := beforeBranches
         elseStatement := ifStmt.ElseStatement
         if elseStatement != null {
             elseAlwaysExits = AnalyzeStatement(elseStatement, state)
-            afterElse = CopyNames(state.Assigned)
         }
 
-        // Merge: a variable is assigned afterward only if it is assigned on every
-        // path that can fall through. A path that always exits contributes nothing.
-        state.Assigned.Clear()
         if thenAlwaysExits && elseAlwaysExits {
-            // Both paths exit — code after the if is unreachable; keep pre-branch state.
-            state.Assigned.UnionWith(beforeBranches)
+            state.Assigned = condition.WhenTrue
+            state.Assigned.IntersectWith(condition.WhenFalse)
             return true
         }
 
-        if thenAlwaysExits {
-            state.Assigned.UnionWith(afterElse)
-        } else if elseAlwaysExits {
-            state.Assigned.UnionWith(afterThen)
-        } else {
-            afterThen.IntersectWith(afterElse)
-            state.Assigned.UnionWith(afterThen)
+        if !thenAlwaysExits {
+            if elseAlwaysExits {
+                state.Assigned = afterThen
+            } else {
+                state.Assigned.IntersectWith(afterThen)
+            }
         }
-
         return false
     }
 
     func AnalyzeLoopBody(body: Statement, state: DefiniteAssignmentState, iterator: Expression?) {
-        // The body may execute zero times, so assignments inside it are not
-        // definite afterward. Analyze reads against a snapshot, then restore.
+        // Breaks target this loop. Continues and normal body completion reach the iterator.
         before := CopyNames(state.Assigned)
-        previousSwitchBreaks := state.SwitchBreakSets
-        state.SwitchBreakSets = null
-        AnalyzeStatement(body, state)
+        outerBreak := state.BreakPaths
+        outerContinue := state.ContinuePaths
+        state.BreakPaths = null
+        iteratorPaths := new DefiniteAssignmentJoin()
+        state.ContinuePaths = iteratorPaths
+        exits := AnalyzeStatement(body, state)
+        state.BreakPaths = outerBreak
+        state.ContinuePaths = outerContinue
         if iterator != null {
-            AnalyzeExpression(iterator, state)
+            if !exits {
+                iteratorPaths.Add(state.Assigned)
+            }
+            iteratorAssigned := iteratorPaths.Assigned
+            if iteratorAssigned != null {
+                state.Assigned = iteratorAssigned
+                AnalyzeExpression(iterator, state)
+            }
         }
 
-        state.SwitchBreakSets = previousSwitchBreaks
-        state.Assigned.Clear()
-        state.Assigned.UnionWith(before)
+        // The body may execute zero times.
+        state.Assigned = before
     }
 
     func AnalyzeSwitch(switchStmt: SwitchStatement, state: DefiniteAssignmentState): bool {
         AnalyzeExpression(switchStmt.Value, state)
-
         before := CopyNames(state.Assigned)
-        merged: HashSet<string>? = null
+        afterSwitch := new DefiniteAssignmentJoin()
+        outerBreak := state.BreakPaths
+        state.BreakPaths = afterSwitch
         hasDefault := false
-        allCasesExit := true
-        switchBreaks := new List<HashSet<string>>()
-        previousSwitchBreaks := state.SwitchBreakSets
-        state.SwitchBreakSets = switchBreaks
 
         for switchCase in switchStmt.Cases {
             if switchCase.Pattern == null {
                 hasDefault = true
             }
 
-            state.Assigned.Clear()
-            state.Assigned.UnionWith(before)
-
+            state.Assigned = CopyNames(before)
             caseExits := false
             for statement in switchCase.Statements {
                 if AnalyzeStatement(statement, state) {
@@ -527,42 +523,21 @@ class AnalyzerDefiniteAssignment {
                     break
                 }
             }
-
             if !caseExits {
-                allCasesExit = false
-                afterCase := CopyNames(state.Assigned)
-                if merged == null {
-                    merged = afterCase
-                } else {
-                    merged.IntersectWith(afterCase)
-                }
+                afterSwitch.Add(state.Assigned)
             }
         }
+        state.BreakPaths = outerBreak
 
-        state.SwitchBreakSets = previousSwitchBreaks
-        for breakAssigned in switchBreaks {
-            allCasesExit = false
-            if merged == null {
-                merged = breakAssigned
-            } else {
-                merged.IntersectWith(breakAssigned)
-            }
+        if !hasDefault {
+            afterSwitch.Add(before)
         }
-
-        state.Assigned.Clear()
-        if hasDefault && allCasesExit {
+        result := afterSwitch.Assigned
+        if result == null {
+            state.Assigned.Clear()
             return true
         }
-
-        // Without a default case, the value may fall through unmatched, so only
-        // the pre-switch assignments are guaranteed.
-        mergedResult := merged
-        if hasDefault && mergedResult != null {
-            state.Assigned.UnionWith(mergedResult)
-        } else {
-            state.Assigned.UnionWith(before)
-        }
-
+        state.Assigned = result
         return false
     }
 
@@ -611,6 +586,51 @@ class AnalyzerDefiniteAssignment {
         return tryExits && everyCatchExits && tryStmt.CatchClauses.Count > 0
     }
 
+    // In a condition, the two outcomes can each prove different assignments. Ordinary
+    // value contexts intersect them before continuing.
+    func AnalyzeCondition(expr: Expression?, state: DefiniteAssignmentState): DefiniteAssignmentCondition {
+        parenthesized := expr as ParenthesizedExpression
+        if parenthesized != null {
+            return AnalyzeCondition(parenthesized.Inner, state)
+        }
+        unary := expr as UnaryExpression
+        if unary != null && unary.Operator == UnaryOperator.Not {
+            inverted := AnalyzeCondition(unary.Operand, state)
+            return new DefiniteAssignmentCondition(inverted.WhenFalse, inverted.WhenTrue)
+        }
+        binary := expr as BinaryExpression
+        if binary != null && (binary.Operator == BinaryOperator.And || binary.Operator == BinaryOperator.Or) {
+            isAnd := binary.Operator == BinaryOperator.And
+            if AnalyzerStatementTermination.IsConstantTrueCondition(binary.Left) {
+                if isAnd {
+                    return AnalyzeCondition(binary.Right, state)
+                }
+                return new DefiniteAssignmentCondition(CopyNames(state.Assigned), CopyNames(state.Assigned))
+            }
+            if AnalyzerStatementTermination.IsConstantFalseCondition(binary.Left) {
+                if !isAnd {
+                    return AnalyzeCondition(binary.Right, state)
+                }
+                return new DefiniteAssignmentCondition(CopyNames(state.Assigned), CopyNames(state.Assigned))
+            }
+            left := AnalyzeCondition(binary.Left, state)
+            if isAnd {
+                state.Assigned = CopyNames(left.WhenTrue)
+                andRight := AnalyzeCondition(binary.Right, state)
+                andRight.WhenFalse.IntersectWith(left.WhenFalse)
+                return andRight
+            }
+
+            state.Assigned = CopyNames(left.WhenFalse)
+            right := AnalyzeCondition(binary.Right, state)
+            right.WhenTrue.IntersectWith(left.WhenTrue)
+            return right
+        }
+
+        AnalyzeExpression(expr, state)
+        return new DefiniteAssignmentCondition(CopyNames(state.Assigned), CopyNames(state.Assigned))
+    }
+
     // THE READ WALK, and it is pure recursion over the tree. It asks no type question, declares no
     // symbol and re-enters no other analysis: every arm either recurses into a child, records an
     // assignment, or reports. The two arms that are NOT recursion are the ones that matter — an
@@ -650,8 +670,20 @@ class AnalyzerDefiniteAssignment {
 
         binary := expr as BinaryExpression
         if binary != null {
-            AnalyzeExpression(binary.Left, state)
-            AnalyzeExpression(binary.Right, state)
+            if binary.Operator == BinaryOperator.And || binary.Operator == BinaryOperator.Or {
+                condition := AnalyzeCondition(binary, state)
+                state.Assigned = condition.WhenTrue
+                state.Assigned.IntersectWith(condition.WhenFalse)
+            } else {
+                AnalyzeExpression(binary.Left, state)
+                if binary.Operator == BinaryOperator.NullCoalesce {
+                    skipRight := CopyNames(state.Assigned)
+                    AnalyzeExpression(binary.Right, state)
+                    state.Assigned.IntersectWith(skipRight)
+                } else {
+                    AnalyzeExpression(binary.Right, state)
+                }
+            }
             return
         }
 
@@ -676,31 +708,37 @@ class AnalyzerDefiniteAssignment {
 
         call := expr as CallExpression
         if call != null {
-            // CALLING A LOCAL FUNCTION READS WHAT ITS BODY READS, and the question is asked HERE
-            // rather than in the body: the same body is legal after the variable is assigned and
-            // illegal before it, so the call is what is wrong. The sub-walk is driven from this arm
-            // because `AnalyzerLocalFunctionCaptures` cannot be handed this owner — the class is at
-            // the columnar front end's per-class member ceiling and a bare `this` declines it.
+            AnalyzeExpression(call.Callee, state)
+            for argument in call.Arguments {
+                outTarget := argument.Value as IdentifierExpression
+                if argument.Modifier != ArgumentModifier.Out || outTarget == null {
+                    AnalyzeExpression(argument.Value, state)
+                }
+            }
+
+            // The callee runs after its arguments are evaluated. Its body reads any captured
+            // locals at this point, before out-argument assignments are guaranteed to the caller.
             localCallee := call.Callee as IdentifierExpression
             if localCallee != null {
-                capturedBody := AnalyzerLocalFunctionCaptures.BodyToRead(localCallee.Name, state)
-                if capturedBody != null {
+                capturedFunction := AnalyzerLocalFunctionCaptures.FunctionToRead(localCallee.Name, state)
+                if capturedFunction != null {
                     state.Active.Add(localCallee.Name)
-                    capturedReads := AnalyzerLocalFunctionCaptures.BeginRead(state)
-                    AnalyzeBlock(capturedBody, capturedReads)
+                    capturedReads := AnalyzerLocalFunctionCaptures.BeginRead(state, capturedFunction.Parameters)
+                    capturedBody := capturedFunction.Body
+                    if capturedBody != null {
+                        AnalyzeBlock(capturedBody, capturedReads)
+                    } else {
+                        AnalyzeExpression(capturedFunction.ExpressionBody, capturedReads)
+                    }
                     state.Active.Remove(localCallee.Name)
                     AnalyzerLocalFunctionCaptures.ReportUnassignedReads(diagnosticsValue, capturedReads, localCallee.Name, localCallee, state)
                 }
             }
 
-            AnalyzeExpression(call.Callee, state)
             for argument in call.Arguments {
-                // out arguments assign the target rather than reading it.
                 outTarget := argument.Value as IdentifierExpression
                 if argument.Modifier == ArgumentModifier.Out && outTarget != null {
                     state.Assigned.Add(outTarget.Name)
-                } else {
-                    AnalyzeExpression(argument.Value, state)
                 }
             }
 
@@ -709,9 +747,46 @@ class AnalyzerDefiniteAssignment {
 
         ternary := expr as TernaryExpression
         if ternary != null {
-            AnalyzeExpression(ternary.Condition, state)
+            if AnalyzerStatementTermination.IsConstantTrueCondition(ternary.Condition) {
+                AnalyzeExpression(ternary.ThenExpression, state)
+                return
+            }
+            if AnalyzerStatementTermination.IsConstantFalseCondition(ternary.Condition) {
+                AnalyzeExpression(ternary.ElseExpression, state)
+                return
+            }
+            condition := AnalyzeCondition(ternary.Condition, state)
+            state.Assigned = condition.WhenTrue
             AnalyzeExpression(ternary.ThenExpression, state)
+            thenAssigned := state.Assigned
+            state.Assigned = condition.WhenFalse
             AnalyzeExpression(ternary.ElseExpression, state)
+            state.Assigned.IntersectWith(thenAssigned)
+            return
+        }
+
+        matchExpr := expr as MatchExpression
+        if matchExpr != null {
+            AnalyzeExpression(matchExpr.Value, state)
+            before := state.Assigned
+            afterMatch := new DefiniteAssignmentJoin()
+            for arm in matchExpr.Cases {
+                state.Assigned = CopyNames(before)
+                guard := AnalyzeCondition(arm.Guard, state)
+                state.Assigned = guard.WhenTrue
+                AnalyzeExpression(arm.Expression, state)
+                afterMatch.Add(state.Assigned)
+            }
+            state.Assigned = afterMatch.Assigned ?? before
+            return
+        }
+
+        objectInitializer := expr as ObjectInitializerExpression
+        if objectInitializer != null {
+            for property in objectInitializer.Properties {
+                AnalyzeExpression(property.IndexExpression, state)
+                AnalyzeExpression(property.Value, state)
+            }
             return
         }
 
@@ -821,10 +896,7 @@ class AnalyzerDefiniteAssignment {
             AnalyzeExpression(newExpr.ArrayLengthExpression, state)
             initializer := newExpr.Initializer
             if initializer != null {
-                for property in initializer.Properties {
-                    AnalyzeExpression(property.IndexExpression, state)
-                    AnalyzeExpression(property.Value, state)
-                }
+                AnalyzeExpression(initializer, state)
             }
 
             return

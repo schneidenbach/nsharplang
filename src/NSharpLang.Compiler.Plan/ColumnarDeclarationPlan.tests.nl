@@ -9,6 +9,10 @@ import System.Runtime.InteropServices
 import NSharpLang.Compiler
 
 func DeclarationPlanEmptyProgramInput(source: string, enums: IReadOnlyList<ColumnarEnumInput>): ColumnarProgramInput {
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-omit-default-free-instance-static); this
+    // spelling waits only on the pinned seed and can be collapsed to call omitting a defaulted parameter
+    // (free, instance, static; constructor: S-omit-default-ctor-local) at the next reseed.
+    //
     // Every argument is spelled: omitting a defaulted parameter of a STATIC method declines emission
     // (§2.1), and only a constructor's trailing default may be left off.
     return ColumnarProgramInput.CreateSingleSource(
@@ -191,9 +195,9 @@ test "the typedef rows publish the interface word and BOTH halves of the nested-
     // only static initialization is its field initializers, exactly the C# condition for the bit.
     assert ColumnarDeclarationPlanner.BeforeFieldInitTypeAttribute() == 1048576
     assert ColumnarDeclarationPlanner.StructTypeAttributesFor(true, false, false, 0) == 1048577
-    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, false, 0) == 1048833
+    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, false, 0) == 1048841
     assert ColumnarDeclarationPlanner.StructTypeAttributesFor(true, false, true, 2) == 1048578
-    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, true, 2) == 1048834
+    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, true, 2) == 1048842
     // And a nested type never acquires Public by accident, whatever its visibility word.
     assert ColumnarDeclarationPlanner.StructTypeAttributesFor(true, false, true, 4) == 1048580
 }
@@ -222,7 +226,7 @@ test "the typedef rows preserve explicit sealed on top-level and nested referenc
     assert rows.StructTypeAttributes[2] == 1048835
     assert rows.StructTypeAttributes[3] == 1048835
     assert rows.StructTypeAttributes[4] == 1048577
-    assert rows.StructTypeAttributes[5] == 1048833
+    assert rows.StructTypeAttributes[5] == 1048841
 }
 
 test "the typedef rows resolve every declared type name and select its attribute word" {
@@ -243,7 +247,7 @@ test "the typedef rows resolve every declared type name and select its attribute
     assert rows.StructExactNames[0] == "Demo.Product"
     assert rows.StructTypeAttributes[0] == 1048577
     assert rows.StructExactNames[1] == "Demo.Point"
-    assert rows.StructTypeAttributes[1] == 1048833
+    assert rows.StructTypeAttributes[1] == 1048841
     // A top-level type carries the EMPTY enclosing name, which is what the executor branches on.
     assert rows.StructEnclosingExactNames[0].Length == 0
     assert rows.StructEnclosingExactNames[1].Length == 0
@@ -684,6 +688,10 @@ test "the method rows carry a word per struct method, per interface member and p
 // `emit.local.initializer` -- a cast-of-null local initializer is off the columnar surface -- while
 // `null` in an ARGUMENT position for a nullable parameter is fine. Measured, not guessed: the estate
 // refused the first spelling.
+//
+// #468: fixed on the tip (3a699b89c, triage C-cast-null-local); this spelling waits only on the
+// pinned seed and can be collapsed to one `setter := (ColumnarFunctionInput?)null` local at the next
+// reseed.
 func DeclarationPlanPropertyInput(name: string, isStatic: bool, withSetter: bool): ColumnarPropertyInput {
     if withSetter {
         return new ColumnarPropertyInput(
@@ -1371,7 +1379,7 @@ test "an abstract class carries the Abstract typedef bit and a value type never 
     assert ColumnarDeclarationPlanner.StructTypeAttributesFor(true, false, true, true, 2) == 1048706
 
     // A value type is Sealed by construction and can never be abstract, so the flag is ignored.
-    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, true, false, 0) == 1048833
+    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, true, false, 0) == 1048841
 
     // The four-argument overload is the same call with `abstract` off, so nothing that does not say
     // `abstract` changes shape.
@@ -1435,6 +1443,8 @@ test "the planner finds the first CLR type identity a program declares twice, ac
 
     // One identity, two keywords, two files: the CLR has one type table. (The struct carries a
     // field because the program builder declines an empty struct at `parse.struct`.)
+    // #468: fixed on the tip (6667ba9c7, triage C-empty-struct); the field waits only on the pinned
+    // seed and can be dropped (`struct Widget {\n}\n`) at the next reseed.
     twice := DeclarationPlanMultiFileProgram(["X", "X"], ["class Widget {\n}\n", "struct Widget {\n    Count: int\n}\n"])
     assert ColumnarDeclarationPlanner.TryFindDuplicateTypeDeclaration(twice, out typeName, out namespaceName)
     assert typeName == "Widget"

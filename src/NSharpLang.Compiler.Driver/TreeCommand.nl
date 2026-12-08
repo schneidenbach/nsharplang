@@ -97,7 +97,10 @@ class TreeCommand {
 
             return 0
         } catch ex: Exception {
-            return Error(TreeCommandKernels.GetTreeFailedMessage(ex.Message), outputMode, projectRoot)
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return Error(TreeCommandKernels.GetTreeFailedMessage(CompilerFault.CommandFailureText(ex)), outputMode, projectRoot)
         }
     }
 

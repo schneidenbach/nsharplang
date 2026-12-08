@@ -91,6 +91,15 @@ func PrimitiveBinaryExecuteParameters(
     )
 }
 
+test "primitive binary admission distinguishes adjacent nodes across the old depth stride" {
+    literal := ColumnarExpressionNodeKind.IntLiteralExpression
+    binary := ColumnarExpressionNodeKind.BinaryExpression
+    nodes := new ColumnarNodeTable([literal, binary, literal, literal], [0, 1, 0, 2], [1, 1, 1, 1], [0, 0, 0, 0], [0, 2, 0, 0], [2, 3])
+    bindings := ColumnarRangePlannerEmptyBindings()
+    assert !ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, "1+2", 0, 256, bindings)
+    assert ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, "1+2", 1, 0, bindings)
+}
+
 test "primitive binary planner owns and executes every retained primitive addition family" {
     intPlan := PrimitiveBinaryPlan(
         "20 + 22",
@@ -1582,6 +1591,73 @@ test "primitive binary planner owns numeric and Boolean equality" {
     ) == "True"
 }
 
+test "primitive binary planner compares exact enum values" {
+    enumType := typeof(ColumnarRangePlannerProbeEnum)
+    one := Enum.ToObject(enumType, 1)
+    four := Enum.ToObject(enumType, 4)
+
+    equalPlan := PrimitiveBinaryPlan("left == right", PrimitiveBinaryParameterBindings(enumType))
+    assert PrimitiveBinaryExecuteParameters(
+        equalPlan,
+        typeof(bool),
+        enumType,
+        enumType,
+        one,
+        one
+    ) == "True"
+
+    notEqualPlan := PrimitiveBinaryPlan("left != right", PrimitiveBinaryParameterBindings(enumType))
+    assert PrimitiveBinaryExecuteParameters(
+        notEqualPlan,
+        typeof(bool),
+        enumType,
+        enumType,
+        one,
+        four
+    ) == "True"
+}
+
+test "primitive binary planner admits reference equality against null" {
+    bindings := ColumnarRangePlannerEmptyBindings()
+    ColumnarRangePlannerAddParameter(bindings, "value", 0, typeof(object))
+
+    notNullPlan := PrimitiveBinaryPlan("value != null", bindings)
+    assert notNullPlan.ResultType == typeof(bool)
+    assert PrimitiveBinaryExecuteOneParameter(
+        notNullPlan,
+        typeof(bool),
+        typeof(object),
+        "present"
+    ) == "True"
+
+    nullPlan := PrimitiveBinaryPlan("value == null", bindings)
+    assert nullPlan.ResultType == typeof(bool)
+    assert PrimitiveBinaryExecuteOneParameter(
+        nullPlan,
+        typeof(bool),
+        typeof(object),
+        null
+    ) == "True"
+
+    stringBindings := ColumnarRangePlannerEmptyBindings()
+    ColumnarRangePlannerAddParameter(stringBindings, "value", 0, typeof(string))
+    stringNotNullPlan := PrimitiveBinaryPlan("value != null", stringBindings)
+    assert PrimitiveBinaryExecuteOneParameter(
+        stringNotNullPlan,
+        typeof(bool),
+        typeof(string),
+        "present"
+    ) == "True"
+
+    stringNullPlan := PrimitiveBinaryPlan("value == null", stringBindings)
+    assert PrimitiveBinaryExecuteOneParameter(
+        stringNullPlan,
+        typeof(bool),
+        typeof(string),
+        null
+    ) == "True"
+}
+
 // STRING EQUALITY IS VALUE EQUALITY, and the plan path had no arm for it at all: the pair declined,
 // and every consumer that PLANS rather than emitting directly went down with it — `name == "a"`
 // inside a `func*` reported `emit.iterator.unsupported-shape: an iterator body expression (node kind
@@ -2748,15 +2824,43 @@ test "primitive binary planner owns bitwise and or xor over ONE enum and KEEPS t
         PrimitiveBinaryPairBindings(probe, typeof(int))
     )
 
-    // The ordering, arithmetic and shift families are UNCHANGED: only and/or/xor grew an enum arm.
+    // C# defines no E + E, so two enums never add.
     PrimitiveBinaryDeclines(
         "left + right",
         PrimitiveBinaryParameterBindings(probe)
     )
-    PrimitiveBinaryDeclines(
+
+    // Ordering over ONE enum compares the underlying values and answers bool.
+    lessPlan := PrimitiveBinaryPlan(
         "left < right",
         PrimitiveBinaryParameterBindings(probe)
     )
+    assert lessPlan.ResultType == typeof(bool)
+    assert PrimitiveBinaryExecuteParameters(
+        lessPlan,
+        typeof(bool),
+        probe,
+        probe,
+        ColumnarRangePlannerProbeEnum.One,
+        ColumnarRangePlannerProbeEnum.Four
+    ) == "True"
+
+    // E - E is the distance in the underlying type.
+    distancePlan := PrimitiveBinaryPlan(
+        "left - right",
+        PrimitiveBinaryParameterBindings(probe)
+    )
+    assert distancePlan.ResultType == typeof(int)
+    assert PrimitiveBinaryExecuteParameters(
+        distancePlan,
+        typeof(int),
+        probe,
+        probe,
+        ColumnarRangePlannerProbeEnum.One,
+        ColumnarRangePlannerProbeEnum.Four
+    ) == "-3"
+
+    // Shifts stay integral-only.
     PrimitiveBinaryDeclines(
         "left << right",
         PrimitiveBinaryPairBindings(probe, typeof(int))

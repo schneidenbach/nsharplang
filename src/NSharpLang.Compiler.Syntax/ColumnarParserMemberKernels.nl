@@ -1,5 +1,6 @@
 import System
 import System.Text
+import NSharpLang.Compiler
 
 
 // MEMBERS: interface and enum declarations, the declaration name, namespace and type-span readers,
@@ -1097,57 +1098,45 @@ func ParseDeclarationFunctionSignatureEndCore(source: string, tokens: ParserDecl
     return signatureResult.Values[6]
 }
 
-func ColumnarStructLibraryImportAttributeSpanCore(source: string, tokens: ParserDeclarationTokenTable, memberStart: int, result: ParserDeclarationResultTable): int {
+func ColumnarNativeImportAttributeSpan(source: string, tokens: ParserDeclarationTokenTable, declarationIndex: int, result: ParserDeclarationResultTable): int {
     if result.Values.Length < 2 {
         return 0
     }
 
     result.Values[0] = -1
     result.Values[1] = -1
-    scan := memberStart - 1
-    while scan >= 0 && ParserDeclarationMemberModifierKind(tokens.Kinds[scan]) != 0 {
-        scan = scan - 1
-    }
-
-    if scan < 0 || tokens.Kinds[scan] != 132 {
-        return 0
-    }
-
-    attributeEnd := tokens.Starts[scan] + tokens.ValueLengths[scan]
-    closeIndex := scan
-    depth := 1
-    scan = scan - 1
-    while scan >= 0 {
-        if tokens.Kinds[scan] == 132 {
-            depth = depth + 1
-        } else if tokens.Kinds[scan] == 131 {
-            depth = depth - 1
-            if depth == 0 {
-                attributeStart := tokens.Starts[scan]
-                if attributeStart < 0 || attributeEnd < attributeStart || attributeEnd > source.Length {
-                    return 0
-                }
-
-                attributeText := source.Substring(attributeStart, attributeEnd - attributeStart)
-                if attributeText.IndexOf("LibraryImport", StringComparison.Ordinal) >= 0 {
-                    result.Values[0] = scan
-                    result.Values[1] = closeIndex
-                    return 1
-                }
-
-                return 0
-            }
+    scan := TopLevelFunctionPreamblePreviousToken(tokens, declarationIndex - 1) + 1
+    while scan < declarationIndex {
+        if tokens.Kinds[scan] != (int)TokenType.LeftBracket {
+            scan += 1
+            continue
         }
 
-        scan = scan - 1
-    }
+        close := ParserDeclarationAttributeGroupClose(tokens, declarationIndex, scan)
+        if close < 0 {
+            return 0
+        }
+        nameEnd := scan + 1
+        name := ""
+        while nameEnd < close && (tokens.Kinds[nameEnd] == (int)TokenType.Identifier || tokens.Kinds[nameEnd] == (int)TokenType.Dot) {
+            name += source.Substring(tokens.Starts[nameEnd], tokens.ValueLengths[nameEnd])
+            nameEnd += 1
+        }
 
+        kind := NativeImportAttributeNames.Kind(name)
+        if kind != 0 {
+            result.Values[0] = nameEnd
+            result.Values[1] = close
+            return kind
+        }
+        scan = close + 1
+    }
     return 0
 }
 
-func ColumnarStructMethodHasLibraryImportAttribute(source: string, tokens: ParserDeclarationTokenTable, memberStart: int): bool {
-    spanResult := new ParserDeclarationResultTable(new int[](2))
-    return ColumnarStructLibraryImportAttributeSpanCore(source, tokens, memberStart, spanResult) == 1
+func ColumnarHasNativeImportAttribute(source: string, tokens: ParserDeclarationTokenTable, declarationIndex: int): bool {
+    span := new ParserDeclarationResultTable(new int[](2))
+    return ColumnarNativeImportAttributeSpan(source, tokens, declarationIndex, span) != 0
 }
 
 func ColumnarTokenTextEquals(source: string, tokens: ParserDeclarationTokenTable, index: int, text: string): bool {
@@ -1166,90 +1155,55 @@ func ColumnarTokenTextEquals(source: string, tokens: ParserDeclarationTokenTable
     return source.Substring(tokens.Starts[index], tokens.ValueLengths[index]) == text
 }
 
-func DecodeColumnarAttributeStringToken(source: string, tokens: ParserDeclarationTokenTable, index: int): string {
-    if index < 0 || index >= tokens.Kinds.Length || tokens.Kinds[index] != 4 {
-        return ""
-    }
-
-    start := tokens.Starts[index]
-    length := tokens.ValueLengths[index]
-    if start < 0 || length <= 0 || start + length > source.Length {
-        return ""
-    }
-
-    if length >= 2 && source[start] == '"' && source[start + length - 1] == '"' {
-        return source.Substring(start + 1, length - 2)
-    }
-
-    return source.Substring(start, length)
-}
-
 func ParseColumnarNativeImportInfoInto(source: string, tokenKinds: int[], tokenStarts: int[], tokenValueLengths: int[], count: int, memberStart: int, methodName: string, outTexts: string[]): int {
     if outTexts.Length < 2 {
         return -1
     }
 
     tokens := new ParserDeclarationTokenTable(tokenKinds, tokenStarts, tokenValueLengths)
-    spanResult := new ParserDeclarationResultTable(new int[](2))
-    if ColumnarStructLibraryImportAttributeSpanCore(source, tokens, memberStart, spanResult) != 1 {
+    span := new ParserDeclarationResultTable(new int[](2))
+    if ColumnarNativeImportAttributeSpan(source, tokens, memberStart, span) == 0 {
+        return -1
+    }
+    open := span.Values[0]
+    close := span.Values[1] - 1
+    if open + 1 >= close || close >= count || tokenKinds[open] != (int)TokenType.LeftParen || tokenKinds[close] != (int)TokenType.RightParen {
         return -1
     }
 
-    openIndex := spanResult.Values[0]
-    closeIndex := spanResult.Values[1]
-    if openIndex < 0 || closeIndex <= openIndex || closeIndex >= count {
-        return -1
-    }
-
-    scan := openIndex + 1
-    while scan < closeIndex && !ColumnarTokenTextEquals(source, tokens, scan, "LibraryImport") {
-        scan = scan + 1
-    }
-
-    if scan >= closeIndex {
-        return -1
-    }
-
-    scan = scan + 1
-
-    if scan >= closeIndex || tokenKinds[scan] != 127 {
-        return -1
-    }
-
-    scan = scan + 1
-
-    if scan >= closeIndex || tokenKinds[scan] != 4 {
-        return -1
-    }
-
-    libraryName := DecodeColumnarAttributeStringToken(source, tokens, scan)
-    if libraryName == "" {
-        return -1
-    }
-
-    entryPointName := methodName
-    scan = scan + 1
-
-    if scan < closeIndex && tokenKinds[scan] == 134 {
-        scan = scan + 1
-        if scan + 2 >= closeIndex || !ColumnarTokenTextEquals(source, tokens, scan, "EntryPoint") || tokenKinds[scan + 1] != 93 || tokenKinds[scan + 2] != 4 {
-            return -1
+    library := ""
+    entryPoint := methodName
+    start := open + 1
+    scan := start
+    depth := 0
+    while scan <= close {
+        kind := tokenKinds[scan]
+        if scan == close || (depth == 0 && kind == (int)TokenType.Comma) {
+            argument: ColumnarAttributeArgumentSyntax = null
+            if !ColumnarAttributeArgumentReader.TryRead(source, tokens, start, scan, out argument) {
+                return -1
+            }
+            if argument.Value.Kind == ColumnarAttributeArgumentKind.StringLiteral {
+                if argument.Name == "EntryPoint" && !argument.IsConstructorNamed {
+                    entryPoint = argument.Value.Text
+                } else if start == open + 1 && (argument.Name == null || argument.IsConstructorNamed) {
+                    library = argument.Value.Text
+                }
+            }
+            start = scan + 1
+        } else if kind == (int)TokenType.LeftParen || kind == (int)TokenType.LeftBracket {
+            depth += 1
+        } else if kind == (int)TokenType.RightParen || kind == (int)TokenType.RightBracket {
+            depth -= 1
         }
-
-        entryPointName = DecodeColumnarAttributeStringToken(source, tokens, scan + 2)
-        if entryPointName == "" {
-            return -1
-        }
-
-        scan = scan + 3
+        scan += 1
     }
 
-    if scan >= closeIndex || tokenKinds[scan] != 128 {
+    if library == "" || entryPoint == "" {
         return -1
     }
-
-    outTexts[0] = libraryName
-    outTexts[1] = entryPointName
+    outTexts[0] = library
+    outTexts[1] = entryPoint
     return 1
 }
 
@@ -1844,7 +1798,8 @@ func ParseDeclarationMemberFieldModifierWord(memberModifiers: ParserDeclarationR
     return fieldModifierFlags
 }
 
-// The `required` / `init` words as the PROPERTY column's own two bits (8 and 16). A property row
+// The `required` / `init` words as the PROPERTY column's own two bits (8 and 16), and the inheritance
+// words as bits 32-256. A property row
 // packs its prefix differently from a field row — its word is small and its meanings are its own —
 // so the translation from the shared modifier word lives beside the packing that uses it.
 func ParseDeclarationMemberPropertyModifierBits(memberModifiers: ParserDeclarationResultTable): int {
@@ -1854,6 +1809,20 @@ func ParseDeclarationMemberPropertyModifierBits(memberModifiers: ParserDeclarati
     }
     if (memberModifiers.Values[2] & 16384) != 0 {
         bits = bits | 16
+    }
+    // Bits 5-8: `virtual`, `abstract`, `override` and `sealed`. A written property's accessors are
+    // methods, so the three inheritance words give them slots exactly as they do a `func`'s.
+    if (memberModifiers.Values[2] & 32) != 0 {
+        bits = bits | 32
+    }
+    if (memberModifiers.Values[2] & 64) != 0 {
+        bits = bits | 64
+    }
+    if (memberModifiers.Values[2] & 65536) != 0 {
+        bits = bits | 128
+    }
+    if (memberModifiers.Values[2] & 128) != 0 {
+        bits = bits | 256
     }
 
     return bits

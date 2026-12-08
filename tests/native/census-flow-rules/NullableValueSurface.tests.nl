@@ -141,3 +141,11 @@ test "`GetHashCode` and `Equals` are the nullable's too, and answer for the abse
     assert !MatchesBoxed(5, boxed)
     assert !MatchesBoxed(null, boxed)
 }
+
+test "null comparisons still work after flow proves a nullable value is present" {
+    assert CompareAssignedNullable()
+}
+
+test "lifted compound assignment leaves an absent nullable value absent" {
+    assert !CompoundNullableHasValue()
+}

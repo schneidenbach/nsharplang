@@ -31,7 +31,7 @@ class Vector2D {
         return !(a == b)
     }
 
-    func ToString(): string {
+    override func ToString(): string {
         return $"({X}, {Y})"
     }
 }
