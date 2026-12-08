@@ -174,7 +174,9 @@ class ColumnarNullableMetadata {
         // `int?` IS `Nullable<int>` IN METADATA AND `int?` IN SOURCE, so the `?` that was just
         // stripped IS the shell rather than an annotation, and the underlying type is the whole
         // remaining text rather than a written type argument. A source that spells `Nullable<int>`
-        // out reaches the same place with a real argument list, so both spellings are read.
+        // out reaches the same place with a real argument list, so both spellings are read. Per
+        // Roslyn / ECMA-335 nullability metadata, `Nullable<T>` itself consumes NO flag slot; only
+        // its underlying type `T` contributes flags (if any).
         if IsNullableValueTypeShape(effective) {
             if arguments.Length != 1 {
                 return false
@@ -186,7 +188,6 @@ class ColumnarNullableMetadata {
                 underlyingText = spelledArguments[0]
             }
 
-            flags.Add(ColumnarNullableMetadata.Oblivious)
             return TryCollect(arguments[0], underlyingText, flags, depth + 1)
         }
 

@@ -1,7 +1,6 @@
 namespace NSharpLang.Compiler.Columnar
 
 import System
-import System.Globalization
 import System.Reflection
 import System.Reflection.Emit
 
@@ -91,7 +90,7 @@ class ColumnarParameterDefaultEmitter {
             return false
         }
 
-        parameter.SetCustomAttribute(new CustomAttributeBuilder(readOnlyCtor, new object[](0)))
+        parameter.SetCustomAttribute(readOnlyCtor, ColumnarAttributeBlobs.NoArgument())
         return true
     }
 
@@ -281,13 +280,7 @@ class ColumnarParameterDefaultEmitter {
             return true
         }
 
-        if !(parameterType is TypeBuilder) && !(parameterType is EnumBuilder) && parameterType.IsEnum && string.Equals(Enum.GetUnderlyingType(parameterType).FullName, "System.Int32", StringComparison.Ordinal) && string.Equals(parameterType.Name, enumTypeName, StringComparison.Ordinal) && Enum.IsDefined(parameterType, memberName) {
-            value = Convert.ToInt32(Enum.Parse(parameterType, memberName), CultureInfo.InvariantCulture)
-            return true
-        }
-
-        if !(parameterType is TypeBuilder) && !(parameterType is EnumBuilder) && parameterType.IsEnum && string.Equals(Enum.GetUnderlyingType(parameterType).FullName, "System.Int32", StringComparison.Ordinal) && string.Equals(parameterType.FullName, enumTypeName, StringComparison.Ordinal) && Enum.IsDefined(parameterType, memberName) {
-            value = Convert.ToInt32(Enum.Parse(parameterType, memberName), CultureInfo.InvariantCulture)
+        if !(parameterType is TypeBuilder) && !(parameterType is EnumBuilder) && parameterType.IsEnum && (string.Equals(parameterType.Name, enumTypeName, StringComparison.Ordinal) || string.Equals(parameterType.FullName, enumTypeName, StringComparison.Ordinal)) && TypeInfoIdentityFacts.TryGetInt32EnumMemberValue(parameterType, memberName, out value) {
             return true
         }
         return false

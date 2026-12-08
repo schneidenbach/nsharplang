@@ -1454,7 +1454,7 @@ class ColumnarRuntimeGenericMethodResolver {
     }
 
     static func IsNullableValueType(candidate: Type): bool {
-        return Nullable.GetUnderlyingType(candidate) != null
+        return ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(candidate) != null
     }
 
     // Whether `argument` converts to the constraint type by an identity, reference or boxing

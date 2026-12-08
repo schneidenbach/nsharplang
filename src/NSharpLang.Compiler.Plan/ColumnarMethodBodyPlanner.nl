@@ -233,6 +233,13 @@ class ColumnarMethodBodyPlanner {
             return ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 1))
         }
 
+        if kind == ColumnarStatementNodeKind.UsingStatement || kind == ColumnarStatementNodeKind.AwaitUsingStatement {
+            if nodes.ChildCount(node) == 2 {
+                return ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 1))
+            }
+            return false
+        }
+
         if kind == ColumnarStatementNodeKind.TryStatement {
             if ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 0)) {
                 return true
@@ -301,7 +308,11 @@ class ColumnarMethodBodyPlanner {
             throw new InvalidOperationException("Columnar return-statement search received an invalid node index.")
         }
 
-        if nodes.Kind(node) == ColumnarStatementNodeKind.ReturnStatement {
+        kind := nodes.Kind(node)
+        if ColumnarLambdaNodeFacts.IsLambda(kind) || kind == ColumnarStatementNodeKind.LocalFunctionDeclaration {
+            return false
+        }
+        if kind == ColumnarStatementNodeKind.ReturnStatement {
             return true
         }
         n := 0
@@ -326,7 +337,11 @@ class ColumnarMethodBodyPlanner {
             throw new InvalidOperationException("Columnar return-statement search received an invalid node index.")
         }
 
-        if nodes.Kind(node) == ColumnarStatementNodeKind.ReturnStatement && nodes.ChildCount(node) != 0 {
+        kind := nodes.Kind(node)
+        if ColumnarLambdaNodeFacts.IsLambda(kind) || kind == ColumnarStatementNodeKind.LocalFunctionDeclaration {
+            return false
+        }
+        if kind == ColumnarStatementNodeKind.ReturnStatement && nodes.ChildCount(node) != 0 {
             return true
         }
         n := 0

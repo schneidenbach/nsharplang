@@ -1291,11 +1291,11 @@ class ColumnarDeclarationPlanner {
             while member < propertyCount {
                 property := properties[member]
                 if property.IsStatic {
-                    propertyWords[member] = StaticAccessorAttributes()
+                    propertyWords[member] = MethodVisibilityAttributes(property.Name, property.VisibilityModifierFlags) | StaticMethodAttribute() | HideBySigMethodAttribute() | SpecialNameMethodAttribute()
                 } else if ExplicitInterfaceMemberFacts.IsExplicitMemberName(property.Name) {
                     propertyWords[member] = ExplicitInterfaceAccessorAttributes()
                 } else {
-                    propertyWords[member] = InstanceAccessorAttributes()
+                    propertyWords[member] = MethodVisibilityAttributes(property.Name, property.VisibilityModifierFlags) | HideBySigMethodAttribute() | SpecialNameMethodAttribute()
                 }
                 propertyGetters[member] = PropertyGetterName(property.Name)
                 propertySetters[member] = PropertySetterName(property.Name)
@@ -1929,7 +1929,7 @@ class ColumnarDeclarationPlanner {
             interfaceNames[index] = program.ExactInterfaceTypeName(iface)
             // The SIMPLE name decides, not the namespace-qualified one: a package's own name is not part
             // of the question "did this package export this".
-            interfaceAttributes[index] = InterfaceTypeAttributes(ColumnarStructInput.TopLevelVisibilityFor(iface.Name, 0))
+            interfaceAttributes[index] = InterfaceTypeAttributes(ColumnarStructInput.TopLevelVisibilityFor(iface.Name, iface.VisibilityModifierFlags))
             index = index + 1
         }
 
@@ -1987,7 +1987,7 @@ class ColumnarDeclarationPlanner {
             input := enums[index]
             exactNames[index] = program.ExactTypeNameForFile(input.Name, input.SourceFileId)
             isStringBacked[index] = input.IsStringBacked
-            enumVisibility := ColumnarStructInput.TopLevelVisibilityFor(input.Name, 0)
+            enumVisibility := ColumnarStructInput.TopLevelVisibilityFor(input.Name, input.VisibilityModifierFlags)
             if input.IsStringBacked {
                 typeAttributes[index] = StringBackedEnumTypeAttributes(enumVisibility)
             } else {

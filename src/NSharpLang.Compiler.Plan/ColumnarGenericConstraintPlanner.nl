@@ -313,7 +313,7 @@ class ColumnarGenericConstraintPlanner {
             if (special & 1) != 0 && bound.IsValueType {
                 return false
             }
-            if (special & 2) != 0 && (!bound.IsValueType || Nullable.GetUnderlyingType(bound) != null) {
+            if (special & 2) != 0 && (!bound.IsValueType || ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(bound) != null) {
                 return false
             }
             if (special & 4) != 0 && !HasPublicParameterlessConstructorForConstraint(bound, structRegistry) {

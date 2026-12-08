@@ -199,7 +199,11 @@ class ColumnarParameterDefaultValue {
         known: object = raw
         storedType := known.GetType()
         if storedType.IsEnum {
-            storedType = Enum.GetUnderlyingType(storedType)
+            enumUnderlying: Type? = null
+            if !TypeInfoIdentityFacts.TryGetEnumUnderlyingType(storedType, out enumUnderlying) || enumUnderlying == null {
+                return null
+            }
+            storedType = enumUnderlying
         }
 
         storedName := storedType.FullName ?? ""
@@ -748,14 +752,14 @@ class ColumnarParameterDefaultValue {
 
     func ApplyTo(parameter: ParameterBuilder) {
         if IsDecimalConstant() {
-            parameter.SetCustomAttribute(DecimalConstantAttributeFor(Convert.ToDecimal(Constant, CultureInfo.InvariantCulture)))
+            ApplyDecimalConstantAttribute(parameter, Convert.ToDecimal(Constant, CultureInfo.InvariantCulture))
             return
         }
 
         parameter.SetConstant(Form == ColumnarParameterDefaultValue.ConstantForm ? Constant : null)
     }
 
-    static func DecimalConstantAttributeFor(value: decimal): CustomAttributeBuilder {
+    static func ApplyDecimalConstantAttribute(parameter: ParameterBuilder, value: decimal) {
         bits := Decimal.GetBits(value)
         parameterTypes := new Type[](5)
         parameterTypes[0] = typeof(byte)
@@ -768,13 +772,24 @@ class ColumnarParameterDefaultValue {
             throw new InvalidOperationException("Required DecimalConstantAttribute(byte, byte, uint, uint, uint) constructor was not found.")
         }
 
-        arguments := new object[](5)
-        arguments[0] = (byte)((bits[3] >> 16) & 255)
-        arguments[1] = (byte)(bits[3] < 0 ? 1 : 0)
-        arguments[2] = UnsignedWord(bits[2])
-        arguments[3] = UnsignedWord(bits[1])
-        arguments[4] = UnsignedWord(bits[0])
-        return new CustomAttributeBuilder(constructor, arguments)
+        blob := new List<byte>()
+        blob.Add((byte)1)
+        blob.Add((byte)0)
+        blob.Add((byte)((bits[3] >> 16) & 255))
+        blob.Add((byte)(bits[3] < 0 ? 1 : 0))
+        AppendUInt32LittleEndian(blob, UnsignedWord(bits[2]))
+        AppendUInt32LittleEndian(blob, UnsignedWord(bits[1]))
+        AppendUInt32LittleEndian(blob, UnsignedWord(bits[0]))
+        blob.Add((byte)0)
+        blob.Add((byte)0)
+        parameter.SetCustomAttribute(constructor, blob.ToArray())
+    }
+
+    static func AppendUInt32LittleEndian(blob: List<byte>, word: uint) {
+        blob.Add((byte)(word & 255u))
+        blob.Add((byte)((word >> 8) & 255u))
+        blob.Add((byte)((word >> 16) & 255u))
+        blob.Add((byte)((word >> 24) & 255u))
     }
 
     static func UnsignedWord(word: int): uint {

@@ -638,9 +638,7 @@ class HotSummaryCatalog {
                 }
             }
 
-            if string.IsNullOrWhiteSpace(entry.Source) {
-                entry.Source = HotSummarySource.Sidecar
-            }
+            entry.Source = HotSummarySource.Sidecar
 
             if string.IsNullOrWhiteSpace(entry.TargetFramework) {
                 entry.TargetFramework = targetFramework

@@ -735,6 +735,9 @@ class ColumnarBoundIdentifierPlanner {
             staticField: FieldInfo? = null
             staticFieldType := typeof(object)
             if TryFindEnclosingStaticField(bindings, name, out staticField, out staticFieldType) && staticField != null {
+                if staticField.IsInitOnly || staticField.IsLiteral || ColumnarAutoPropertyEmitter.IsBackingField(staticField) {
+                    return false
+                }
                 RequireStorableValueType(staticFieldType, "A by-reference static field must have a storable type.")
 
                 plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldsflda(), ColumnarSourceStaticMemberPlanner.AddStaticField(plan, staticField, staticFieldType))
@@ -749,12 +752,15 @@ class ColumnarBoundIdentifierPlanner {
             return false
         }
 
+        field := RequiredField(selection.FirstField, "An addressable current-field selection has no exact field handle.")
+        if field.IsInitOnly || field.IsLiteral || ColumnarAutoPropertyEmitter.IsBackingField(field) {
+            return false
+        }
+
         currentInstanceType := RequiredType(selection.CurrentInstanceType, "An addressable current-field selection has no current-instance type.")
 
         receiverIndex := GetOrAddArgument(plan, 0, currentInstanceType, selection.CurrentInstanceIsAddress)
         plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), receiverIndex)
-
-        field := RequiredField(selection.FirstField, "An addressable current-field selection has no exact field handle.")
 
         declaringType := RequiredType(selection.DeclaringType, "An addressable current-field selection has no exact declaring type.")
 

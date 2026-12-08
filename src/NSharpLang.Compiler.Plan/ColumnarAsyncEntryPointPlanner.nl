@@ -60,16 +60,31 @@ class ColumnarAsyncEntryPointPlanner {
         noParameters := new Type[](0)
         entryPointPool := plan.AddMethodWithSignature(entryPoint, entryPointDeclaringType, noParameters, wrappedReturnType, true, false)
         table := typeResolutionCatalog.StructuralTypeReferences
+        wrappedLocal := -1
+        if wrappedReturnType.IsValueType {
+            wrappedLocal = plan.DeclarePlanLocal(plan.AddType(table.SelectRuntimeType(wrappedReturnType), table))
+        }
         awaiterLocal := plan.DeclarePlanLocal(plan.AddType(table.SelectRuntimeType(awaiterType), table))
 
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), entryPointPool)
+        if wrappedReturnType.IsValueType {
+            // A value-typed task (`ValueTask`, `ValueTask<T>`) must be spilled to a local so
+            // `GetAwaiter()` receives a managed pointer (`&ValueTask`), not a bare value on the stack.
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), wrappedLocal)
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), wrappedLocal)
+        }
         // A virtual GetAwaiter is dispatched virtually; Task/ValueTask expose it non-virtually and take
-        // the direct call. The awaiter is then a value in a local so its address can be taken —
-        // GetResult is an instance method on a value-typed awaiter and needs a managed pointer.
+        // the direct call. The awaiter is then stored in a local so a value-typed awaiter can pass its
+        // managed pointer to GetResult and a reference-typed awaiter can dispatch virtually.
         plan.AppendMethodInstruction(AwaiterCallOpCode(getAwaiter), plan.AddMethod(getAwaiter))
         plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), awaiterLocal)
-        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), awaiterLocal)
-        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(getResult))
+        if awaiterType.IsValueType {
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), awaiterLocal)
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(getResult))
+        } else {
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), awaiterLocal)
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), plan.AddMethod(getResult))
+        }
         if ColumnarCodePlanExecutor.IsVoidType(wrapperReturnType) && !ColumnarCodePlanExecutor.IsVoidType(innerReturnType) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Pop())
         }

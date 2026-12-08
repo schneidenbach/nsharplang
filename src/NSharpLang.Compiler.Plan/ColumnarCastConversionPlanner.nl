@@ -74,7 +74,7 @@ class ColumnarCastConversionPlanner {
             plan.AppendTypeInstruction(ColumnarCodePlanContract.UnboxAny(), AddType(plan, targetType, structuralTypeReferences))
             return true
         }
-        if sourceType.IsValueType && !targetType.IsValueType {
+        if (sourceType.IsValueType || sourceType.IsGenericParameter) && !targetType.IsValueType {
             plan.AppendTypeInstruction(ColumnarCodePlanContract.Box(), AddType(plan, sourceType, structuralTypeReferences))
             return true
         }

@@ -272,28 +272,30 @@ class ColumnarAutoPropertyEmitter {
     }
 
     static func EmitGetterBody(il: ILGenerator, backingField: FieldBuilder, isStatic: bool) {
+        boundField := ColumnarSourceSelfInstantiation.BindField(backingField)
         if isStatic {
-            il.Emit(OpCodes.Ldsfld, backingField)
+            il.Emit(OpCodes.Ldsfld, boundField)
             il.Emit(OpCodes.Ret)
             return
         }
 
         il.Emit(OpCodes.Ldarg_0)
-        il.Emit(OpCodes.Ldfld, backingField)
+        il.Emit(OpCodes.Ldfld, boundField)
         il.Emit(OpCodes.Ret)
     }
 
     static func EmitSetterBody(il: ILGenerator, backingField: FieldBuilder, isStatic: bool) {
+        boundField := ColumnarSourceSelfInstantiation.BindField(backingField)
         if isStatic {
             il.Emit(OpCodes.Ldarg_0)
-            il.Emit(OpCodes.Stsfld, backingField)
+            il.Emit(OpCodes.Stsfld, boundField)
             il.Emit(OpCodes.Ret)
             return
         }
 
         il.Emit(OpCodes.Ldarg_0)
         il.Emit(OpCodes.Ldarg_1)
-        il.Emit(OpCodes.Stfld, backingField)
+        il.Emit(OpCodes.Stfld, boundField)
         il.Emit(OpCodes.Ret)
     }
 

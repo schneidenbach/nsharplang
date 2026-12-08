@@ -165,7 +165,7 @@ class StringLiteralDecoder {
             }
             // A scalar VALUE, so the surrogate range is not spellable and anything past the last plane is
             // not a character; everything above the BMP arrives as its surrogate pair.
-            if value > 1114111 || (value >= 55296 && value <= 57343) {
+            if value < 0 || value > 1114111 || (value >= 55296 && value <= 57343) {
                 return false
             }
             if value > 65535 {

@@ -2063,10 +2063,26 @@ class ColumnarCanonicalTypeResolver {
     static func UnqualifyGenericHead(canonical: string, genericOpen: int): string {
         head := canonical.Substring(0, genericOpen)
         shortHead := ColumnarTypeCanonicalizer.UnqualifiedTypeName(head)
-        if head == shortHead {
+        if head == shortHead || !IsKnownQualifiedGenericHead(head, shortHead) {
             return canonical
         }
         return shortHead + canonical.Substring(genericOpen)
+    }
+
+    static func IsKnownQualifiedGenericHead(head: string, shortHead: string): bool {
+        if shortHead == "Func" || shortHead == "Action" || shortHead == "Span" || shortHead == "ReadOnlySpan" || shortHead == "ValueTuple" {
+            return head == "System." + shortHead
+        }
+        if shortHead == "Task" || shortHead == "ValueTask" {
+            return head == "System.Threading.Tasks." + shortHead
+        }
+        if shortHead == "Result" {
+            return head == "NSharpLang.Runtime.Result"
+        }
+        if shortHead == "List" || shortHead == "HashSet" || shortHead == "SortedSet" || shortHead == "Stack" || shortHead == "IEnumerable" || shortHead == "IReadOnlyList" || shortHead == "IReadOnlyCollection" || shortHead == "IReadOnlySet" || shortHead == "IReadOnlyDictionary" || shortHead == "Dictionary" || shortHead == "SortedDictionary" {
+            return head == "System.Collections.Generic." + shortHead
+        }
+        return false
     }
 
     static func IsSupportedByRefElementType(runtimeType: Type): bool {

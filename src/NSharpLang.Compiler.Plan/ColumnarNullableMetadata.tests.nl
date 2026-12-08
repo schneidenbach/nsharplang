@@ -94,9 +94,11 @@ test "a named tuple aligns its elements with the value tuple's arguments" {
     assert NullableFlagsFor(typeof(List<ValueTuple<int, string>>), "List<(X:int,Y:string?)>") == "1,0,2"
 }
 
-test "a nullable value type is the shell's zero followed by its underlying type" {
+test "a nullable value type contributes no shell flag and forwards directly to its underlying type" {
     assert NullableFlagsFor(typeof(int?), "int?") == "<none>"
-    assert NullableFlagsFor(typeof(KeyValuePair<string, object>?), "KeyValuePair<string,object?>?") == "0,0,1,2"
+    assert NullableFlagsFor(typeof(List<int?>), "List<int?>") == "1"
+    assert NullableFlagsFor(typeof(Dictionary<int?, string>), "Dictionary<int?,string?>") == "1,2"
+    assert NullableFlagsFor(typeof(KeyValuePair<string, object>?), "KeyValuePair<string,object?>?") == "0,1,2"
 }
 
 // A position whose two halves do not line up says nothing rather than guessing. An `async` method's

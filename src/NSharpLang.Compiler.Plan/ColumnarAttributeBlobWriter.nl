@@ -264,12 +264,12 @@ class ColumnarAttributeBlobWriter {
         }
 
         if fullName == "System.Single" {
-            single := 0.0
-            if !TryEvaluateFloating(node, out single) {
+            single := 0.0f
+            if !TryEvaluateSingle(node, out single) {
                 return false
             }
 
-            WriteIntegerBytes(bytes, (long)BitConverter.SingleToInt32Bits((float)single), 4)
+            WriteIntegerBytes(bytes, (long)BitConverter.SingleToInt32Bits(single), 4)
             return true
         }
 
@@ -459,6 +459,70 @@ class ColumnarAttributeBlobWriter {
         }
 
         return false
+    }
+
+    func TryEvaluateSingle(node: ColumnarAttributeArgumentNode, out value: float): bool {
+        value = 0.0f
+        if node.Kind == ColumnarAttributeArgumentKind.FloatLiteral {
+            return TryParseSingleLiteral(node.Text, out value)
+        }
+
+        if node.Kind == ColumnarAttributeArgumentKind.Negate {
+            operand := 0.0f
+            if !TryEvaluateSingle(node.Children[0], out operand) {
+                return false
+            }
+
+            value = 0.0f - operand
+            return true
+        }
+
+        if node.Kind == ColumnarAttributeArgumentKind.IntLiteral {
+            bits := 0L
+            if !TryEvaluateInteger(node, out bits) {
+                return false
+            }
+
+            value = (float)bits
+            return true
+        }
+
+        if node.Kind == ColumnarAttributeArgumentKind.MemberPath {
+            constantValue: object? = null
+            if TryResolveConstantMember(node.Text, out constantValue) && constantValue != null {
+                boxedValue := constantValue as object
+                if typeof(float).IsInstanceOfType(boxedValue) {
+                    value = Convert.ToSingle(boxedValue)
+                    return true
+                }
+                if typeof(double).IsInstanceOfType(boxedValue) {
+                    value = (float)Convert.ToDouble(boxedValue)
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    static func TryParseSingleLiteral(text: string, out value: float): bool {
+        value = 0.0f
+        if text.Length == 0 {
+            return false
+        }
+
+        last := text[text.Length - 1]
+        if last == 'm' || last == 'M' {
+            return false
+        }
+
+        body := text
+        if last == 'f' || last == 'F' || last == 'd' || last == 'D' {
+            body = body.Substring(0, body.Length - 1)
+        }
+
+        body = body.Replace("_", "")
+        return Single.TryParse(body, CultureInfo.InvariantCulture, out value)
     }
 
     func TryEvaluateFloating(node: ColumnarAttributeArgumentNode, out value: double): bool {
@@ -664,6 +728,13 @@ class ColumnarAttributeBlobWriter {
         }
 
         if node.Kind == ColumnarAttributeArgumentKind.FloatLiteral {
+            if node.Text.Length > 0 {
+                last := node.Text[node.Text.Length - 1]
+                if last == 'f' || last == 'F' {
+                    naturalType = typeof(float)
+                    return true
+                }
+            }
             naturalType = typeof(double)
             return true
         }

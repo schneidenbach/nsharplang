@@ -421,10 +421,21 @@ class NullabilityMetadataReflection {
         return NullabilityMetadataCore.ApplyFlowAttributeFacts(typeInfo, HasAttributeKind(attributes, NullabilityMetadataCore.GetMaybeNullAttributeKind()), HasAttributeKind(attributes, NullabilityMetadataCore.GetNotNullAttributeKind()))
     }
 
-    // `NullabilityInfoContext` caches per instance, and the C# original built a fresh one per
-    // request; keeping that exactly preserves the observed answers as well as the cost profile.
+    [System.ThreadStatic]
+    private static CachedNullabilityContext: NullabilityInfoContext?
+
+    // `NullabilityInfoContext` caches per-type/per-module nullability attributes internally and is
+    // not thread-safe, so a single `[System.ThreadStatic]` instance per thread avoids allocating a
+    // fresh context on every reflected member while remaining safe across concurrent compilations.
     static func CreateNullabilityContext(): NullabilityInfoContext {
-        return new NullabilityInfoContext()
+        existing := NullabilityMetadataReflection.CachedNullabilityContext
+        if existing != null {
+            return existing
+        }
+
+        created := new NullabilityInfoContext()
+        NullabilityMetadataReflection.CachedNullabilityContext = created
+        return created
     }
 
     static func CreateNullabilityInfoForProperty(property: PropertyInfo): NullabilityInfo? {

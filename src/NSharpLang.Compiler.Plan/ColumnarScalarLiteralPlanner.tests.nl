@@ -240,7 +240,10 @@ test "scalar literal planner owns invariant double and single families" {
     ColumnarScalarPlannerAssertSingle("1.25F", 1.25f)
     ColumnarScalarPlannerAssertSingle("1_2.5_0f", 12.5f)
     ColumnarScalarPlannerAssertSingle("6.25e-1F", 0.625f)
-    ColumnarScalarPlannerAssertSingle("1.0000000596046448f", 1.0f)
+    // Above the exact float midpoint 1 + 2^-24 = 1.000000059604644775390625, so direct Single
+    // parsing rounds UP to 1 + 2^-23 (avoiding double-rounding through double back to 1.0f).
+    ColumnarScalarPlannerAssertSingle("1.0000000596046448f", BitConverter.Int32BitsToSingle(1065353217))
+    ColumnarScalarPlannerAssertSingle("1.000000059604644775390625f", 1.0f)
     ColumnarScalarPlannerAssertSingle("16777217.0f", 16777216.0f)
 }
 

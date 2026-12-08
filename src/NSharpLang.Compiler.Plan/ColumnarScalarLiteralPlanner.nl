@@ -196,15 +196,20 @@ class ColumnarScalarLiteralPlanner {
         }
         body = body.Trim().Replace("_", "")
 
-        value := 0.0
-        if !Double.TryParse(body, CultureInfo.InvariantCulture, out value) {
-            return false
-        }
         if isSingle {
-            valueIndex := plan.AddSingle((float)value)
+            singleValue := 0.0f
+            if !Single.TryParse(body, CultureInfo.InvariantCulture, out singleValue) {
+                return false
+            }
+            valueIndex := plan.AddSingle(singleValue)
             plan.AppendSingleInstruction(ColumnarCodePlanContract.LdcR4(), valueIndex)
             resultType = typeof(float)
             return true
+        }
+
+        value := 0.0
+        if !Double.TryParse(body, CultureInfo.InvariantCulture, out value) {
+            return false
         }
 
         valueIndex := plan.AddDouble(value)

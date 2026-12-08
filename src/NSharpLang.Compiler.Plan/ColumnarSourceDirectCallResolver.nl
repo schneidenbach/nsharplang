@@ -1208,7 +1208,7 @@ class ColumnarSourceDirectCallResolver {
                     return -1
                 }
                 if RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(byRefElement, actual[index]) {
-                    score += 3
+                    score += 7
                     index += 1
                     continue
                 }
@@ -1273,7 +1273,7 @@ class ColumnarSourceDirectCallResolver {
                 if argumentFacts.IsByRefArgument[index] {
                     score += 8
                 } else {
-                    score += 3
+                    score += 7
                 }
 
                 index += 1

@@ -101,7 +101,7 @@ class ColumnarClosedGenericMemberResolver {
             return memberType
         }
 
-        if memberType.IsGenericParameter {
+        if memberType.IsGenericParameter && !memberType.IsGenericMethodParameter {
             closedArguments := closedInterfaceType.GetGenericArguments()
             position := memberType.GenericParameterPosition
             if position >= 0 && position < closedArguments.Length {

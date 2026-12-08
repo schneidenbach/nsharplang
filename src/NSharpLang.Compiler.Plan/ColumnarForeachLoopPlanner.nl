@@ -302,32 +302,79 @@ class ColumnarForeachLoopPlanner {
         return plan
     }
 
-    // A SOURCE ENUMERATOR DISPOSES THROUGH THE INTERFACE IT NAMES. `IDisposable` is an external
-    // interface even when the enumerator is not, so the reference-vs-value choice is the same one
-    // the external walk makes.
+    // A SOURCE ENUMERATOR DISPOSES THROUGH THE INTERFACE IT NAMES OR INHERITS. `IDisposable` is an
+    // external interface even when the enumerator is not, so the reference-vs-value choice is the
+    // same one the external walk makes — including transitive interface/base inheritance and the
+    // runtime `as IDisposable` check (`DisposeKind = 3`) for non-sealed reference enumerators.
     static func ApplySourceDisposal(plan: ColumnarForeachPlan, enumeratorDefinition: ColumnarStructDef) {
-        if !NamesExternalDisposable(enumeratorDefinition) {
+        visited := new HashSet<ColumnarStructDef>()
+        if ImplementsSourceDisposable(enumeratorDefinition, visited) {
+            dispose := RequiredDisposeMethod()
+            plan.DisposeMethod = dispose
+            if enumeratorDefinition.IsReference {
+                plan.DisposeKind = 2
+                return
+            }
+
+            plan.DisposeKind = 1
             return
         }
 
-        dispose := RequiredDisposeMethod()
-        plan.DisposeMethod = dispose
-        if enumeratorDefinition.IsReference {
-            plan.DisposeKind = 2
-            return
+        if enumeratorDefinition.IsReference && !enumeratorDefinition.Builder.IsSealed {
+            plan.DisposeMethod = RequiredDisposeMethod()
+            plan.DisposeKind = 3
         }
-
-        plan.DisposeKind = 1
     }
 
-    static func NamesExternalDisposable(definition: ColumnarStructDef): bool {
+    static func ImplementsSourceDisposable(definition: ColumnarStructDef?, visited: HashSet<ColumnarStructDef>): bool {
+        if definition == null || !visited.Add(definition) {
+            return false
+        }
+
         for externalInterface2 in definition.ExternalInterfaces {
-            if externalInterface2.FullName == ForeachPatternFacts.DisposableName() {
+            if ExternalTypeImplementsDisposable(externalInterface2) {
                 return true
             }
         }
 
+        for implemented in definition.ImplementedInterfaces {
+            if ImplementsSourceDisposable(implemented, visited) {
+                return true
+            }
+        }
+
+        for interfaceBase in definition.InterfaceBases {
+            if ImplementsSourceDisposable(interfaceBase, visited) {
+                return true
+            }
+        }
+
+        if definition.BaseDef != null && ImplementsSourceDisposable(definition.BaseDef, visited) {
+            return true
+        }
+
+        exactBase := definition.ExactBaseType
+        if exactBase != null && ExternalTypeImplementsDisposable(exactBase) {
+            return true
+        }
+
         return false
+    }
+
+    static func ExternalTypeImplementsDisposable(clrType: Type): bool {
+        if clrType == null {
+            return false
+        }
+        if clrType.FullName == ForeachPatternFacts.DisposableName() {
+            return true
+        }
+        if RuntimeTypeShapeFacts.ContainsBuilderBoundType(clrType) {
+            if clrType.IsGenericType && !clrType.IsGenericTypeDefinition {
+                return ForeachPatternFacts.ImplementsDisposable(clrType.GetGenericTypeDefinition())
+            }
+            return false
+        }
+        return ForeachPatternFacts.ImplementsDisposable(clrType)
     }
 
     static func ApplyExternalDisposal(plan: ColumnarForeachPlan, openEnumerator: Type, enumeratorType: Type) {

@@ -2,7 +2,6 @@ namespace NSharpLang.Compiler.Columnar
 
 import System
 import System.Collections.Generic
-import System.Globalization
 import System.Reflection
 import System.Reflection.Emit
 import System.Text
@@ -3127,11 +3126,10 @@ class ColumnarConstructionPlanner {
 
     static func TryResolveRuntimeEnumMember(enumType: Type, memberName: string, out value: int): bool {
         value = 0
-        if enumType is TypeBuilder || enumType.GetType().FullName == "System.Reflection.Emit.EnumBuilder" || !enumType.IsEnum || Enum.GetUnderlyingType(enumType).FullName != "System.Int32" || !Enum.IsDefined(enumType, memberName) {
+        if enumType is TypeBuilder || enumType.GetType().FullName == "System.Reflection.Emit.EnumBuilder" || !enumType.IsEnum {
             return false
         }
-        value = Convert.ToInt32(Enum.Parse(enumType, memberName), CultureInfo.InvariantCulture)
-        return true
+        return TypeInfoIdentityFacts.TryGetInt32EnumMemberValue(enumType, memberName, out value)
     }
 
     static func TrySplitDefaultMember(text: string, out ownerName: string, out memberName: string): bool {

@@ -131,7 +131,10 @@ test "closed generic member substitution keeps nongeneric and open contexts whil
     )
     methodParameter := ClosedGenericMemberFirstMethodParameter(method, "M0")
     assert methodParameter.get_IsGenericMethodParameter()
-    assert ClosedGenericMemberSubstitute(methodParameter, closedContext) == typeof(int)
+    assert Object.ReferenceEquals(
+        ClosedGenericMemberSubstitute(methodParameter, closedContext),
+        methodParameter
+    )
 }
 
 test "closed generic member substitution recurses through SZ arrays byrefs and nested generic arguments" {

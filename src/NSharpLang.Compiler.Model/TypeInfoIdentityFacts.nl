@@ -1,6 +1,7 @@
 namespace NSharpLang.Compiler
 
 import System
+import System.Globalization
 import System.Reflection
 import System.Reflection.Emit
 
@@ -374,13 +375,52 @@ class TypeInfoIdentityFacts {
         return runtimeSpan != null && runtimeReadOnlySpan != null && HaveSameReflectionTypeIdentity(sourceDefinition.Type, runtimeSpan) && HaveSameReflectionTypeIdentity(targetDefinition.Type, runtimeReadOnlySpan) && AreEqual(targetGeneric.TypeArguments[0], sourceGeneric.TypeArguments[0])
     }
 
+    static func TryGetEnumUnderlyingType(enumType: Type?, out underlyingType: Type?): bool {
+        underlyingType = null
+        if enumType == null {
+            return false
+        }
+        valueField := enumType.GetField("value__", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+        if valueField == null {
+            return false
+        }
+        underlyingType = valueField.FieldType
+        return true
+    }
+
     static func IsInt32BackedRuntimeEnum(valueType: Type): bool {
         isRuntimeEnum := valueType.IsEnum
         if !isRuntimeEnum {
             baseType := valueType.BaseType
             isRuntimeEnum = baseType != null && baseType.FullName == "System.Enum"
         }
-        return isRuntimeEnum && Enum.GetUnderlyingType(valueType).FullName == "System.Int32"
+        if !isRuntimeEnum {
+            return false
+        }
+        underlyingType: Type? = null
+        return TryGetEnumUnderlyingType(valueType, out underlyingType) && underlyingType != null && underlyingType.FullName == "System.Int32"
+    }
+
+    static func TryGetInt32EnumMemberValue(enumType: Type?, memberName: string?, out value: int): bool {
+        value = 0
+        if enumType == null || string.IsNullOrEmpty(memberName) || !IsInt32BackedRuntimeEnum(enumType) {
+            return false
+        }
+        memberField := enumType.GetField(memberName, BindingFlags.Public | BindingFlags.Static)
+        if memberField == null || !memberField.IsLiteral {
+            return false
+        }
+        raw := memberField.GetRawConstantValue()
+        if raw == null {
+            return false
+        }
+        value = Convert.ToInt32(raw, CultureInfo.InvariantCulture)
+        return true
+    }
+
+    static func HasInt32EnumMember(enumType: Type?, memberName: string?): bool {
+        ignored := 0
+        return TryGetInt32EnumMemberValue(enumType, memberName, out ignored)
     }
 
     // WHETHER AN ENUM DECLARES A MEMBER, asked of the two enum worlds the analyzer knows. Both are

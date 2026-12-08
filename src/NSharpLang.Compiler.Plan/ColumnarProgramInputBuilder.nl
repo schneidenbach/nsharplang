@@ -931,6 +931,7 @@ sealed class ColumnarProgramInputBuilder {
             )
             enumInput.SourceAttributes = ColumnarSourceAttributes.Read(source, ck, cs, cv, enumIndex)
             enumInput.MemberSourceAttributes = memberSourceAttributes
+            enumInput.VisibilityModifierFlags = VisibilityModifierFlagsBeforeDeclaration(ck, enumIndex)
             enums.Add(enumInput)
             enumSlot = enumSlot + 1
         }
@@ -1982,7 +1983,9 @@ sealed class ColumnarProgramInputBuilder {
         if setter != null {
             setter.SourceAttributes = propertyAttributes
         }
-        input = new ColumnarPropertyInput(propName, propType, getter, setter, isStatic, 0, hasMsBuildRequiredAttribute, hasMsBuildOutputAttribute, isRequired, isInitOnly)
+        parsedInput := new ColumnarPropertyInput(propName, propType, getter, setter, isStatic, 0, hasMsBuildRequiredAttribute, hasMsBuildOutputAttribute, isRequired, isInitOnly)
+        parsedInput.VisibilityModifierFlags = VisibilityModifierFlagsBeforeDeclaration(ck, propIndex)
+        input = parsedInput
         return true
     }
 
@@ -2233,7 +2236,7 @@ sealed class ColumnarProgramInputBuilder {
                 interfacePropertyTypes[vm] = outPropertyTypeTexts[vm]
                 vm = vm + 1
             }
-            interfaceInputs.Add(new ColumnarInterfaceInput(
+            interfaceInput := new ColumnarInterfaceInput(
                 interfaceName,
                 baseInterfaceNames,
                 methodNames,
@@ -2251,9 +2254,49 @@ sealed class ColumnarProgramInputBuilder {
                 interfacePropertyNames,
                 interfacePropertyTypes,
                 interfaceIndex > 0 && ColumnarTokenKindFacts.IsDuckInterfaceModifierKind(ck[interfaceIndex - 1])
-            ))
+            )
+            interfaceInput.VisibilityModifierFlags = VisibilityModifierFlagsBeforeDeclaration(ck, interfaceIndex)
+            interfaceInputs.Add(interfaceInput)
             interfaceSlot = interfaceSlot + 1
         }
         return true
+    }
+
+    private static func VisibilityModifierFlagsBeforeDeclaration(ck: int[], declarationIndex: int): int {
+        if declarationIndex <= 0 || declarationIndex >= ck.Length {
+            return 0
+        }
+
+        flags := 0
+        scan := declarationIndex - 1
+        scanning := true
+        while scan >= 0 && scanning {
+            if ColumnarTokenKindFacts.IsDuckInterfaceModifierKind(ck[scan]) {
+                scan = scan - 1
+            } else if ParserDeclarationMemberModifierKind(ck[scan]) != 0 {
+                modifierFlag := ParserDeclarationMemberModifierFlag(ck[scan])
+                if modifierFlag == 1 || modifierFlag == 2 || modifierFlag == 4 || modifierFlag == 8 {
+                    flags = flags | modifierFlag
+                }
+                scan = scan - 1
+            } else if ck[scan] == 132 {
+                bracketDepth := 1
+                scan = scan - 1
+                while scan >= 0 && bracketDepth > 0 {
+                    if ck[scan] == 132 {
+                        bracketDepth = bracketDepth + 1
+                    } else if ck[scan] == 131 {
+                        bracketDepth = bracketDepth - 1
+                    }
+                    scan = scan - 1
+                }
+                if bracketDepth != 0 {
+                    scanning = false
+                }
+            } else {
+                scanning = false
+            }
+        }
+        return flags
     }
 }

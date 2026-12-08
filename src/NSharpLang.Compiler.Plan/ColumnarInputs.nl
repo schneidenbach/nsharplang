@@ -20,6 +20,7 @@ class ColumnarEnumInput {
     // the members were read. A member becomes a LITERAL FIELD of the emitted enum, so these are
     // field attributes and are measured against `AttributeTargets.Field`.
     MemberSourceAttributes: ColumnarSourceAttributeInput[]?[]?
+    VisibilityModifierFlags: int
 
     Name: string => nameValue
     MemberNames: string[] => memberNamesValue
@@ -36,6 +37,7 @@ class ColumnarEnumInput {
         SourceFileId = sourceFileId
         SourceAttributes = null
         MemberSourceAttributes = null
+        VisibilityModifierFlags = 0
     }
 
     // The attributes written on the member at `index`, or none. Every member column is indexed the
@@ -260,6 +262,7 @@ class ColumnarPropertyInput {
     TypeCanonical: string
     Getter: ColumnarFunctionInput
     Setter: ColumnarFunctionInput?
+    VisibilityModifierFlags: int
     SourceFileId: int
 
     constructor(name: string, typeCanonical: string, getter: ColumnarFunctionInput, setter: ColumnarFunctionInput?, isStatic: bool = false, sourceFileId: int = 0, hasMsBuildRequiredAttribute: bool = false, hasMsBuildOutputAttribute: bool = false, isRequired: bool = false, isInitOnly: bool = false) {
@@ -272,6 +275,7 @@ class ColumnarPropertyInput {
         TypeCanonical = typeCanonical
         Getter = getter
         Setter = setter
+        VisibilityModifierFlags = 0
         SourceFileId = sourceFileId
     }
 }
@@ -509,6 +513,7 @@ class ColumnarInterfaceInput {
     // implements it by naming it in its base list and in no other way, so an empty marker interface
     // is implemented by nothing that does not declare it.
     IsDuck: bool
+    VisibilityModifierFlags: int
 
     constructor(name: string, baseInterfaceNames: string[], methodNames: string[], methodReturnCanonicals: string[], methodParamNames: string[][], methodParamCanonicals: string[][], methodBodies: ColumnarFunctionInput?[]? = null, typeParamNames: string[]? = null, sourceFileId: int = 0, methodParamModifierKinds: int[][]? = null, typeParamSpecialConstraints: int[]? = null, typeParamTypeConstraints: string[][]? = null, eventNames: string[]? = null, eventHandlerCanonicals: string[]? = null, propertyNames: string[]? = null, propertyTypeCanonicals: string[]? = null, isDuck: bool = false) {
         Name = name
@@ -528,6 +533,7 @@ class ColumnarInterfaceInput {
         TypeParamTypeConstraints = ColumnarConstraintColumns.TypesOrEmpty(typeParamTypeConstraints, TypeParamNames.Length)
         SourceFileId = sourceFileId
         IsDuck = isDuck
+        VisibilityModifierFlags = 0
     }
 
     static func CreateMethodParamModifierKinds(methodNames: string[], methodParamCanonicals: string[][]): int[][] {
