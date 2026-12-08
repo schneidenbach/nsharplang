@@ -1729,56 +1729,55 @@ class Analyzer: IDisposable {
                 suspended.RemoveAt(suspended.Count - 1)
                 LoopSequence.SupplyLoop(current, null)
                 step = LoopSequence.NextLoopStep(current)
-                continue
-            }
-
-            answer: TypeInfo? = null
-            kind := step.Kind
-            if kind == 5 {
-                nestedIf := step.Body as IfStatement
-                if nestedIf != null {
-                    Scopes.NoteLine(nestedIf.Line)
-                    suspended.Add(current)
-                    current = LoopSequence.BeginIf(nestedIf, FlowNarrowing)
-                    step = LoopSequence.NextLoopStep(current)
-                    continue
+            } else {
+                answer: TypeInfo? = null
+                kind := step.Kind
+                if kind == 5 {
+                    nestedIf := step.Body as IfStatement
+                    if nestedIf != null {
+                        Scopes.NoteLine(nestedIf.Line)
+                        suspended.Add(current)
+                        current = LoopSequence.BeginIf(nestedIf, FlowNarrowing)
+                        step = LoopSequence.NextLoopStep(current)
+                        continue
+                    }
                 }
-            }
-            if kind == 1 {
-                answer = AnalyzeExpression((must step.Node))
-            }
-            if kind == 2 {
-                PushScope(new Scope(ScopeKind.Block), step.Line, step.Column)
-            }
-            if kind == 3 {
-                DeclarationPolicy.DeclareSymbol((must step.Name), step.CarriedType, step.Line, step.Column, null, true)
-            }
-            if kind == 4 {
-                Scopes.RecordVariable(SemanticModel, (must step.Name), step.CarriedType)
-            }
-            if kind == 5 {
-                AnalyzeStatement((must step.Body))
-            }
-            if kind == 6 {
-                PopScope()
-            }
-            if kind == 7 {
-                iteratorNarrowings := step.Narrowings
-                if iteratorNarrowings != null {
+                if kind == 1 {
+                    answer = AnalyzeExpression((must step.Node))
+                }
+                if kind == 2 {
                     PushScope(new Scope(ScopeKind.Block), step.Line, step.Column)
-                    FlowNarrowing.ApplyNarrowingsToScope(iteratorNarrowings)
                 }
-                DriveExpressionStatement(ExpressionStatements.BeginForIterator((must step.Node)))
-                if iteratorNarrowings != null {
+                if kind == 3 {
+                    DeclarationPolicy.DeclareSymbol((must step.Name), step.CarriedType, step.Line, step.Column, null, true)
+                }
+                if kind == 4 {
+                    Scopes.RecordVariable(SemanticModel, (must step.Name), step.CarriedType)
+                }
+                if kind == 5 {
+                    AnalyzeStatement((must step.Body))
+                }
+                if kind == 6 {
                     PopScope()
                 }
+                if kind == 7 {
+                    iteratorNarrowings := step.Narrowings
+                    if iteratorNarrowings != null {
+                        PushScope(new Scope(ScopeKind.Block), step.Line, step.Column)
+                        FlowNarrowing.ApplyNarrowingsToScope(iteratorNarrowings)
+                    }
+                    DriveExpressionStatement(ExpressionStatements.BeginForIterator((must step.Node)))
+                    if iteratorNarrowings != null {
+                        PopScope()
+                    }
+                }
+                if kind == 8 {
+                    Scopes.NoteLine(step.Line)
+                    DriveStatementSequence(StatementSequence.BeginList((must step.Statements)))
+                }
+                LoopSequence.SupplyLoop(current, answer)
+                step = LoopSequence.NextLoopStep(current)
             }
-            if kind == 8 {
-                Scopes.NoteLine(step.Line)
-                DriveStatementSequence(StatementSequence.BeginList((must step.Statements)))
-            }
-            LoopSequence.SupplyLoop(current, answer)
-            step = LoopSequence.NextLoopStep(current)
         }
     }
 

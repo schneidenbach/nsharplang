@@ -112,7 +112,7 @@ class AnalyzerLoopCarriedNullFacts {
 
         ifStatement := statement as IfStatement
         if ifStatement != null {
-            arm := ifStatement
+            arm: IfStatement? = ifStatement
             while arm != null {
                 CollectFromExpression(arm.Condition, paths)
                 CollectFromStatement(arm.ThenStatement, paths)

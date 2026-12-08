@@ -1,6 +1,5 @@
 namespace NSharpLang.Compiler.Columnar
 
-import System
 import System.Collections.Generic
 import System.Text
 import System.Threading
@@ -255,16 +254,16 @@ test "nesting limit: an else-if chain still builds the same tree — each arm's 
     assert parsed.Errors.Count == 0
     unit := parsed.CompilationUnit
     assert unit != null
-    function := (must unit).Declarations[0] as FunctionDeclaration
+    function := unit.Declarations[0] as FunctionDeclaration
     assert function != null
-    body := (must function).Body
+    body := function.Body
     assert body != null
-    arm := (must body).Statements[1] as IfStatement
+    arm := body.Statements[1] as IfStatement
     arms := 0
     lastHadElse := false
     while arm != null {
         arms = arms + 1
-        elseStatement := (must arm).ElseStatement
+        elseStatement := arm.ElseStatement
         lastHadElse = elseStatement != null
         arm = elseStatement as IfStatement
     }
