@@ -136,8 +136,24 @@ class ColumnarRuntimeInstanceMemberResolver {
         // THE BUILDER SCREEN RUNS FIRST, and the order is load-bearing rather than tidy: a
         // `TypeBuilderInstantiation` throws `NotSupportedException` out of `IsEnum`, so a question
         // about a type still being emitted has to be refused before any such property is read.
-        if ContainsOpenGenericParameters(receiverType) || RuntimeTypeShapeFacts.ContainsBuilderBoundType(receiverType) || IsSourceBuilderShape(receiverType) {
+        if ContainsOpenGenericParameters(receiverType) || IsSourceBuilderShape(receiverType) {
             return false
+        }
+
+        // AN EXTERNAL GENERIC STRUCT CLOSED OVER A SOURCE TYPE — `List<Item>.Enumerator` for a source
+        // class `Item` — is external, exactly as the reference arm below reads `Lazy<Query>`. Its
+        // DEFINITION answers every shape question (the instantiation itself cannot be asked), and
+        // `TryResolvePublicGetter` reaches its getters through `TypeBuilder.GetMethod`. Refusing it
+        // made `e.Current` decline only when the element type was one this compilation writes.
+        if RuntimeTypeShapeFacts.ContainsBuilderBoundType(receiverType) {
+            if !receiverType.IsGenericType || receiverType.IsGenericTypeDefinition {
+                return false
+            }
+            builderBoundDefinition := receiverType.GetGenericTypeDefinition()
+            if builderBoundDefinition is TypeBuilder || !builderBoundDefinition.IsValueType || builderBoundDefinition.IsEnum {
+                return false
+            }
+            return !RuntimeTypeShapeFacts.IsByRefLike(builderBoundDefinition)
         }
 
         if !receiverType.IsValueType || receiverType.HasElementType || receiverType.IsPointer || receiverType.IsEnum {

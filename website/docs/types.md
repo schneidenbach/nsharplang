@@ -1880,7 +1880,20 @@ no null check. `HasFlag`, `CompareTo`, `GetTypeCode` and `Equals` are inherited 
 enum value satisfies a parameter typed `System.Enum`, `System.ValueType` or `object`.
 
 The bitwise operators work over two values of one enum type and keep that type — `flags & flag`,
-`flags | flag`, `flags ^ flag` — so `(flags & flag) == flag` is the operator spelling of `HasFlag`.
+`flags | flag`, `flags ^ flag`, and `~flag` — so `(flags & flag) == flag` is the operator spelling of
+`HasFlag` and `flags & ~flag` clears a flag.
+
+The rest of C#'s enum operators work too, each computed in the enum's underlying type:
+
+| Expression | Result |
+|---|---|
+| `a < b`, `a > b`, `a <= b`, `a >= b` (one enum type) | `bool`, ordered by the underlying values (unsigned for a `uint`- or `ulong`-backed enum) |
+| `e + n`, `n + e`, `e - n` (`n` converts implicitly to the underlying type) | the enum type: `Color.Green + 1` is `Color.Blue` |
+| `a - b` (one enum type) | the underlying type: the distance between two members |
+
+`e + e` and `n - e` are not operators, exactly as in C#. Arithmetic on an enum backed by a narrower
+type wraps at that width (a `byte`-backed value 255 plus 1 is 0) and throws `OverflowException`
+inside `checked(...)`. All of these lift over a nullable enum: `maybe + 1` is absent when `maybe` is.
 
 `(int)value` converts an enum to its underlying value, and `(Priority)underlying` converts back — `as`
 is the null-propagating reference test, not a numeric conversion, so it is not the operator for this.
@@ -2536,6 +2549,10 @@ comparison, `a < b && c > d` and `x < y.Z` included. Two shapes sit on the bound
 do in C#: `a < b > (c)` is read as the generic call `a<b>(c)`, and `a < (b) > (c)` is a comparison,
 because a one-element parenthesised group is not a tuple type.
 
+Names written in a tuple selector flow through subsequent sequence operations. For example, after
+`rows := items.Select(x => (Name: x.Label, Count: x.Count)).ToList()`, `rows[0].Name` reads the
+element the selector named `Name`.
+
 The rest of the rules are the ones C# states, and they are the same rules your own generic methods
 follow:
 
@@ -2770,16 +2787,17 @@ Two rules the compiler enforces about the type-argument list itself:
 ### Current limits
 
 - An **array of a constructed external value-type generic** (`Vector<int>[]`) does not emit yet.
-  Arrays of your own types, of reference types, of the primitive types and of **tuples**
+  Arrays of your own types, of reference types, of the primitive types, of closed non-generic
+  external structs (`decimal[]`, `DateTime[]`, `TimeSpan[]`, `Guid[]`) and of **tuples**
   (`(Item: string, Count: int)[]`) are unaffected. The same limit applies to an array of an external
   generic closed over your own type parameter (`List<T>[]`); `T[]` itself is unaffected.
-- **Implementing `IEnumerable<T>` on your own class** compiles, but the emitted type cannot be
-  loaded: `IEnumerable<T>` inherits the non-generic `IEnumerable.GetEnumerator()`, which differs from
-  the generic one only by return type, and N# has no explicit interface implementation to spell it.
-  This is not specific to your own type argument — `class Bag: IEnumerable<int>` has the same
-  problem. You do not need the interface to be iterable: a `for x in bag` loop binds an accessible
-  parameterless `GetEnumerator()` directly, so declaring one is enough. Return `IEnumerable<T>` from
-  a method when a caller needs the interface itself.
+- **Direct LINQ calls on a generic source collection** such as `Bag<T>: IEnumerable<T>`
+  may fail to bind. Declare an `IEnumerable<T>` local to call LINQ through the interface.
+  The same workaround applies to a class that reaches `IEnumerable<T>` through a source
+  interface. A non-generic class implementing `IEnumerable<string>` directly supports calls
+  such as `bag.Count()` and `bag.Where(...)`.
+- **Classes nested in generic classes** currently decline during IL emission. A nested class in
+  a non-generic owner compiles.
 - A **generic method an `interface` declares** — `interface IHas { func Get<T>(): T }` — is not
   compiled yet. A generic method on a `class`, `struct` or `record` is unaffected.
 - A **generic method declared on your own type** and called with a lambda — `holder.Match(v => ...)`
@@ -2873,14 +2891,6 @@ Two rules the compiler enforces about the type-argument list itself:
   `this.GetType()`, `other.GetType()` on a parameter or a local, and `(this as object).GetType()` all
   work, on a `class` and on a `record`. Inside a **`struct`**'s own method the `this.` spelling is not
   available for an inherited member either — take the value through a parameter or a local first.
-- **Tuple element NAMES survive an `IGrouping.Key` hop only when something WRITTEN named them.**
-  Grouping a `List<(Code: string, Line: int)>` by its whole element — `rows.GroupBy(r => r)` — keeps
-  the names, so `group.Key.Code` reads the element; the loop variable remembers the written type its
-  values came out of and the key is the tuple that type named. A key whose names exist only in a
-  LAMBDA's own tuple literal (`xs.GroupBy(x => (Code: x.Code, Line: x.Line))`) does not: nothing
-  written names those elements, so `group.Key.Item1` reads them and `group.Key.Code` does not.
-  Annotate the sequence (or hand the keys to a function that declares
-  `List<(Code: string, Line: int)>`) to get the names back.
 - Overloaded **free functions** are not emitted: two `func Accept(...)` declarations at file scope
   with different parameter types stop the columnar backend at its declaration scan. Declare the
   overload set on a type instead. Two same-named free functions in DIFFERENT namespaces are not an

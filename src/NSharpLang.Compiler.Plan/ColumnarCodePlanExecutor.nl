@@ -2088,13 +2088,20 @@ class ColumnarCodePlanExecutor {
             } else if IsExactPrimitiveAddOperand(left, typeof(double)) && IsExactPrimitiveAddOperand(right, typeof(double)) {
                 resultType = typeof(double)
             } else {
-                throw new InvalidOperationException(schemaName + " add requires an Int32-promotable pair or exact matching " + "Int64, UInt32, UInt64, Single, or Double operands.")
+                enumSum := EnumArithmeticResultType(left, right, true, 0)
+                if enumSum == null {
+                    throw new InvalidOperationException(schemaName + " add requires an Int32-promotable pair or exact matching " + "Int64, UInt32, UInt64, Single, or Double operands.")
+                }
+                resultType = enumSum
             }
             state.Push(resultType, false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Sub() || opCodeValue == ColumnarCodePlanContract.Mul() {
             right := state.Pop()
             left := state.Pop()
             resultType := BinaryArithmeticResultType(left, right)
+            if resultType == null && opCodeValue == ColumnarCodePlanContract.Sub() {
+                resultType = EnumArithmeticResultType(left, right, false, 0)
+            }
             if resultType == null {
                 throw new InvalidOperationException(schemaName + " sub/mul requires an Int32-promotable pair or exact matching " + "Int64, UInt32, UInt64, Single, or Double operands.")
             }
@@ -2160,6 +2167,9 @@ class ColumnarCodePlanExecutor {
             right := state.Pop()
             left := state.Pop()
             resultType := BinarySignedOverflowResultType(left, right)
+            if resultType == null && opCodeValue != ColumnarCodePlanContract.MulOvf() {
+                resultType = EnumArithmeticResultType(left, right, opCodeValue == ColumnarCodePlanContract.AddOvf(), 1)
+            }
             if resultType == null {
                 throw new InvalidOperationException(schemaName + " checked signed arithmetic requires an Int32-promotable pair or an " + "exact matching Int64 pair.")
             }
@@ -2168,6 +2178,9 @@ class ColumnarCodePlanExecutor {
             right := state.Pop()
             left := state.Pop()
             resultType := BinaryUnsignedOverflowResultType(left, right)
+            if resultType == null && opCodeValue != ColumnarCodePlanContract.MulOvfUn() {
+                resultType = EnumArithmeticResultType(left, right, opCodeValue == ColumnarCodePlanContract.AddOvfUn(), 2)
+            }
             if resultType == null {
                 throw new InvalidOperationException(schemaName + " checked unsigned arithmetic requires an exact matching UInt32 or " + "UInt64 pair.")
             }
@@ -3115,6 +3128,68 @@ class ColumnarCodePlanExecutor {
         return ColumnarNumericFacts.IsBitwiseEnum(left.ValueType)
     }
 
+    // C#'S ENUM ADDITION AND SUBTRACTION, AS STACK SHAPES: `E + U` and `U + E` leave an E, `E - U`
+    // leaves an E, and `E - E` leaves U. The CLR carries an enum as its underlying value, so the
+    // instruction is the underlying type's own and only the RESULT type reads through the enum. Only
+    // the 32- and 64-bit underlying types are shapes: a narrower one must be brought back to its own
+    // width after the instruction, which a plan cannot express while keeping the enum type, so the
+    // primitive binary planner never selects it. `sign` is 1 when the instruction is a checked SIGNED
+    // one and 2 when it is a checked UNSIGNED one, and the underlying type must agree; 0 admits both.
+    static func EnumArithmeticResultType(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode, isAdd: bool, sign: int): Type? {
+        leftUnderlying := StackEnumUnderlyingType(left)
+        rightUnderlying := StackEnumUnderlyingType(right)
+        underlying := leftUnderlying
+        if underlying == null {
+            underlying = rightUnderlying
+        }
+        if underlying == null {
+            return null
+        }
+        unsigned := underlying == typeof(uint) || underlying == typeof(ulong)
+        if (sign == 1 && unsigned) || (sign == 2 && !unsigned) {
+            return null
+        }
+        if leftUnderlying != null && rightUnderlying != null {
+            if isAdd || !IsExactBitwiseEnumPair(left, right) {
+                return null
+            }
+            return underlying
+        }
+        if leftUnderlying != null {
+            if !IsEnumStackOperand(right, underlying) {
+                return null
+            }
+            return left.ValueType
+        }
+        if !isAdd || !IsEnumStackOperand(left, underlying) {
+            return null
+        }
+        return right.ValueType
+    }
+
+    // An exact enum value whose underlying type is one the planner computes enum arithmetic in.
+    static func StackEnumUnderlyingType(value: ColumnarCodePlanStackNode): Type? {
+        if value.IsAddress || value.ValueKind != ColumnarCodePlanStackValueKind.Exact() {
+            return null
+        }
+        underlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(value.ValueType)
+        if underlying == typeof(int) || underlying == typeof(uint) || underlying == typeof(long) || underlying == typeof(ulong) {
+            return underlying
+        }
+        return null
+    }
+
+    // The integral side of enum arithmetic, already in the enum's stack form.
+    static func IsEnumStackOperand(value: ColumnarCodePlanStackNode, underlying: Type): bool {
+        if value.IsAddress {
+            return false
+        }
+        if underlying == typeof(int) || underlying == typeof(uint) {
+            return IsIntPromotableAddOperand(value) || IsExactPrimitiveAddOperand(value, typeof(uint))
+        }
+        return (value.ValueType == typeof(long) || value.ValueType == typeof(ulong)) && (value.ValueKind == ColumnarCodePlanStackValueKind.Exact() || value.ValueKind == ColumnarCodePlanStackValueKind.I8Slot())
+    }
+
     // Checked signed add/sub/mul overflow admit an Int32-promotable pair or an exact Int64 pair.
     static func BinarySignedOverflowResultType(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode): Type? {
         if IsIntPromotablePair(left, right) {
@@ -3158,12 +3233,25 @@ class ColumnarCodePlanExecutor {
 
     // Signed cgt/clt admit an Int32-promotable pair or an exact long/float/double pair.
     static func IsSignedComparablePair(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode): bool {
-        return IsIntPromotablePair(left, right) || IsExactPrimitivePair(left, right, typeof(long)) || IsExactPrimitivePair(left, right, typeof(float)) || IsExactPrimitivePair(left, right, typeof(double))
+        return IsIntPromotablePair(left, right) || IsExactPrimitivePair(left, right, typeof(long)) || IsExactPrimitivePair(left, right, typeof(float)) || IsExactPrimitivePair(left, right, typeof(double)) || IsExactOrderedEnumPair(left, right, false)
     }
 
-    // Unsigned cgt.un/clt.un admit only an exact matching UInt32 or UInt64 pair.
+    // Unsigned cgt.un/clt.un admit only an exact matching UInt32 or UInt64 pair, or one enum whose
+    // underlying type is one of those two.
     static func IsUnsignedComparablePair(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode): bool {
-        return IsExactPrimitivePair(left, right, typeof(uint)) || IsExactPrimitivePair(left, right, typeof(ulong))
+        return IsExactPrimitivePair(left, right, typeof(uint)) || IsExactPrimitivePair(left, right, typeof(ulong)) || IsExactOrderedEnumPair(left, right, true)
+    }
+
+    // One enum on both sides, ordered by the instruction its UNDERLYING type orders with: the
+    // primitive binary planner selects cgt/clt for a signed underlying type and cgt.un/clt.un for
+    // `uint`/`ulong`, and this is the stack-shape half of that same choice.
+    static func IsExactOrderedEnumPair(left: ColumnarCodePlanStackNode, right: ColumnarCodePlanStackNode, unsigned: bool): bool {
+        if !IsExactBitwiseEnumPair(left, right) {
+            return false
+        }
+        underlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(left.ValueType)
+        unsignedUnderlying := underlying == typeof(uint) || underlying == typeof(ulong)
+        return unsignedUnderlying == unsigned
     }
 
     // ceq admits an Int32-promotable pair, an exact matching long/uint/ulong/float/double pair, an
@@ -3178,8 +3266,15 @@ class ColumnarCodePlanExecutor {
         return !left.IsAddress && !right.IsAddress && left.ValueKind == ColumnarCodePlanStackValueKind.Exact() && right.ValueKind == ColumnarCodePlanStackValueKind.Exact() && RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(left.ValueType, right.ValueType) && RuntimeTypeShapeFacts.IsEnumType(left.ValueType)
     }
 
+    // An Int64 slot's signedness is decided by where it lands: a `long`, a `ulong`, or an enum backed
+    // by one of them, which the CLR carries as exactly that slot (`IOControlCode.AbsorbRouterAlert` is
+    // an `ldc.i8`), just as a literal I4 lands in an `int`-backed enum.
     static func IsI8Destination(expectedType: Type): bool {
-        return expectedType == typeof(long) || expectedType == typeof(ulong)
+        if expectedType == typeof(long) || expectedType == typeof(ulong) {
+            return true
+        }
+        underlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(expectedType)
+        return underlying == typeof(long) || underlying == typeof(ulong)
     }
 
     // Reflection.Emit creates fresh SymbolType and TypeBuilderInstantiation wrappers

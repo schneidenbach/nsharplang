@@ -626,6 +626,10 @@ class Circle : IShape {
 }
 ```
 
+`Circle` inherits the default body of `Describe`. A class can supply its own implementation.
+The same applies to a method or property with a default body in a referenced C# interface.
+A referenced interface can also declare static members with their own bodies.
+
 ### Value Members in an Interface
 
 An interface may declare a **value member** — the same bare `Name: Type` spelling a class uses for

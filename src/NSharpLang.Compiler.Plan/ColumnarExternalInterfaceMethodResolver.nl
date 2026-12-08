@@ -5,10 +5,8 @@ import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
 
-// External-interface matching keeps the declaration host's exact policy: interface list order,
-// reflection GetMethods order, exact name, TypesEquivalent return, arity, then parameters from left
-// to right. Matching and completeness do not filter static, generic or default members and do not
-// recurse inherited interfaces. Structural capture starts only after a declaration match succeeds.
+// Match virtual interface slots by name, return type, arity and parameter types.
+// Completeness requires abstract slots. Structural capture starts after a declaration matches.
 class ColumnarExternalInterfaceMethodMatchParameter {
     readonly parameterValue: ParameterInfo
     readonly runtimeTypeValue: Type
@@ -778,6 +776,9 @@ class ColumnarExternalInterfaceMethodResolver {
                     continue
                 }
                 for externalMethod in externalInterface.GetMethods() {
+                    if !MatchesSlotKind(declaration, externalMethod) {
+                        continue
+                    }
                     matchedSignature := new ColumnarExternalInterfaceMethodMatch(
                         externalMethod,
                         memberName,
@@ -815,7 +816,7 @@ class ColumnarExternalInterfaceMethodResolver {
         definition := externalInterface.GetGenericTypeDefinition()
         closedArguments := externalInterface.GetGenericArguments()
         for openMethod in definition.GetMethods() {
-            if !BuilderBoundSignatureMatches(openMethod, closedArguments, memberName, returnType, parameterTypes) {
+            if !MatchesSlotKind(declaration, openMethod) || !BuilderBoundSignatureMatches(openMethod, closedArguments, memberName, returnType, parameterTypes) {
                 continue
             }
             rebound := TypeBuilder.GetMethod(externalInterface, openMethod)
@@ -828,6 +829,11 @@ class ColumnarExternalInterfaceMethodResolver {
                 declaration.AddExternalTarget(reboundMethod)
             }
         }
+    }
+
+    static func MatchesSlotKind(declaration: ColumnarMethodOverrideDeclaration, target: MethodInfo): bool {
+        sourceIsStatic := (declaration.BaseMethodAttributes & (int)MethodAttributes.Static) != 0
+        return target.IsVirtual && target.IsStatic == sourceIsStatic
     }
 
     static func BuilderBoundSignatureMatches(
@@ -978,29 +984,12 @@ class ColumnarExternalInterfaceMethodResolver {
     // that stops there emits, and then fails to LOAD: the inherited slot has no implementation and the
     // CLR says so at the first use.
     //
-    // The closure is the interface plus everything it inherits, deduplicated by runtime identity. A
-    // BUILDER-BOUND construction is left alone: its instantiation answers no reflection query at all,
-    // which is why its members already come from the generic definition.
+    // A constructed interface over a source argument cannot answer GetInterfaces itself.
+    // The builder interface ledger substitutes those arguments into the definition's base interfaces.
     static func InterfaceRequirementClosure(externalInterface: Type): List<Type> {
         closure := new List<Type>()
         closure.Add(externalInterface)
-        if ColumnarGenericTypeReceiverFacts.IsBuilderBoundConstruction(externalInterface) {
-            return closure
-        }
-        for inherited in externalInterface.GetInterfaces() {
-            if ColumnarGenericTypeReceiverFacts.IsBuilderBoundConstruction(inherited) {
-                continue
-            }
-            alreadyPresent := false
-            for seen in closure {
-                if seen == inherited {
-                    alreadyPresent = true
-                }
-            }
-            if !alreadyPresent {
-                closure.Add(inherited)
-            }
-        }
+        closure.AddRange(ColumnarSourceBuilderInterfaces.InterfacesOf(externalInterface))
         return closure
     }
 
@@ -1012,6 +1001,15 @@ class ColumnarExternalInterfaceMethodResolver {
                 lookupType := builderBound ? externalInterface.GetGenericTypeDefinition() : externalInterface
                 closedArguments := builderBound ? externalInterface.GetGenericArguments() : new Type[](0)
                 for externalMethod in lookupType.GetMethods() {
+                    // ONLY AN ABSTRACT SLOT DEMANDS AN IMPLEMENTATION. A default interface method (and
+                    // a default property or event accessor) carries its own body, which the CLR runs
+                    // for any implementer that does not override it, and a non-abstract static member
+                    // belongs to the interface alone. Both are exactly C#'s rule (#356); a member the
+                    // implementer DOES declare still overrides the default through ordinary name
+                    // matching.
+                    if !externalMethod.IsAbstract {
+                        continue
+                    }
                     exactImplementation: ColumnarInstanceMethodDef? = null
                     if !builderBound && !externalMethod.IsGenericMethod && TryFindExactSourceImplementation(
                         implementer,
@@ -1139,7 +1137,7 @@ class ColumnarExternalInterfaceMethodResolver {
                     continue
                 }
                 for externalMethod in externalInterface.GetMethods() {
-                    if externalMethod.Name == memberName && ColumnarExternalInterfaceMethodMatch.OpenMethodTypeParameterCount(externalMethod) == typeParameterCount && externalMethod.GetParameters().Length == parameterCount {
+                    if externalMethod.IsVirtual && !externalMethod.IsStatic && externalMethod.Name == memberName && ColumnarExternalInterfaceMethodMatch.OpenMethodTypeParameterCount(externalMethod) == typeParameterCount && externalMethod.GetParameters().Length == parameterCount {
                         return true
                     }
                 }

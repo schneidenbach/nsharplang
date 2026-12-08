@@ -1199,6 +1199,17 @@ class ColumnarInstanceMemberPlanner {
             }
         }
 
+        indexedNames := bindings.IndexedTupleNames
+        if names == null && indexedNames != null && nodes.Kind(candidate) == ColumnarExpressionNodeKind.IndexAccessExpression && nodes.ChildCount(candidate) == 2 {
+            collection := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(candidate, 0))
+            if collection >= 0 && nodes.Kind(collection) == ColumnarExpressionNodeKind.IdentifierExpression {
+                local: LocalBuilder? = null
+                if bindings.Locals.TryGetValue(nodes.Text(source, collection), out local) && local != null {
+                    indexedNames.TryGetValue(local, out names)
+                }
+            }
+        }
+
         if names == null {
             return memberName
         }

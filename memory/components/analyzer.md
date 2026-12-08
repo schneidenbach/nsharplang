@@ -2921,6 +2921,17 @@ NOT YET: a collection expression whose elements have no common type, written aga
 overload set of the same arity, type-checks and then declines at emission — `ColumnarIlEmitter`'s
 static-call arm selects a same-arity candidate before it looks at the argument.
 
+### A plain value at a `T?` position binds `T` (#338)
+
+C#'s lower-bound inference from a non-nullable value type `U` to `V1?` is an inference from `U` to
+`V1`. The emitter's unifier (`ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgument`) is
+structural and stays so; `TryUnifyGenericCallArgumentLiftingToNullable` adds the lift and is used
+ONLY where each argument is then emitted against its substituted parameter type (which performs the
+`int` -> `int?` conversion): the sibling preflight pass, `TryInferBareSiblingTypeArguments` (free and
+static source generics in the call door), and a lift-only pre-pass in `TryEmitGenericSourceMethodCall`
+(instance methods). A caller that unifies AFTER emitting a bare argument must not use it — that is
+an `InvalidProgramException`, not a decline.
+
 ### Generic methods declared by user types
 
 A `class`, `struct` or `record` may declare a generic method. The analyzer treats its type
@@ -3389,6 +3400,25 @@ The backend mirror is `ColumnarPrimitiveBinaryPlanner`: `TryAppendAdoptedInteger
 `ConstantConversionFacts` (which is why a hexadecimal constant adopts where the old decimal-digit
 scan refused it), `TryReplanWithAdoptedLeftLiteral` replans the pair when the constant is written
 FIRST, and `TryAppendShift` covers `uint` as well as int/long/ulong.
+
+### Enum operators (#346, 2026-12-07)
+
+The C# §12.10 / §12.12 enum operator set is typed in `AnalyzerOperatorExpressions`:
+`EnumArithmeticResultOrNull` answers `E + U`, `U + E`, `E - U` → `E` and `E - E` → `U`, where `U`
+is the enum's underlying type (`EnumUnderlyingTypeOrNull`: a source enum is `int`, an external one
+reads `GetEnumUnderlyingType`). The integral operand must convert implicitly to `U`, or be a constant
+that fits (`IsAssignableWithConstant`), so `AceFlags + 1` works over a byte-backed enum while
+`E + E`, `1 - E`, `E + 1L` and `E < OtherEnum` stay NL202. Ordering over ONE enum is `bool`; `~E`
+and `& | ^` keep `E`. Lifted forms go through the same rule.
+
+Backend owners, which must agree with the analyzer: `ColumnarNumericFacts.BitwiseEnumUnderlyingType`
+is the single "which enums run on the stack" rule; `ColumnarPrimitiveBinaryPlanner.TryAppendEnumArithmetic`
+and the ordering arm plan the front-door shapes (iterator/async bodies); `ColumnarCodePlanExecutor`
+validates them (`EnumArithmeticResultType`, `IsExactOrderedEnumPair`, long/ulong enums as I8
+destinations); `ColumnarIlEmitter.TrySelectEnumElementBinary` / `EmitEnumElementBinary` handle the
+residual and lifted paths, narrowing `+`/`-` results back to a byte/short underlying type (with
+`conv.ovf` under `checked`). Ordering uses the UNDERLYING signedness (`clt.un` for a uint-backed enum).
+`++`/`--` and `e += n` on an enum are NOT covered here; they ride the read-modify-write work.
 
 ### Assignment Compatibility
 `IsAssignable(target, source)` checks if source can be assigned to target:
@@ -4722,6 +4752,11 @@ The order is the language rule: array → `string` → the enumerator pattern (a
 parameterless `GetEnumerator()` whose result has a readable `Current` and a parameterless
 `bool MoveNext()`) → `IEnumerable<T>` → the non-generic `IEnumerable` (element `object`).
 
+A reflected pattern that exposes `object` as `Current` can yield to a unique closed
+`IEnumerable<T>` with a more specific element type. The analyzer and the foreach planner ask
+`ForeachPatternFacts.FindTypedSequenceForObjectPattern` for this case. The emitted loop dispatches
+through the typed interface, which gives a `MatchCollection` loop a `Match` element (#281).
+
 Four things about this owner are load-bearing:
 
 - **EVERY IDENTITY TEST IS BY `FullName`, NEVER BY `typeof`.** The analyser reads referenced
@@ -6044,8 +6079,17 @@ The KEY, though, is the very tuple the collection's written type named. The fore
 to `LabeledContextOfCollection` (the factored "own written type ?? the binding's remembered context ??
 the nearest receiver-chain link") into `_labeledContextByVariable`, exactly as a `:=` local already
 does, and the ordinary member walk finds the element. Names whose ONLY source is a lambda's own tuple
-LITERAL (`GroupBy(r => (Code: r.Code, Amount: r.Amount))`) still do not survive: nothing WRITTEN names
-them, which is a different gap from this one.
+LITERAL (`GroupBy(r => (Code: r.Code, Amount: r.Amount))`) are a different mechanism (#325): the
+emitter records, per lambda node, the tuple type and names an expression-bodied lambda produced
+(`_lambdaBodyTupleTypes`/`_lambdaBodyTupleNames`, written by the final body emission AND by
+`TryPreflightContextualLambdaReturnType`, so a member read can be typed before the chain is emitted).
+`LambdaChainTupleNames` follows the receiver and the recorded origins of locals and loop variables.
+The selected method's open signature identifies which selector supplies the returned element or
+property. This keeps a same-shaped sort key or grouping key from replacing element labels.
+An unnamed selector that supplies the requested value ends the search. Lambda parameters take labels
+from the written parameter type, the receiver's labelled context, or that chain walk. A materialized
+list stores inferred element labels against its local storage slot, which
+`ColumnarRangeIndexPlanner` makes available to member lookup for `l[0].Name`.
 
 **And a coalesce has a preflight type.** Deleting the `string.IndexOf` table exposed the reason it
 existed: `ColumnarIlEmitter.TryGetPreflightBinaryExpressionType` typed both operands of a `??` and then

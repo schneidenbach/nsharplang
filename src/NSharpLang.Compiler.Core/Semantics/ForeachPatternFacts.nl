@@ -132,6 +132,27 @@ class ForeachPatternFacts {
         return FindUniqueConstructedInterface(clrType, SequenceInterfaceName())
     }
 
+    // Some external types, such as MatchCollection, have an object-valued enumeration pattern
+    // and also implement a typed sequence interface. Prefer a unique, more precise interface to
+    // give the loop its declared element type and dispatch through that interface (#281).
+    static func FindTypedSequenceForObjectPattern(clrType: Type, pattern: ForeachEnumeratorPattern): Type? {
+        if pattern == null || !string.Equals(pattern.ElementType.FullName, "System.Object", StringComparison.Ordinal) {
+            return null
+        }
+
+        sequenceInterface := FindSequenceInterface(clrType)
+        if sequenceInterface == null || sequenceInterface.ContainsGenericParameters {
+            return null
+        }
+
+        arguments := sequenceInterface.GetGenericArguments()
+        if arguments.Length != 1 || string.Equals(arguments[0].FullName, "System.Object", StringComparison.Ordinal) {
+            return null
+        }
+
+        return sequenceInterface
+    }
+
     static func FindAsyncSequenceInterface(clrType: Type): Type? {
         return FindUniqueConstructedInterface(clrType, AsyncSequenceInterfaceName())
     }

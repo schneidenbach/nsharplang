@@ -43,6 +43,11 @@ class LoopSequenceTypeFacts {
 
         pattern := ForeachPatternFacts.FindPattern(clrType)
         if pattern != null {
+            retrofitted := ForeachPatternFacts.FindTypedSequenceForObjectPattern(clrType, pattern)
+            if retrofitted != null {
+                return SingleTypeArgument(retrofitted)
+            }
+
             return pattern.ElementType
         }
 

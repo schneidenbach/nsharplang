@@ -63,6 +63,18 @@ sealed class ColumnarIlEmitter {
     // value in a local is not a place names can be lost. `_labeledTypeByVariable` answers what a
     // binding IS; this answers where it CAME FROM, and only one of the two is ever set for a name.
     private readonly _labeledContextByVariable: Dictionary<string, string>
+    // THE TUPLE A LAMBDA LITERAL'S EXPRESSION BODY PRODUCED, keyed by the lambda's node: its CLR type
+    // and the element names the body spelled. `xs.Select(x => (Name: "n", Age: x))` names the
+    // elements of the sequence it returns in the SELECTOR, not in any written type, so a later hop
+    // of the same chain (`.Where(t => t.Age > 1)`, `for t in ...`) finds them here by the type the
+    // value still has.
+    private readonly _tupleResultSelectors: Dictionary<int, (Output: Type, Parameter: Type)>
+    private readonly _lambdaBodyTupleTypes: Dictionary<int, Type>
+    private readonly _lambdaBodyTupleNames: Dictionary<int, string[]>
+    // The initializer an untyped local was bound from, so the chain search above continues through
+    // `q := xs.Select(x => (Name: "n", Age: x))` into `q.First().Name`.
+    private readonly _indexedTupleNames: Dictionary<LocalBuilder, string[]>
+    private readonly _chainOriginByVariable: Dictionary<string, int>
     // THE PATHS FLOW HAS PROVED PRESENT AT THIS POINT IN THE BODY — the emit-side half of the
     // analyzer's narrowing, and the only thing that lets a `Nullable<T>` read be READ as its `T`.
     // The analyzer rewrites the SYMBOL's type when a guard clause proves a name non-null, and
@@ -567,6 +579,11 @@ sealed class ColumnarIlEmitter {
         _tupleNamesByVariable = new Dictionary<string, string[]>(StringComparer.Ordinal)
         _labeledTypeByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
         _labeledContextByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
+        _tupleResultSelectors = new Dictionary<int, (Output: Type, Parameter: Type)>()
+        _lambdaBodyTupleTypes = new Dictionary<int, Type>()
+        _lambdaBodyTupleNames = new Dictionary<int, string[]>()
+        _indexedTupleNames = new Dictionary<LocalBuilder, string[]>()
+        _chainOriginByVariable = new Dictionary<string, int>(StringComparer.Ordinal)
         _narrowedNonNull = new HashSet<string>(StringComparer.Ordinal)
         _preserveNullableNode = -1
         _neverReturningCallStatements = new HashSet<int>()
@@ -1556,6 +1573,187 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
+    // A LAMBDA PARAMETER'S TUPLE ELEMENT NAMES. A parameter is a binding like any other, and the names
+    // its value carries come from the same three places C# reads them from:
+    //   * a WRITTEN parameter type (`(t: (Name: string, Age: int)) => t.Age`) names them itself;
+    //   * a CONTEXTUAL parameter takes the element its call's receiver (or another argument) was
+    //     declared with: `people.Where(t => t.Age > 1)` over `List<(Name: string, Age: int)>` hands
+    //     `t` the very sub-type of that written spelling whose CLR handle the parameter has;
+    //   * a receiver produced by an earlier lambda of the chain hands over the names that lambda's
+    //     body spelled (`xs.Select(x => (Name: "n", Age: x)).Where(t => t.Age > 1)`).
+    // The parameter's CLR type always decides which sub-type is meant; a spelling that does not
+    // resolve to it is never borrowed.
+    private func SeedLambdaParameterTupleNames(bodyEmitter: ColumnarIlEmitter, lambdaIdx: int, parameterNames: string[], parameterTypes: Type[]) {
+        if (parameterNames == null || parameterTypes == null || parameterNames.Length != parameterTypes.Length) {
+            return
+        }
+        callNode := EnclosingCallOfArgument(lambdaIdx)
+        for p := 0; p < parameterNames.Length; p++ {
+            name := parameterNames[p]
+            parameterType := parameterTypes[p]
+            if (name == null || name.Length == 0 || parameterType == null) {
+                continue
+            }
+            // The parameter SHADOWS any enclosing binding of the same name, names and all.
+            bodyEmitter._labeledTypeByVariable.Remove(name)
+            bodyEmitter._tupleNamesByVariable.Remove(name)
+            bodyEmitter._labeledContextByVariable.Remove(name)
+            written := WrittenLambdaParameterTypeText(lambdaIdx, p)
+            if (written != null && ColumnarTupleElementNames.HasAnyName(ColumnarTupleElementNames.Flatten(written))) {
+                bodyEmitter.SeedTupleBinding(name, written, null)
+                continue
+            }
+            if (callNode < 0) {
+                continue
+            }
+            contextualLabeled := ContextualArgumentLabeled(callNode, lambdaIdx, parameterType)
+            if (contextualLabeled != null) {
+                bodyEmitter.SeedTupleBinding(name, contextualLabeled, null)
+                continue
+            }
+            chainNames := LambdaChainTupleNames(ReceiverOfExpressionNode(callNode), parameterType)
+            if (chainNames != null) {
+                bodyEmitter.SeedTupleBinding(name, null, chainNames)
+            }
+        }
+    }
+
+    private func SeedTupleBinding(name: string, labeled: string?, names: string[]?) {
+        tupleNames := names
+        if (labeled != null) {
+            _labeledTypeByVariable[name] = labeled
+            if (tupleNames == null) {
+                tupleNames = ColumnarTupleElementNames.TopLevelNames(labeled)
+            }
+        }
+        if (tupleNames != null) {
+            _tupleNamesByVariable[name] = tupleNames
+        }
+    }
+
+    // The written type of lambda parameter `p`, whitespace removed, or null when it is contextual.
+    private func WrittenLambdaParameterTypeText(lambdaIdx: int, p: int): string? {
+        parameterNode := Child(lambdaIdx, p)
+        parameterSpan := _source.Substring(_nodes.SpanStart(parameterNode), _nodes.SpanLength(parameterNode))
+        colon := parameterSpan.IndexOf(":", StringComparison.Ordinal)
+        if (colon < 0) {
+            return null
+        }
+        written := ColumnarTypeCanonicalizer.RemoveWhitespace(parameterSpan.Substring(colon + 1))
+        if (written.Length == 0) {
+            return null
+        }
+        return written
+    }
+
+    // The call a node is a direct argument of, or -1. The node table records children only, so the
+    // owner is found by scanning for the one call that lists this node after its callee.
+    private func EnclosingCallOfArgument(argumentNode: int): int {
+        nodeCount := _nodes.Kinds.Length
+        for candidate := 0; candidate < nodeCount; candidate++ {
+            if (_nodes.Kind(candidate) != ColumnarExpressionNodeKind.CallExpression) {
+                continue
+            }
+            childCount := _nodes.ChildCount(candidate)
+            for c := 1; c < childCount; c++ {
+                if (Child(candidate, c) == argumentNode) {
+                    return candidate
+                }
+            }
+        }
+        return -1
+    }
+
+    // The written sub-type, of the call's receiver or of another argument, whose CLR handle is the
+    // parameter's type.
+    private func ContextualArgumentLabeled(callNode: int, lambdaIdx: int, parameterType: Type): string? {
+        receiver := ReceiverOfExpressionNode(callNode)
+        if (receiver >= 0) {
+            receiverContext := LabeledContextOfCollection(receiver)
+            found: string? = null
+            if (receiverContext != null && TryFindLabeledSubtreeForType(receiverContext, parameterType, out found)) {
+                return found
+            }
+        }
+        argumentCount := _nodes.ChildCount(callNode)
+        for a := 1; a < argumentCount; a++ {
+            argument := Child(callNode, a)
+            if (argument == lambdaIdx || ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(argument))) {
+                continue
+            }
+            argumentContext := LabeledContextOfCollection(argument)
+            argumentFound: string? = null
+            if (argumentContext != null && TryFindLabeledSubtreeForType(argumentContext, parameterType, out argumentFound)) {
+                return argumentFound
+            }
+        }
+        return null
+    }
+
+    // Walk a receiver chain for a lambda argument whose expression body produced a tuple of exactly
+    // `target`'s type with element names.
+    private func LambdaChainTupleNames(node: int, target: Type): string[]? {
+        if (node < 0 || target == null || _tupleResultSelectors.Count == 0) {
+            return null
+        }
+        projectedOwner: System.Type? = null
+        projectedMember := ""
+        expression := UnwrapParenthesizedNode(node)
+        if (expression >= 0 && _nodes.Kind(expression) == ColumnarExpressionNodeKind.MemberAccessExpression) {
+            let receiverType: System.Type? = null
+            if (TryGetPreflightExpressionType(Child(expression, 0), out receiverType) && receiverType != null && receiverType.IsGenericType) {
+                projectedOwner = receiverType.GetGenericTypeDefinition()
+                projectedMember = ColumnarNodeTextFacts.Text(_nodes, _source, expression)
+            }
+        }
+        current := node
+        depth := 0
+        while (current >= 0 && depth < 64) {
+            current = UnwrapParenthesizedNode(current)
+            if (_nodes.Kind(current) == ColumnarExpressionNodeKind.CallExpression) {
+                argumentCount := _nodes.ChildCount(current)
+                for a := 1; a < argumentCount; a++ {
+                    argument := Child(current, a)
+                    let bodyType: System.Type? = null
+                    bodyNames: string[]? = null
+                    let selector: (Output: Type, Parameter: Type) = (typeof(object), typeof(object))
+                    if (_tupleResultSelectors.TryGetValue(argument, out selector) && SelectorNamesProjection(selector.Output, selector.Parameter, projectedOwner, projectedMember) && _lambdaBodyTupleTypes.TryGetValue(argument, out bodyType) && bodyType != null && TypesEquivalent(bodyType, target) && _lambdaBodyTupleNames.TryGetValue(argument, out bodyNames)) {
+                        // The NEAREST selector producing this type decides: one that built an unnamed
+                        // tuple ends the search with no names rather than borrowing an earlier hop's.
+                        if (bodyNames == null || bodyNames.Length == 0) {
+                            return null
+                        }
+                        return bodyNames
+                    }
+                }
+            }
+            next := ReceiverOfExpressionNode(current)
+            if (next < 0 && _nodes.Kind(current) == ColumnarExpressionNodeKind.IdentifierExpression && _nodes.ValueStart(current) >= 0) {
+                origin := 0
+                if (_chainOriginByVariable.TryGetValue(ColumnarNodeTextFacts.Text(_nodes, _source, current), out origin)) {
+                    next = origin
+                }
+            }
+            current = next
+            depth += 1
+        }
+        return null
+    }
+
+    // Remember the names an EXPRESSION-bodied lambda's tuple result carried, read by the body's own
+    // emitter (where the lambda's parameters and their names are bound).
+    private func RecordLambdaBodyTupleNames(lambdaIdx: int, bodyNode: int, bodyReturnType: Type, bodyEmitter: ColumnarIlEmitter) {
+        if (bodyReturnType == null || _nodes.Kind(bodyNode) == ColumnarStatementNodeKind.BlockStatement) {
+            return
+        }
+        if (!ColumnarTypeOfPlanner.IsSupportedType(bodyReturnType) || !bodyReturnType.IsGenericType || !(bodyReturnType.GetGenericTypeDefinition().FullName ?? "").StartsWith("System.ValueTuple`", StringComparison.Ordinal)) {
+            return
+        }
+        bodyNames := bodyEmitter.TupleNamesOfExpressionNode(bodyNode)
+        _lambdaBodyTupleTypes[lambdaIdx] = bodyReturnType
+        _lambdaBodyTupleNames[lambdaIdx] = bodyNames ?? new string[](0)
+    }
+
     // Emit a NON-CAPTURING expression-bodied LAMBDA literal (kind 39 — L1b): synthesize an Assembly|Static
     // `<Lambda>_{n}` method on Program typed from the delegate's Invoke (params are contextually typed — the legacy
     // GetLambdaSignature), emit the body via a SUB-emitter scoped to ONLY the lambda params (an enclosing-binding
@@ -1746,9 +1944,11 @@ sealed class ColumnarIlEmitter {
                     null,
                     null
                 )
+                SeedLambdaParameterTupleNames(subEmitter, lambdaIdx, lambdaSignature.ParameterNames, signatureTypes)
                 if (!subEmitter.EmitLambdaBody(bodyIl, bodyNode, bodyReturnType)) {
                     return DeclineMember("emit.body", "lambda body emission declined", bodyNode, "lambda")
                 }
+                RecordLambdaBodyTupleNames(lambdaIdx, bodyNode, bodyReturnType, subEmitter)
             }
             if (placement.Mode == ColumnarLambdaPlacementMode.InstanceThis) {
                 _il.Emit(OpCodes.Ldarg_0)
@@ -1851,9 +2051,11 @@ sealed class ColumnarIlEmitter {
                 null,
                 null
             )
+            SeedLambdaParameterTupleNames(closureEmitter, lambdaIdx, lambdaSignature.ParameterNames, signatureTypes)
             if (!closureEmitter.EmitLambdaBody(closureIl, bodyNode, bodyReturnType)) {
                 return DeclineMember("emit.body", "capturing lambda body emission declined", bodyNode, "lambda")
             }
+            RecordLambdaBodyTupleNames(lambdaIdx, bodyNode, bodyReturnType, closureEmitter)
         }
         (must _displayClasses).Add(display)
         if (!TryEmitLambdaDisplayConstruction(displayBuild)) {
@@ -3071,7 +3273,7 @@ sealed class ColumnarIlEmitter {
 
             let preflightType: System.Type? = null
             if TryGetPreflightExpressionType(argNode, out preflightType) {
-                if (!ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgument(target.TypeParams, binding, declared, preflightType)) {
+                if (!ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(target.TypeParams, binding, declared, preflightType)) {
                     return Decline("emit.call.generic-unification", "generic call argument " + inferencePosition.ToString() + " did not unify with the selected signature", argNode)
                 }
             }
@@ -3594,6 +3796,21 @@ sealed class ColumnarIlEmitter {
             }
             effectiveParamTypes = substitutedParamTypes
             effectiveReturnType = SubstituteOwnerTypeArguments(declaredReturnType, ownerParameters, ownerTypeArguments)
+        }
+
+        // A PLAIN VALUE AT A `T?` POSITION BINDS `T` BEFORE ANY ARGUMENT IS EMITTED, so the loop
+        // below emits it against the closed `Nullable<T>` (which converts it) instead of emitting a
+        // bare value that no binding can unify. `c.Same(1, absent)` is the shape.
+        for liftPosition := 1; liftPosition <= argCount; liftPosition++ {
+            liftDeclared := effectiveParamTypes[liftPosition - 1]
+            liftNode := Child(callIdx, liftPosition)
+            if (liftDeclared.IsByRef || !liftDeclared.IsGenericType || liftDeclared.IsGenericTypeDefinition || !ColumnarNullableMetadata.IsNullableValueTypeShape(liftDeclared.GetGenericTypeDefinition()) || ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(liftNode))) {
+                continue
+            }
+            let liftActual: System.Type? = null
+            if (TryGetPreflightExpressionType(liftNode, out liftActual) && liftActual != null && liftActual.IsValueType && !ColumnarNullableMetadata.IsNullableValueTypeShape(liftActual)) {
+                ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(generics.TypeParams, binding, liftDeclared, liftActual)
+            }
         }
 
         for a := 1; a <= argCount; a++ {
@@ -6308,7 +6525,7 @@ sealed class ColumnarIlEmitter {
                         return DeclineStatic("emit.declaration.base-type", "base/interface type '" + baseInterfaceName + "' could not be resolved for '" + iface.Name + "'", iface.Name, -1, 0)
                     }
                     interfaceDef.InterfaceBases.Add(baseInterface)
-                    interfaceDef.Builder.AddInterfaceImplementation(baseInterface.Builder)
+                    ColumnarSourceBuilderInterfaces.Add(interfaceDef.Builder, baseInterface.Builder)
                     continue
                 }
                 selectedBaseInterface := ColumnarSelectedTypeReference.Missing(typeResolution.StructuralTypeReferences)
@@ -6316,7 +6533,7 @@ sealed class ColumnarIlEmitter {
                     return DeclineStatic("emit.declaration.base-type", "base/interface type '" + baseInterfaceName + "' could not be resolved for '" + iface.Name + "'", iface.Name, -1, 0)
                 }
                 interfaceDef.ExternalInterfaces.Add(selectedBaseInterface.RuntimeType)
-                interfaceDef.Builder.AddInterfaceImplementation(selectedBaseInterface.RuntimeType)
+                ColumnarSourceBuilderInterfaces.Add(interfaceDef.Builder, selectedBaseInterface.RuntimeType)
             }
             for m := 0; m < iface.MethodNames.Length; m++ {
                 let memberReturn: System.Type = null
@@ -10918,6 +11135,14 @@ sealed class ColumnarIlEmitter {
             local := _il.DeclareLocal(initType)
             _il.Emit(OpCodes.Stloc, local)
             _locals[name] = local
+            _chainOriginByVariable[name] = Child(idx, 0)
+            if (_lambdaBodyTupleTypes.Count > 0 && IsSupportedReadableIndexedCollectionType(initType)) {
+                arguments := initType.GetGenericArguments()
+                elementNames := LambdaChainTupleNames(Child(idx, 0), arguments[arguments.Length - 1])
+                if (elementNames != null) {
+                    _indexedTupleNames[local] = elementNames
+                }
+            }
             // Tuple ELEMENT NAMES derived from the initializer (a named literal, an identifier copy,
             // or a sibling call with a named return type) carry onto the local for member access.
             inferredTupleNames := TupleNamesOfExpressionNode(Child(idx, 0))
@@ -12238,6 +12463,7 @@ sealed class ColumnarIlEmitter {
             // follows, asked of the element type the foreach plan settled.
             foreachElementLabeled := LabeledElementOfCollection(collectionNode, foreachPlan.ElementType)
             foreachCollectionContext: string? = null
+            foreachChainNamed := false
             if (foreachElementLabeled != null) {
                 _labeledTypeByVariable[varName] = foreachElementLabeled
                 foreachElementNames := ColumnarTupleElementNames.TopLevelNames(foreachElementLabeled)
@@ -12257,6 +12483,14 @@ sealed class ColumnarIlEmitter {
                 if (foreachCollectionContext != null) {
                     _labeledContextByVariable[varName] = foreachCollectionContext
                 }
+                // A SEQUENCE WHOSE ELEMENTS A SELECTOR NAMED: `xs.Select(x => (Name: "n", Age: x))`
+                // spells the names in the lambda, not in any written type.
+                _chainOriginByVariable[varName] = collectionNode
+                foreachChainNames := LambdaChainTupleNames(collectionNode, foreachPlan.ElementType)
+                if (foreachChainNames != null) {
+                    _tupleNamesByVariable[varName] = foreachChainNames
+                    foreachChainNamed = true
+                }
             }
 
             if (!EmitForeachLoopBody(foreachPlan, collectionType, varName, body, declaredElementType)) {
@@ -12270,6 +12504,10 @@ sealed class ColumnarIlEmitter {
             if (foreachCollectionContext != null) {
                 _labeledContextByVariable.Remove(varName)
             }
+            if (foreachChainNamed) {
+                _tupleNamesByVariable.Remove(varName)
+            }
+            _chainOriginByVariable.Remove(varName)
 
             columnarStringKeySnapshot13 := new List<string>(_locals.Keys)
 
@@ -15013,7 +15251,8 @@ sealed class ColumnarIlEmitter {
             out legacyWholeSubtreePlanning,
             out columnarResolvedType,
             _typeResolutionStructs.StructuralTypeReferences,
-            _modifiedMemberReferences
+            _modifiedMemberReferences,
+            _indexedTupleNames
         )) {
             return true
         }
@@ -15212,7 +15451,9 @@ sealed class ColumnarIlEmitter {
                 if (operandType != typeof(int) && operandType != typeof(uint) && operandType != typeof(long) && operandType != typeof(ulong) && !RuntimeTypeShapeFacts.IsEnumType(operandType)) {
                     return false
                 }
-                _il.Emit(OpCodes.Not)
+                if (!EmitPrimitiveElementUnary("~", operandType)) {
+                    return false
+                }
                 columnarResolvedType = operandType
                 return true
             } else if columnarSwitchValue3 == "!" {
@@ -15529,6 +15770,9 @@ sealed class ColumnarIlEmitter {
             if (TryEmitLiftedNullableBinary(idx, op, out columnarResolvedType)) {
                 return true
             }
+            if (TryEmitEnumOperatorBinary(idx, op, out columnarResolvedType)) {
+                return true
+            }
             if (TryEmitPromotedNumericBinary(idx, op, out columnarResolvedType)) {
                 return true
             }
@@ -15625,10 +15869,16 @@ sealed class ColumnarIlEmitter {
             } else if columnarSwitchValue4 == "<" || columnarSwitchValue4 == ">" || columnarSwitchValue4 == "<=" || columnarSwitchValue4 == ">=" {
                 // Ordering on int, long, char (signed), ulong/uint (UNSIGNED compares), or double/float
                 // (ORDERED Clt/Cgt for `<`/`>`; UNORDERED complement for `<=`/`>=` so a NaN yields false).
-                if (!ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(double) && opType != typeof(float)) {
+                // One enum orders as its underlying type.
+                orderType := opType
+                orderEnumUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(opType)
+                if (orderEnumUnderlying != null) {
+                    orderType = orderEnumUnderlying
+                }
+                if (!ColumnarNumericFacts.IsIntPromotable(orderType) && orderType != typeof(long) && orderType != typeof(ulong) && orderType != typeof(uint) && orderType != typeof(double) && orderType != typeof(float)) {
                     return false
                 }
-                EmitComparison(op, opType == typeof(ulong) || opType == typeof(uint), opType == typeof(double) || opType == typeof(float))
+                EmitComparison(op, orderType == typeof(ulong) || orderType == typeof(uint), orderType == typeof(double) || orderType == typeof(float))
                 columnarResolvedType = typeof(bool)
                 return true
             } else if columnarSwitchValue4 == "==" || columnarSwitchValue4 == "!=" {
@@ -15697,8 +15947,8 @@ sealed class ColumnarIlEmitter {
                 // Bitwise and/or/xor on one matched operand type. An operand outside the planner's
                 // surface reaches here -- `diff | ((int)a[i] ^ (int)b[i])` has a cast on each side --
                 // and the instruction is the one the planner would have chosen: the small integers
-                // promote to int, and the 32/64-bit and bool types keep their own.
-                if (!ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(bool)) {
+                // promote to int, and the 32/64-bit and bool types keep their own. One enum keeps itself.
+                if (!ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(bool) && !ColumnarNumericFacts.IsBitwiseEnum(opType)) {
                     return false
                 }
                 _il.Emit(op == "&" ? OpCodes.And : op == "|" ? OpCodes.Or : OpCodes.Xor)
@@ -21586,10 +21836,26 @@ sealed class ColumnarIlEmitter {
         // names one level inside the WRITTEN type of whatever it was read out of, and the labelled
         // canonical is the only spelling that still has them there.
         labeled := LabeledTypeOfExpressionNode(node)
-        if (labeled == null) {
-            return null
+        if (labeled != null) {
+            labeledNames := ColumnarTupleElementNames.TopLevelNames(labeled)
+            if (labeledNames != null) {
+                return labeledNames
+            }
         }
-        return ColumnarTupleElementNames.TopLevelNames(labeled)
+        // A VALUE TAKEN OUT OF A SEQUENCE A SELECTOR NAMED: `....OrderBy(t => t.Age).First()` (or
+        // `list[1]` of its `ToList()`) is the tuple `Select(x => (Name: "n", Age: x))` built, and only
+        // that lambda spelled it. A written type further up the chain (`xs: List<int>`) names nothing
+        // here, so it does not end the search.
+        if (_lambdaBodyTupleTypes.Count > 0) {
+            let resultType: System.Type? = null
+            if (TryGetPreflightExpressionType(node, out resultType) && resultType != null) {
+                return LambdaChainTupleNames(node, resultType)
+            }
+            if (TryIndexedElementTypeOfBinding(node, out resultType) && resultType != null) {
+                return LambdaChainTupleNames(node, resultType)
+            }
+        }
+        return null
     }
 
     private func TupleNamesOfExpressionNodeCore(node: int): string[]? {
@@ -21900,6 +22166,36 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // The element type an index read `binding[i]` answers, from the BINDING's declared type, for the
+    // reads preflight cannot type before the receiver is emitted.
+    private func TryIndexedElementTypeOfBinding(node: int, out elementType: Type): bool {
+        elementType = null
+        unwrapped := UnwrapParenthesizedNode(node)
+        if (_nodes.Kind(unwrapped) != ColumnarExpressionNodeKind.IndexAccessExpression) {
+            return false
+        }
+        let receiverType: System.Type? = null
+        if (!TryGetDeclaredBindingType(ReceiverOfExpressionNode(unwrapped), out receiverType) || receiverType == null) {
+            return false
+        }
+        if (receiverType.IsArray) {
+            arrayElement := receiverType.GetElementType()
+            if (arrayElement == null) {
+                return false
+            }
+            elementType = arrayElement
+            return true
+        }
+        if (!receiverType.IsGenericType) {
+            return false
+        }
+        position := ColumnarInstanceMemberPlanner.IndexerResultArgumentPosition(receiverType.GetGenericTypeDefinition())
+        if (position < 0) {
+            return false
+        }
+        elementType = receiverType.GetGenericArguments()[position]
+        return true
+    }
     // The CLR type a BINDING was declared with, without emitting anything. A local, a parameter and a
     // lifted local all answer; everything else falls back to the ordinary preflight.
     private func TryGetDeclaredBindingType(node: int, out columnarResolvedType: Type): bool {
@@ -22664,17 +22960,17 @@ sealed class ColumnarIlEmitter {
         }
 
         EmitLiftedOperandValue(targetLocal, targetType, true)
-        if (!TypesEquivalent(targetElement, targetParameter) && !TryEmitImplicitWidening(targetElement, targetParameter)) {
+        if (!TypesEquivalent(targetElement, targetParameter) && !TryEmitImplicitWidening(targetElement, targetParameter) && !TryEmitEnumOperandWidening(targetElement, targetParameter)) {
             return false
         }
         EmitLiftedOperandValue(valueLocal, valueType, valueLifted)
-        if (!TypesEquivalent(valueElement, valueParameter) && !TryEmitImplicitWidening(valueElement, valueParameter)) {
+        if (!TypesEquivalent(valueElement, valueParameter) && !TryEmitImplicitWidening(valueElement, valueParameter) && !TryEmitEnumOperandWidening(valueElement, valueParameter)) {
             return false
         }
         if (operatorMethod != null) {
             _il.Emit(OpCodes.Call, operatorMethod)
         } else {
-            if (!EmitPrimitiveElementBinary(op, targetParameter, false)) {
+            if (!EmitSelectedElementBinary(op, targetElement, valueElement, targetParameter, false)) {
                 return false
             }
         }
@@ -23140,18 +23436,18 @@ sealed class ColumnarIlEmitter {
         }
 
         EmitLiftedOperandValue(leftLocal, leftType, leftLifted)
-        if (!TypesEquivalent(leftElement, leftParameter) && !TryEmitImplicitWidening(leftElement, leftParameter)) {
+        if (!TypesEquivalent(leftElement, leftParameter) && !TryEmitImplicitWidening(leftElement, leftParameter) && !TryEmitEnumOperandWidening(leftElement, leftParameter)) {
             return false
         }
         EmitLiftedOperandValue(rightLocal, rightType, rightLifted)
-        if (!TypesEquivalent(rightElement, rightParameter) && !TryEmitImplicitWidening(rightElement, rightParameter)) {
+        if (!TypesEquivalent(rightElement, rightParameter) && !TryEmitImplicitWidening(rightElement, rightParameter) && !TryEmitEnumOperandWidening(rightElement, rightParameter)) {
             return false
         }
 
         if (operatorMethod != null) {
             _il.Emit(OpCodes.Call, operatorMethod)
         } else {
-            if (!EmitPrimitiveElementBinary(op, leftParameter, relational)) {
+            if (!EmitSelectedElementBinary(op, leftElement, rightElement, leftParameter, relational)) {
                 return false
             }
         }
@@ -23417,14 +23713,13 @@ sealed class ColumnarIlEmitter {
             return true
         }
 
-        // A BITWISE OPERATOR OVER THE SAME ENUM ANSWERS THAT ENUM. The CLR carries an enum as its
-        // underlying integral value, so the instruction is the integral one and only the RESULT
-        // differs from the integral case.
-        if ((op == "&" || op == "|" || op == "^") && TypesEquivalent(leftElement, rightElement) && RuntimeTypeShapeFacts.IsEnumType(leftElement)) {
-            leftParameter = leftElement
-            rightParameter = rightElement
-            elementResult = leftElement
+        // C#'S ENUM OPERATORS -- bitwise and ordering over one enum, `E + U`, `U + E`, `E - U` and
+        // `E - E` -- are their own selection, ahead of the numeric promotion an enum is not part of.
+        if (TrySelectEnumElementBinary(op, leftElement, rightElement, out leftParameter, out rightParameter, out elementResult)) {
             return true
+        }
+        if (ColumnarNumericFacts.IsBitwiseEnum(leftElement) || ColumnarNumericFacts.IsBitwiseEnum(rightElement)) {
+            return false
         }
 
         opType: System.Type? = null
@@ -23470,6 +23765,210 @@ sealed class ColumnarIlEmitter {
             return operandType
         }
         return null
+    }
+
+    // C#'S ENUM OPERATORS, SELECTED OVER CLR TYPES (ECMA-334 §12.10.5, §12.10.6, §12.12.6, §12.13.3):
+    //   E & E, E | E, E ^ E      answer E
+    //   E < E (and > <= >=)      answer bool
+    //   E + U, U + E, E - U      answer E
+    //   E - E                    answers U
+    // where U is the enum's underlying type. The CLR carries an enum on the stack AS its underlying
+    // value, so an enum parameter is the enum itself (no conversion), and the integral operand's
+    // parameter is the stack form of U -- `int` for the int-promotable types, U itself otherwise. The
+    // integral operand is any integral type that converts to U implicitly, or an `int` the analyzer
+    // has already proved is a constant U holds (`byteFlags + 1`).
+    private static func TrySelectEnumElementBinary(op: string, leftElement: Type, rightElement: Type, out leftParameter: Type, out rightParameter: Type, out elementResult: Type): bool {
+        leftParameter = null
+        rightParameter = null
+        elementResult = null
+        leftUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(leftElement)
+        rightUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(rightElement)
+        if (leftUnderlying == null && rightUnderlying == null) {
+            return false
+        }
+
+        if (leftUnderlying != null && rightUnderlying != null) {
+            if (!TypesEquivalent(leftElement, rightElement)) {
+                return false
+            }
+            leftParameter = leftElement
+            rightParameter = rightElement
+            if (op == "&" || op == "|" || op == "^") {
+                elementResult = leftElement
+                return true
+            }
+            if (IsLiftedRelationalOperator(op)) {
+                elementResult = typeof(bool)
+                return true
+            }
+            if (op == "-") {
+                elementResult = leftUnderlying
+                return true
+            }
+            return false
+        }
+
+        if (op != "+" && op != "-") {
+            return false
+        }
+        if (leftUnderlying != null) {
+            if (!IsEnumArithmeticOperand(rightElement, leftUnderlying)) {
+                return false
+            }
+            leftParameter = leftElement
+            rightParameter = EnumStackType(leftUnderlying)
+            elementResult = leftElement
+            return true
+        }
+        if (op != "+" || rightUnderlying == null || !IsEnumArithmeticOperand(leftElement, rightUnderlying)) {
+            return false
+        }
+        leftParameter = EnumStackType(rightUnderlying)
+        rightParameter = rightElement
+        elementResult = rightElement
+        return true
+    }
+
+    // The evaluation-stack form of an enum's underlying type: the int-promotable types share Int32.
+    private static func EnumStackType(underlying: Type): Type {
+        if (ColumnarNumericFacts.IsIntPromotable(underlying)) {
+            return typeof(int)
+        }
+        return underlying
+    }
+
+    // C#'s implicit integral conversions into an enum's underlying type, plus the `int` constant the
+    // analyzer's constant rule admitted. A signed source never converts to an unsigned target except
+    // through that constant rule, and nothing converts implicitly to a narrower type.
+    private static func IsEnumArithmeticOperand(operand: Type, underlying: Type): bool {
+        if (TypesEquivalent(operand, underlying) || operand == typeof(int)) {
+            return true
+        }
+        unsignedOperand := operand == typeof(byte) || operand == typeof(ushort) || operand == typeof(char) || operand == typeof(uint)
+        signedOperand := operand == typeof(sbyte) || operand == typeof(short)
+        if (!unsignedOperand && !signedOperand) {
+            return false
+        }
+        if (underlying == typeof(long)) {
+            return true
+        }
+        if (underlying == typeof(int)) {
+            return operand != typeof(uint)
+        }
+        if (underlying == typeof(ulong)) {
+            return unsignedOperand
+        }
+        if (underlying == typeof(uint)) {
+            return unsignedOperand
+        }
+        if (underlying == typeof(short)) {
+            return operand == typeof(sbyte) || operand == typeof(byte)
+        }
+        if (underlying == typeof(ushort)) {
+            return operand == typeof(byte) || operand == typeof(char)
+        }
+        return false
+    }
+
+    // The integral operand of an enum operator, brought to the stack form `TrySelectEnumElementBinary`
+    // chose for it. Only the 64-bit forms need an instruction: every narrower value already occupies
+    // an Int32 slot, extended by its own signedness.
+    private func TryEmitEnumOperandWidening(source: Type, target: Type): bool {
+        if (TypesEquivalent(source, target)) {
+            return true
+        }
+        if (!ColumnarNumericFacts.IsIntPromotable(source) && source != typeof(uint)) {
+            return false
+        }
+        if (target == typeof(int) || target == typeof(uint)) {
+            return true
+        }
+        if (target != typeof(long) && target != typeof(ulong)) {
+            return false
+        }
+        if (source == typeof(byte) || source == typeof(ushort) || source == typeof(char) || source == typeof(uint)) {
+            _il.Emit(OpCodes.Conv_U8)
+        } else {
+            _il.Emit(OpCodes.Conv_I8)
+        }
+        return true
+    }
+
+    // The instruction for a selected element pair: an enum pair's own lowering, or the primitive one.
+    private func EmitSelectedElementBinary(op: string, leftElement: Type, rightElement: Type, leftParameter: Type, relational: bool): bool {
+        enumUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(leftElement)
+        if (enumUnderlying == null) {
+            enumUnderlying = ColumnarNumericFacts.BitwiseEnumUnderlyingType(rightElement)
+        }
+        if (enumUnderlying != null) {
+            return EmitEnumElementBinary(op, enumUnderlying, relational)
+        }
+        return EmitPrimitiveElementBinary(op, leftParameter, relational)
+    }
+
+    // AN ENUM OPERATOR IS ITS UNDERLYING TYPE'S OPERATOR, AT ITS UNDERLYING TYPE'S WIDTH. The
+    // instruction is the one the stack form selects -- unsigned compares and `.un` overflow checks for
+    // a `uint`/`ulong` enum -- and an addition or subtraction over a NARROW underlying type is then
+    // brought back to that type, because C# defines `E + U` as `(E)((U)e + u)`: a `byte` enum holding
+    // 255 plus 1 is 0 (or, in a checked body, an overflow), never 256.
+    private func EmitEnumElementBinary(op: string, underlying: Type, relational: bool): bool {
+        if (!EmitPrimitiveElementBinary(op, EnumStackType(underlying), relational)) {
+            return false
+        }
+        if (relational || (op != "+" && op != "-") || !ColumnarNumericFacts.IsIntPromotable(underlying)) {
+            return true
+        }
+        EmitEnumNarrowing(underlying, _overflowCheckingEnabled)
+        return true
+    }
+
+    private func EmitEnumNarrowing(underlying: Type, checkedNarrowing: bool): void {
+        if (underlying == typeof(byte)) {
+            _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_U1 : OpCodes.Conv_U1)
+        } else if (underlying == typeof(sbyte)) {
+            _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_I1 : OpCodes.Conv_I1)
+        } else if (underlying == typeof(short)) {
+            _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_I2 : OpCodes.Conv_I2)
+        } else if (underlying == typeof(ushort) || underlying == typeof(char)) {
+            _il.Emit(checkedNarrowing ? OpCodes.Conv_Ovf_U2 : OpCodes.Conv_U2)
+        }
+    }
+
+    // THE UNLIFTED ENUM OPERATOR. Both operand types are read before either is emitted, because the
+    // integral side of `U + E` must be widened where it lands -- underneath the enum, which is
+    // unreachable once pushed.
+    private func TryEmitEnumOperatorBinary(idx: int, op: string, out resolvedClrType: Type): bool {
+        resolvedClrType = null
+        if (_nodes.ChildCount(idx) != 2) {
+            return false
+        }
+        leftNode := Child(idx, 0)
+        rightNode := Child(idx, 1)
+        leftType: System.Type? = null
+        rightType: System.Type? = null
+        if (!TryGetPreflightExpressionType(leftNode, out leftType) || leftType == null || !TryGetPreflightExpressionType(rightNode, out rightType) || rightType == null) {
+            return false
+        }
+        leftParameter: System.Type? = null
+        rightParameter: System.Type? = null
+        elementResult: System.Type? = null
+        if (!TrySelectEnumElementBinary(op, leftType, rightType, out leftParameter, out rightParameter, out elementResult)) {
+            return false
+        }
+
+        emittedLeft: System.Type? = null
+        if (!EmitExpression(leftNode, out emittedLeft) || emittedLeft == null || !TryEmitEnumOperandWidening(emittedLeft, leftParameter)) {
+            return false
+        }
+        emittedRight: System.Type? = null
+        if (!EmitExpression(rightNode, out emittedRight) || emittedRight == null || !TryEmitEnumOperandWidening(emittedRight, rightParameter)) {
+            return false
+        }
+        if (!EmitSelectedElementBinary(op, leftType, rightType, leftParameter, IsLiftedRelationalOperator(op))) {
+            return false
+        }
+        resolvedClrType = elementResult
+        return true
     }
 
     // The predefined instruction for one already-promoted element pair, with the enclosing
@@ -23572,6 +24071,10 @@ sealed class ColumnarIlEmitter {
         }
         if (op == "~") {
             _il.Emit(OpCodes.Not)
+            underlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(operandType)
+            if (underlying != null) {
+                EmitEnumNarrowing(underlying, false)
+            }
             return true
         }
         // `-x` IN A CHECKED BODY IS `0 - x`, because `neg` does not trap and `-int.MinValue` has no
@@ -26672,7 +27175,8 @@ sealed class ColumnarIlEmitter {
             out nsharpOwned,
             out legacyWholeSubtreePlanning,
             out columnarResolvedType,
-            _typeResolutionStructs.StructuralTypeReferences
+            _typeResolutionStructs.StructuralTypeReferences,
+            _indexedTupleNames
         )) {
             return true
         }
@@ -26835,7 +27339,8 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = unaryOperandType
                 return true
             } else if columnarSwitchValue12 == "~" {
-                if (unaryOperandType != typeof(int) && unaryOperandType != typeof(uint) && unaryOperandType != typeof(long) && unaryOperandType != typeof(ulong)) {
+                // An enum's `~` is that enum, which is what the emission arm produces for it.
+                if (unaryOperandType != typeof(int) && unaryOperandType != typeof(uint) && unaryOperandType != typeof(long) && unaryOperandType != typeof(ulong) && !RuntimeTypeShapeFacts.IsEnumType(unaryOperandType)) {
                     return false
                 }
                 columnarResolvedType = unaryOperandType
@@ -27289,6 +27794,15 @@ sealed class ColumnarIlEmitter {
             if (TrySelectPromotedNumericBinary(op, promotedLeft, promotedRight, out promotedLeftParameter, out promotedRightParameter, out columnarResolvedType)) {
                 return true
             }
+        }
+
+        // AN ENUM OPERATOR is typed by the selection `TryEmitEnumOperatorBinary` emits with.
+        let enumLeftParameter: System.Type? = null
+        let enumRightParameter: System.Type? = null
+        let enumResult: System.Type? = null
+        if (TrySelectEnumElementBinary(op, leftType, rightType, out enumLeftParameter, out enumRightParameter, out enumResult)) {
+            columnarResolvedType = enumResult
+            return true
         }
 
         // BITWISE AND/OR/XOR over one matched operand type, typed as the residual emit arm produces it.
@@ -28545,6 +29059,7 @@ sealed class ColumnarIlEmitter {
         // may read one, and this is the only place a preflight can learn its type. The slots are the
         // caller's live handles — nothing is emitted here, so nothing stores through them.
         subEmitter.SeedPreflightFrame(_locals, _liftedLocals, _tupleNamesByVariable, _labeledTypeByVariable)
+        SeedLambdaParameterTupleNames(subEmitter, lambdaNode, signature.ParameterNames, parameterTypes)
         // A CONTEXTUALLY TYPED DELEGATE PARAMETER CAN BE INVOKED IN THE BODY, and its invocation
         // shape is candidate-specific. `Use(async (ctx, next) => { await next(); })` must reject
         // `Func<HttpContext, RequestDelegate, Task>` while accepting
@@ -28584,7 +29099,13 @@ sealed class ColumnarIlEmitter {
             return subEmitter.TryInferLambdaDelegateType(signature.BodyNode, out returnType)
         }
 
-        return subEmitter.TryGetPreflightExpressionType(signature.BodyNode, out returnType) && returnType != ColumnarTypeOfPlanner.RequiredVoidType() && ColumnarTypeOfPlanner.IsSupportedType(returnType)
+        if (!subEmitter.TryGetPreflightExpressionType(signature.BodyNode, out returnType) || returnType == ColumnarTypeOfPlanner.RequiredVoidType() || !ColumnarTypeOfPlanner.IsSupportedType(returnType)) {
+            return false
+        }
+        // The names a tuple-building selector spells are known here, before the chain is emitted, so
+        // a member read on the chain's result (`....OrderBy(t => t.Age).First().Name`) can be typed.
+        RecordLambdaBodyTupleNames(lambdaNode, signature.BodyNode, returnType, subEmitter)
+        return true
     }
 
     // THE TASK AN `async` BODY'S VALUE TRAVELS IN. A body that produced NO value converts to the unit
@@ -29194,10 +29715,11 @@ sealed class ColumnarIlEmitter {
 
             selectedCount = selectedCount + 1
         }
-        if (selectedCount != 1) {
+        if (selectedCount != 1 || selectedBinding == null) {
             closedCandidate = null
             return false
         }
+        RecordTupleResultSelectors(callIdx, argCount, selectedBinding)
         return true
     }
 
@@ -29245,6 +29767,77 @@ sealed class ColumnarIlEmitter {
     private func TryGetAnalyzerInvocationBinding(callIdx: int, out binding: AnalyzerInvocationBinding?): bool {
         binding = null
         return ColumnarAnalyzerCallSelection.TryGetInvocationBinding(_context.SemanticModelForCurrentFile(), _nodes, _source, 0, _source, callIdx, out binding)
+    }
+
+    // A selector can name a returned value only if the declared return mentions the selector's
+    // result parameter. An OrderBy key can close to the same tuple as TSource without naming it.
+    private func RecordTupleResultSelectors(callIdx: int, argCount: int, binding: ColumnarContextualExtensionBinding) {
+        for index := 0; index < argCount; index++ {
+            argument := Child(callIdx, index + 1)
+            if (!_lambdaBodyTupleTypes.ContainsKey(argument)) {
+                continue
+            }
+            _tupleResultSelectors.Remove(argument)
+            openDelegate := ColumnarContextualExtensionInference.DelegateTargetType(binding.OpenArgumentType(index))
+            let openParameters: System.Type[] = null
+            let openReturn: System.Type = null
+            selectorOutput := binding.Candidate.ReturnType
+            if (ColumnarContextualExtensionInference.TryReadOpenDelegateSignature(openDelegate, out openParameters, out openReturn) && openReturn.IsGenericParameter && ReturnContainsTypeParameter(selectorOutput, openReturn)) {
+                _tupleResultSelectors[argument] = (selectorOutput, openReturn)
+            }
+        }
+    }
+
+    // Follow the selected return's declared element path. A member read can project out of that
+    // path at its actual generic owner. In IEnumerable<IGrouping<TKey,TElement>>, an element read
+    // from the group follows TElement, while the group's Key property follows TKey.
+    private static func SelectorNamesProjection(output: Type, parameter: Type, projectedOwner: Type?, member: string): bool {
+        current: System.Type? = output
+        seenDefinitions := new HashSet<Type>()
+        while (current != null) {
+            if (current == parameter) {
+                return projectedOwner == null
+            }
+            if (current.IsArray) {
+                current = current.GetElementType()
+                continue
+            }
+            if (!current.IsGenericType) {
+                return false
+            }
+            definition := current.GetGenericTypeDefinition()
+            if (!seenDefinitions.Add(definition)) {
+                return false
+            }
+            if (projectedOwner != null && TypesEquivalent(definition, projectedOwner)) {
+                property := current.GetProperty(member, BindingFlags.Public | BindingFlags.Instance)
+                return property != null && property.PropertyType == parameter
+            }
+            sequence := ForeachPatternFacts.FindSequenceInterface(current)
+            if (sequence == null) {
+                return false
+            }
+            current = sequence.GetGenericArguments()[0]
+        }
+        return false
+    }
+
+    private static func ReturnContainsTypeParameter(returnType: Type, parameter: Type): bool {
+        if (returnType == parameter) {
+            return true
+        }
+        if (returnType.HasElementType) {
+            element := returnType.GetElementType()
+            return element != null && ReturnContainsTypeParameter(element, parameter)
+        }
+        if (returnType.IsGenericType) {
+            for argument in returnType.GetGenericArguments() {
+                if (ReturnContainsTypeParameter(argument, parameter)) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     // WHICH OF TWO CLOSED CANDIDATES HAS PARAMETER TYPES THAT CONVERT TO THE OTHER'S, argument by
