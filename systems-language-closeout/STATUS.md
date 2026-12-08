@@ -3114,8 +3114,20 @@ The full list is one function, `Lexer.KeywordTypeForText` (85 keywords):
   precise `NL109` with a useless `NL103 parse.function`/`parse.struct`, so bisect in a throwaway project
   (019/5; 021/3).
 
-**typeof / GetType surface.** `ColumnarTypeOfPlanner.IsSupportedType` is a CLOSED list; extending it is a
-kernel change.
+**typeof / GetType surface.** The bullets below record the original reproductions for issue #467.
+
+- **Issue #467 typeof operands.** `typeof(T)` uses `ldtoken T` and `Type.GetTypeFromHandle`.
+  The target predicate checks CLR type shape. The native tests cover static classes, enums, non-core
+  BCL types, `Nullable<T>`, `void`, delegates, interfaces, tuples, arrays, nested types and source
+  declarations. Unbound `List<>` and `Dictionary<,>` parse when the whole argument list is omitted
+  and produce generic type definitions, including in attributes. The analyzer resolves operand
+  names and reports NL201 for unknown types and NL207 for bad arity, ref-like array elements and
+  ref-like arguments to generic parameters that lack `allows ref struct`. Attribute operands also
+  credit their imports. `typeof(nint)` resolves to `IntPtr`.
+  Tests live in `census-emit-shapes`, `analyzer-error-handling` and `census-source-attributes`.
+  A lambda inside a generic method can still decline when its operand uses the method's type
+  parameter, and there is no syntax for `Dictionary<,>.KeyCollection`. The compiler's existing
+  runtime name lookups remain compatible with the pinned seed.
 
 - `typeof` of an OPEN generic does not PARSE and takes the enclosing class with it (019/2).
 - `typeof` of a STATIC class does not emit — `Console`, `Enumerable`, `Math` — it is the `abstract sealed`
@@ -3154,6 +3166,15 @@ kernel change.
   `get_Namespace()`, `get_ParameterType()`, `get_IsStatic()`, `get_GetMethod()`.
 
 **Receivers and chaining.** Every instance call needs a NAMED receiver.
+
+- **Partial, issue #467 member calls.** The regular emitter can use the analyzer's reflected method
+  binding to select and type calls including expanded parameters, defaults, runtime generics and
+  reduced extensions. It preserves addressable struct receivers and evaluates field receivers once.
+  The async and iterator planner can infer generic arguments from parameterless expression lambdas.
+  State-machine calls still have their own selection path. Expression-tree arguments such as
+  EF Core's `HasKey(p => p.Id)` and constructor arguments such as `new Timer(_ => ..., ...)` still
+  decline. The regression tests cover `Parallel.For` (#410), PLINQ chains, a referenced record's
+  `with` expression as an argument (#277), and capturing a reference whose member is written (#285).
 
 - A chained call on a CALL RESULT, on a member-access, or on an ARRAY/LIST INDEX declines
   (`emit.call.instance-member-unmodeled` / `emit.return.expression`); bind the receiver to a local

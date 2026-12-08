@@ -5,6 +5,7 @@ import System.Collections.Generic
 import System.Globalization
 import System.Reflection
 import System.Reflection.Emit
+import System.Text
 import NSharpLang.Compiler
 
 // ONE NAMED ARGUMENT, RESOLVED. The blob writes a named argument as a member KIND, the member's own
@@ -815,6 +816,21 @@ class ColumnarAttributeBlobWriter {
 
     func TryResolveWrittenType(spelling: string, out resolvedType: Type): bool {
         resolvedType = typeof(object)
+        // `[Mark(typeof(Dictionary<,>))]` carries the generic DEFINITION, exactly as the same `typeof`
+        // in a body does; its metadata name is the definition's own (``Dictionary`2``). The structural
+        // walk below closes every generic it builds, so the unbound spelling goes to the explicit-type
+        // resolver that reads it.
+        unbound := UnboundGenericSpelling(spelling)
+        if unbound.Length > 0 {
+            definition := typeof(object)
+            definitionClaimed := false
+            if !resolution.Structs.Resolver.TryResolveExactExplicitType(unbound, out definition, out definitionClaimed) || definition == null || !definition.IsGenericTypeDefinition {
+                return false
+            }
+            resolvedType = definition
+            return true
+        }
+
         candidate: Type = null
         if !ColumnarCanonicalTypeResolver.TryResolveType(spelling.Trim(), resolution.Enums, resolution.Structs, resolution.Unions, out candidate) || candidate == null {
             return false
@@ -822,6 +838,37 @@ class ColumnarAttributeBlobWriter {
 
         resolvedType = candidate
         return true
+    }
+
+    // The written operand with its whitespace removed when it is an unbound generic name — a dotted
+    // name, `<`, nothing but commas, `>` — and the empty string otherwise.
+    static func UnboundGenericSpelling(spelling: string): string {
+        compact := new StringBuilder()
+        for c in spelling {
+            if !char.IsWhiteSpace(c) {
+                compact.Append(c)
+            }
+        }
+        text := compact.ToString()
+        angle := text.IndexOf("<", StringComparison.Ordinal)
+        if angle <= 0 || text[text.Length - 1] != '>' {
+            return ""
+        }
+        i := angle + 1
+        while i < text.Length - 1 {
+            if text[i] != ',' {
+                return ""
+            }
+            i += 1
+        }
+        i = 0
+        while i < angle {
+            if !char.IsLetterOrDigit(text[i]) && text[i] != '_' && text[i] != '.' {
+                return ""
+            }
+            i += 1
+        }
+        return text
     }
 
     // THE NAME A `Type` ARGUMENT OR AN ENUM'S TYPE CODE CARRIES. A type still being built answers its

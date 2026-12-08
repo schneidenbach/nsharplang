@@ -3943,6 +3943,56 @@ class ColumnarParserRecovery {
         return result
     }
 
+    // THE UNBOUND GENERIC NAME, WHICH ONLY A `typeof` OPERAND MAY WRITE.
+    //
+    // `typeof(List<>)` and `typeof(Dictionary<,>)` name the generic type DEFINITION (C# §12.8.18). The
+    // whole operand must be the unbound name — a dotted name, `<`, zero or more commas, `>` and then the
+    // `)` that closes the `typeof` — so an omitted argument can never sit beside a written one, inside a
+    // nested generic, or under an array or nullable suffix; C# rejects every one of those, and here they
+    // simply fall through to the ordinary grammar, which reports the empty argument as it always has.
+    // Answers null and consumes nothing when the operand is not exactly that shape.
+    func TryParseUnboundGenericTypeOfOperand(): GenericTypeReference? {
+        if SplitGreaterDepth > 0 || !Check(TokenType.Identifier) {
+            return null
+        }
+
+        offset := 1
+        while LookAhead(offset).Type == TokenType.Dot && LookAhead(offset + 1).Type == TokenType.Identifier {
+            offset = offset + 2
+        }
+        if LookAhead(offset).Type != TokenType.Less {
+            return null
+        }
+        offset = offset + 1
+        while LookAhead(offset).Type == TokenType.Comma {
+            offset = offset + 1
+        }
+        if LookAhead(offset).Type != TokenType.Greater || LookAhead(offset + 1).Type != TokenType.RightParen {
+            return null
+        }
+
+        typeNameToken := Advance()
+        name := typeNameToken.Value
+        while Check(TokenType.Dot) {
+            Advance()
+            segment := Advance()
+            name = name + "." + segment.Value
+        }
+
+        lessToken := Advance()
+        arguments := new List<TypeReference>()
+        arguments.Add(new OmittedTypeArgumentReference(lessToken.Line, lessToken.Column + 1))
+        while Check(TokenType.Comma) {
+            comma := Advance()
+            arguments.Add(new OmittedTypeArgumentReference(comma.Line, comma.Column + 1))
+        }
+
+        greater := Advance()
+        result := new GenericTypeReference(name, arguments, typeNameToken.Line, typeNameToken.Column)
+        result.Span = SpanFromTokensSingleLine(typeNameToken, greater)
+        return result
+    }
+
     // Parser.cs ReportMissingGenericTypeArgument (:6457). The span runs from the type name to the
     // offending token; the message names the type and its opening `<`.
     func ReportMissingGenericTypeArgument(typeNameToken: Token, lessToken: Token) {
@@ -8479,7 +8529,10 @@ class ColumnarParserRecovery {
         if Check(TokenType.Typeof) {
             Advance()
             ConsumeToken(TokenType.LeftParen, "Expected '('", "(")
-            typeNode := ParseMaterializedTypeReference()
+            typeNode: TypeReference? = TryParseUnboundGenericTypeOfOperand()
+            if typeNode == null {
+                typeNode = ParseMaterializedTypeReference()
+            }
             ConsumeToken(TokenType.RightParen, "Expected ')'", ")")
             typeofResult := new ExprResult(new RecoverySpan(line, column, 1), false)
             // Stage N+1c tranche 9a: `new TypeOfExpression(type, line, column)` (Parser.cs :4717) when the

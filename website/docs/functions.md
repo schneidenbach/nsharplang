@@ -1366,6 +1366,43 @@ first := handlers[0](event)            // and the one the list holds
 convert := items.Select((string s) => int.Parse(s))
 ```
 
+### Passing a lambda to a framework method
+
+You can pass a lambda directly to a .NET method that accepts a delegate. The method's signature
+provides the parameter and return types for the lambda.
+
+```n#
+import System.Collections.Concurrent
+import System.Linq
+import System.Threading.Tasks
+
+func Squares(n: int): int {
+    seen := new ConcurrentQueue<int>()
+    Parallel.For(0, n, i => seen.Enqueue(i * i))   // Parallel.For(int, int, Action<int>)
+    return seen.Count
+}
+
+func Doubled(): int => Enumerable.Range(0, 100).AsParallel().Select(x => x * 2).Sum()
+```
+
+A lambda can capture a local that holds an object and still let the enclosing body change that
+object's members. Writing `job.Output = "..."` changes the object, not the variable `job`, so the
+lambda and the body keep sharing the same object.
+
+```n#
+func Run(job: Job) {
+    worker := Task.Run(() => Fill(job))
+    worker.Wait()
+    if job.Output == "" {
+        job.Output = "empty"
+    }
+}
+```
+
+If an inline lambda in a generator or async body reports [`NL103`](./errors/NL103.md), try assigning
+it to a local with an explicit delegate type before passing it. Methods that take expression trees,
+such as Entity Framework's `HasKey(p => p.Id)`, require expression-tree lowering.
+
 ### Lambda Without Parentheses (Single Parameter)
 
 ```n#

@@ -622,6 +622,7 @@ class ColumnarDirectCallPlanner {
         targetFacts.IsContextualLambda[targetIndex] = sourceFacts.IsContextualLambda[sourceIndex]
         targetFacts.ContextualLambdaParameterCounts[targetIndex] = sourceFacts.ContextualLambdaParameterCounts[sourceIndex]
         targetFacts.ContextualLambdaReturnsVoid[targetIndex] = sourceFacts.ContextualLambdaReturnsVoid[sourceIndex]
+        targetFacts.ContextualLambdaReturnTypes[targetIndex] = sourceFacts.ContextualLambdaReturnTypes[sourceIndex]
         targetFacts.ContextualLambdaParameterTypes[targetIndex] = sourceFacts.ContextualLambdaParameterTypes[sourceIndex]
         targetFacts.ContextualLambdaInvocationArities[targetIndex] = sourceFacts.ContextualLambdaInvocationArities[sourceIndex]
     }
@@ -708,6 +709,7 @@ class ColumnarDirectCallPlanner {
         copy.IsContextualLambda[0] = sourceFacts.IsContextualLambda[index]
         copy.ContextualLambdaParameterCounts[0] = sourceFacts.ContextualLambdaParameterCounts[index]
         copy.ContextualLambdaReturnsVoid[0] = sourceFacts.ContextualLambdaReturnsVoid[index]
+        copy.ContextualLambdaReturnTypes[0] = sourceFacts.ContextualLambdaReturnTypes[index]
         copy.ContextualLambdaParameterTypes[0] = sourceFacts.ContextualLambdaParameterTypes[index]
         copy.ContextualLambdaInvocationArities[0] = sourceFacts.ContextualLambdaInvocationArities[index]
         return copy
@@ -3034,7 +3036,7 @@ class ColumnarDirectCallPlanner {
 
     static func HasBuilderBoundTypeArgument(typeArguments: Type[], bindings: ColumnarFragmentBindings): bool {
         iteratorEmitter := bindings == null ? null : bindings.IteratorMoveNextEmitter
-        if iteratorEmitter == null || iteratorEmitter.Context == null {
+        if iteratorEmitter == null || !iteratorEmitter.IsAsync || iteratorEmitter.Context == null {
             return false
         }
 
@@ -4030,7 +4032,8 @@ class ColumnarDirectCallPlanner {
 
         staticSyntax := qualifiedOwner && !bindings.IsValueBinding(rootName) && !bindings.IsCallable(rootName) && !bindings.Enums.ContainsKey(ownerName) && !bindings.Enums.ContainsKey(rootName)
         scope := ColumnarBindingScopeFacts.Of(nodes)
-        nestedAliasValueReceiver := scope != null && ownerName != rootName && scope.IsTypeAliasRoot(rootName) && bindings.IteratorMoveNextEmitter != null
+        contextualEmitter := bindings.IteratorMoveNextEmitter
+        nestedAliasValueReceiver := scope != null && ownerName != rootName && scope.IsTypeAliasRoot(rootName) && contextualEmitter != null && contextualEmitter.IsAsync
         if nestedAliasValueReceiver {
             // `Alias.Shared.Rent()` has a static value member as its receiver, so it is an ordinary
             // instance call after `Alias.Shared` is planned. A normal method body may yield the full
@@ -5470,7 +5473,7 @@ class ColumnarDirectCallPlanner {
             }
 
             iteratorEmitter := bindings.IteratorMoveNextEmitter
-            if iteratorEmitter == null {
+            if iteratorEmitter == null || !Object.ReferenceEquals(nodes, iteratorEmitter.Context.Nodes) {
                 return false
             }
             if !ColumnarIteratorBodyPlanner.AppendLambda(iteratorEmitter, lambdaCandidate, parameterTypes[index], bindings, plan) {
@@ -6208,6 +6211,11 @@ class ColumnarDirectCallPlanner {
                         scope := bindings.IteratorMoveNextEmitter.Context.RequiredScope()
                         if scope.TryDiscoverExpressionType(nodes, source, lambdaBody, out lambdaReturnType) {
                             argumentFacts.ContextualLambdaReturnsVoid[index] = IsVoidType(lambdaReturnType)
+                            // Only a lambda with no parameters of its own: its body reads nothing but
+                            // the enclosing scope, which is the scope that typed it.
+                            if !IsVoidType(lambdaReturnType) && argumentFacts.ContextualLambdaParameterCounts[index] == 0 {
+                                argumentFacts.ContextualLambdaReturnTypes[index] = lambdaReturnType
+                            }
                         }
                     }
                 }

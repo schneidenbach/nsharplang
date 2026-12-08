@@ -1320,12 +1320,11 @@ class AnalyzerReflectionArgumentBinder {
     // is how a selected method group's own parameter and return types flow back into the reflected
     // method's type parameters.
     func PopulateReflectionBindingsFromTypeInfo(openType: Type, sourceType: TypeInfo, bindings: Dictionary<Type, Type>, typeInfoBindings: Dictionary<Type, TypeInfo>, allowsLift: bool) {
-        // `unknown` IS NOT AN INFERENCE. It is the analyzer's answer for an expression it could not
-        // type at all, and recording it would close the method over a type the program never wrote —
-        // a lambda with an unanalysable body would silently fix the very type parameter its body was
-        // supposed to decide. The position stays open, which is a non-finalisation rather than a
-        // guess.
-        if BuiltInTypes.IsUnknown(sourceType) {
+        // `unknown` and `void` ARE NOT VALID GENERIC INFERENCES. `unknown` is the analyzer's answer
+        // for an expression it could not type at all, and `void` is illegal as a CLR generic type
+        // argument — a void-returning expression lambda (`() => Console.WriteLine(...)`) must not
+        // bind `TResult = void` on `Task.Run<TResult>(Func<TResult>)` and hijack `Task.Run(Action)`.
+        if BuiltInTypes.IsUnknown(sourceType) || BuiltInTypes.Is(sourceType, BuiltInTypes.Void) {
             return
         }
 

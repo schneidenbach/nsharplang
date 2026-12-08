@@ -175,6 +175,11 @@ class Target {
     func BuiltInTypeArgument() {
     }
 
+    // An unbound generic name is the generic type DEFINITION, written as a serialized type name.
+    [Typed(typeof(Func<,>), ["open"], null)]
+    func UnboundTypeArgument() {
+    }
+
     [Levelled(Level.High, AttributeTargets.Method | AttributeTargets.Class, 17)]
     func Levelled() {
     }

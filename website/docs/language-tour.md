@@ -2864,9 +2864,39 @@ func main() {
 ## Reflection Operators
 
 `nameof` and `typeof` are compile-time operators. `typeof` resolves type names through the current
-source scope, imports, aliases, and referenced assembly catalog. External classes, structs,
-interfaces, enums, and closed generic types do not need a separate compiler allow-list; for example,
-`typeof(Guid)`, `typeof(Math)`, and `typeof(Queue<int>)` use their resolved type identities.
+source scope, imports, aliases, and referenced assembly catalog. Supported operands include
+classes, structs, records, unions, interfaces, enums, delegates, static classes, `Nullable<T>`
+and `int?`, tuples, arrays, nested types such as `Environment.SpecialFolder`, and closed generic
+types. For example, `typeof(Guid)`, `typeof(Math)`, `typeof(Regex)` and
+`typeof(Queue<int>)` use their resolved CLR type identities.
+
+A `typeof` operand is checked like any other written type. A name that does not resolve is
+[NL201](errors/NL201.md) at the operand. Wrong generic arity, ref-like array elements, and ref-like
+arguments to generic parameters that do not allow them are reported as NL207.
+
+### Unbound generic names
+
+Inside `typeof`, and only there, a generic name may leave its arguments out: `typeof(List<>)` and
+`typeof(Dictionary<,>)` name the generic type **definition**, the type reflection reports as
+`IsGenericTypeDefinition`. The number of commas is the arity, so `Func<,>` is `Func<T, TResult>`.
+This is the same rule as C#: the whole argument list is empty or none of it is, so
+`Dictionary<string,>`, `List<List<>>` and `List<>[]` are parse errors, and an unbound name is not a
+type a binding, field or parameter can be declared with.
+
+```n#
+import System.Collections.Generic
+
+func main() {
+    open := typeof(Dictionary<,>)
+    print open.IsGenericTypeDefinition                                   // True
+    print open == new Dictionary<string, int>().GetType().GetGenericTypeDefinition()   // True
+    print open.MakeGenericType(typeof(string), typeof(int)).Name         // Dictionary`2
+}
+```
+
+Unbound names work for your own generic types too (`typeof(Box<>)`), qualified ones
+(`typeof(System.Collections.Generic.List<>)`), and as attribute arguments
+(`[Handler(typeof(Repository<>))]`).
 
 ```n#
 class Person {
