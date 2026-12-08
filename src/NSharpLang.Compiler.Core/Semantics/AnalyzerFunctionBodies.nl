@@ -1307,7 +1307,7 @@ class AnalyzerFunctionBodies {
 
         generic := typeInfo as GenericTypeInfo
         if generic != null && generic.GenericDefinition != null {
-            return IsRefLikeTypeInfo(must generic.GenericDefinition)
+            return IsRefLikeTypeInfo(generic.GenericDefinition)
         }
 
         return false

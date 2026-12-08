@@ -105,7 +105,7 @@ test "A PARENTHESIS IS TRANSPARENT AND A ! SWAPS THE TWO LISTS" {
 test "x is T PROVES x AND ITS TYPE FACT IN THE TRUE BRANCH, AND A BINDING FORM PROVES NOTHING ABOUT x" {
     builder := new ColumnarRangePlannerNodeBuilder()
     tested := builder.AddLeaf(ColumnarExpressionNodeKind.IdentifierExpression, "value")
-    isStart := builder.AddToken("is")
+    builder.AddToken("is")
     typeName := builder.AddLeaf(ColumnarExpressionNodeKind.IdentifierExpression, "string")
     bare := builder.AddNode(ColumnarExpressionNodeKind.IsExpression, -1, 0, 0, builder.Source.Length, ColumnarRangePlannerChildren2(tested, typeName))
     bangStart := builder.AddToken("!")

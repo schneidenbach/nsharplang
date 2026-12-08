@@ -436,38 +436,41 @@ test "parameter-default emitter gives source string and numeric definitions prec
 
 test "parameter-default emitter reads external enum constants by short or full name at their stored width" {
     registry := ParameterDefaultEmptyRegistry()
-    value: object? = null
+    shortValue: object? = null
     assert ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(DayOfWeek),
         "DayOfWeek.Friday",
         registry,
-        out value
+        out shortValue
     )
-    assert value is int
-    assert Convert.ToInt32(value) == 5
+    assert shortValue is int
+    assert Convert.ToInt32(shortValue) == 5
+    qualifiedValue: object? = null
     assert ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(DayOfWeek),
         "System.DayOfWeek.Friday",
         registry,
-        out value
+        out qualifiedValue
     )
-    assert Convert.ToInt32(value) == 5
+    assert Convert.ToInt32(qualifiedValue) == 5
 
+    jsonValue: object? = null
     assert ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(JsonValueKind),
         "JsonValueKind.True",
         registry,
-        out value
+        out jsonValue
     )
-    assert value is byte
-    assert Convert.ToByte(value) == (byte)JsonValueKind.True
+    assert jsonValue is byte
+    assert Convert.ToByte(jsonValue) == (byte)JsonValueKind.True
+    invalidValue: object? = null
     assert !ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(DayOfWeek),
         "System.DayOfWeek.",
         registry,
-        out value
+        out invalidValue
     )
-    assert value == null
+    assert invalidValue == null
 }
 
 test "parameter-default emitter reads byte-backed enum constants from MetadataLoadContext" {

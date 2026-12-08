@@ -1,5 +1,6 @@
 import System
 import System.Text
+import NSharpLang.Compiler
 
 
 // MEMBERS: interface and enum declarations, the declaration name, namespace and type-span readers,

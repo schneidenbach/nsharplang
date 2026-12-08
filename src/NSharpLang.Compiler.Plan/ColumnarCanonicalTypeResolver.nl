@@ -904,7 +904,8 @@ class ColumnarCanonicalTypeResolver {
             return typeParams.TryGetValue(candidate.Name, out scopeParameter) && scopeParameter.IsGenericParameter && !Object.ReferenceEquals(scopeParameter, candidate)
         }
         if candidate.HasElementType {
-            return BindsShadowedTypeParameter(candidate.GetElementType(), typeParams)
+            element := candidate.GetElementType()
+            return element != null && BindsShadowedTypeParameter(element, typeParams)
         }
         if candidate.IsGenericType && !candidate.IsGenericTypeDefinition {
             for argument in candidate.GetGenericArguments() {

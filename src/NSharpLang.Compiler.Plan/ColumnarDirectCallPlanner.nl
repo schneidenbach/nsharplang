@@ -7,6 +7,7 @@ import System.Reflection.Emit
 import System.Threading.Tasks
 import NSharpLang.Compiler
 import NSharpLang.Compiler.Ast
+import NSharpLang.Compiler.CodeIntelligence
 
 enum ColumnarDirectCallOwnership {
     NotOwned,

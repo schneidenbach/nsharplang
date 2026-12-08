@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.Reflection
 import NSharpLang.Compiler.Ast
+import NSharpLang.Compiler.Columnar
 
 
 // WHAT A `[LibraryImport]` SIGNATURE MAY SPELL, AND WHY THE ANSWER IS NARROWER THAN THE LANGUAGE'S.

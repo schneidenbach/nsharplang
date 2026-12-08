@@ -512,9 +512,13 @@ class ColumnarRecordValueMemberPlanner {
         typeParameters := new Type[](0)
         typeArguments := new Type[](0)
         if closed {
+            genericParams := def.GenericParameters
+            if genericParams == null {
+                return false
+            }
             typeParameters = new Type[def.GenericParameterNames.Length]
             for p := 0; p < typeParameters.Length; p++ {
-                typeParameters[p] = def.GenericParameters[def.GenericParameterNames[p]]
+                typeParameters[p] = genericParams[def.GenericParameterNames[p]]
             }
             typeArguments = selfType.GetGenericArguments()
             if typeArguments.Length != typeParameters.Length {
@@ -527,14 +531,15 @@ class ColumnarRecordValueMemberPlanner {
             if baseType == null {
                 return false
             }
+            resolvedBaseType: Type = baseType
             if closed {
                 closedBaseType: Type? = null
-                if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, baseType, out closedBaseType) || closedBaseType == null {
+                if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, resolvedBaseType, out closedBaseType) || closedBaseType == null {
                     return false
                 }
-                baseType = closedBaseType
+                resolvedBaseType = closedBaseType
             }
-            if !CollectPrintedMembers(baseDef, baseType, names, members, memberTypes) {
+            if !CollectPrintedMembers(baseDef, resolvedBaseType, names, members, memberTypes) {
                 return false
             }
         }

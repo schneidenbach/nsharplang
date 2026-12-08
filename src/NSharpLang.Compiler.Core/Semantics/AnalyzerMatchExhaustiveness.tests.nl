@@ -822,9 +822,12 @@ test "a bare name that names a type reads as a type test, and any other name sta
     typeArm := matchExpression.Cases[0].Pattern as TypePattern
     assert typeArm != null
     assert typeArm.BindingName == null
-    assert (typeArm.Type as SimpleTypeReference).Name == "int"
+    simpleType := typeArm.Type as SimpleTypeReference
+    assert simpleType != null
+    assert simpleType.Name == "int"
 
     positional := matchExpression.Cases[1].Pattern as PositionalPattern
+    assert positional != null
     assert positional.Patterns[0] is TypePattern
     assert positional.Patterns[1] is IdentifierPattern
 

@@ -636,8 +636,8 @@ class ColumnarStoreTargetPlanner {
         ownerName := ""
         rootName := ""
         scope := ColumnarBindingScopeFacts.Of(nodes)
-        if scope == null || !ColumnarPlannerSupport.TryGetQualifiedName(nodes, source, receiverNode, 0, true, out ownerName, out rootName)
-            || nodes.HasAdditionalRootBinding(rootName) || bindings.IsValueBinding(rootName) || bindings.IsCallable(rootName) {
+        if scope == null || !ColumnarPlannerSupport.TryGetQualifiedName(nodes, source, receiverNode, 0, true, out ownerName, out rootName) ||
+            nodes.HasAdditionalRootBinding(rootName) || bindings.IsValueBinding(rootName) || bindings.IsCallable(rootName) {
             return false
         }
         return scope.TryResolveExternalStaticOwnerType(nodes.EnclosingTypeName, nodes.VisibleTypeParameterNames, rootName, ownerName, out owner)
@@ -714,9 +714,9 @@ class ColumnarStoreTargetPlanner {
                 declineReason = "the indexed target has no setter"
                 return false
             }
-            if !TryAppendIndexStoreReceiver(nodes, source, receiverNode, bindings, plan, receiverType, out declineReason)
-                || !TryAppendStoredValue(nodes, source, indexNode, bindings, plan, sourceIndexer.IndexType, out declineReason)
-                || !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, sourceIndexer.ValueType, out declineReason) {
+            if !TryAppendIndexStoreReceiver(nodes, source, receiverNode, bindings, plan, receiverType, out declineReason) ||
+                !TryAppendStoredValue(nodes, source, indexNode, bindings, plan, sourceIndexer.IndexType, out declineReason) ||
+                !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, sourceIndexer.ValueType, out declineReason) {
                 return false
             }
             plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), plan.AddMethodWithSignature(setter, sourceIndexer.Owner, [sourceIndexer.IndexType, sourceIndexer.ValueType], ColumnarTypeOfPlanner.RequiredVoidType(), false, false))
@@ -811,8 +811,8 @@ class ColumnarStoreTargetPlanner {
         indexNode := nodes.Child(targetNode, 1)
         receiverType := typeof(int)
         argumentType := typeof(int)
-        if !TryDiscoverType(nodes, source, receiverNode, bindings, out receiverType)
-            || !TryDiscoverType(nodes, source, indexNode, bindings, out argumentType) {
+        if !TryDiscoverType(nodes, source, receiverNode, bindings, out receiverType) ||
+            !TryDiscoverType(nodes, source, indexNode, bindings, out argumentType) {
             return false
         }
         arrayTarget := ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(receiverType)
