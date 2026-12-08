@@ -144,7 +144,7 @@ class AnalyzerPatternShapes {
                 lengthProperty = ReflectedMemberLookup.FindProperty(shapeType, "Length", bindingFlags)
             }
 
-            if lengthProperty != null && lengthProperty.GetMethod != null && lengthProperty.PropertyType == typeof(int) {
+            if lengthProperty != null && lengthProperty.GetMethod != null && string.Equals(lengthProperty.PropertyType.FullName, "System.Int32", StringComparison.Ordinal) {
                 return true
             }
         }
@@ -164,7 +164,7 @@ class AnalyzerPatternShapes {
                     parameters := property.GetIndexParameters()
                     if parameters.Length == 1 {
                         indexParameter := parameters[0]
-                        if indexParameter.ParameterType == typeof(int) {
+                        if string.Equals(indexParameter.ParameterType.FullName, "System.Int32", StringComparison.Ordinal) {
                             return property
                         }
                     }
@@ -225,7 +225,7 @@ class AnalyzerPatternShapes {
 
         reflection := resolved as ReflectionTypeInfo
         if reflection != null {
-            return Nullable.GetUnderlyingType(reflection.Type) != null
+            return ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(reflection.Type) != null
         }
 
         return false
@@ -249,20 +249,21 @@ class AnalyzerPatternShapes {
 
         reflection := resolved as ReflectionTypeInfo
         if reflection != null {
-            runtimeType := Nullable.GetUnderlyingType(reflection.Type)
+            runtimeType := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(reflection.Type)
             if runtimeType == null {
                 runtimeType = reflection.Type
             }
 
-            if allowBool && runtimeType == typeof(bool) {
+            fullName := runtimeType.FullName
+            if allowBool && fullName == "System.Boolean" {
                 return true
             }
 
-            if runtimeType == typeof(decimal) {
+            if fullName == "System.Decimal" {
                 return false
             }
 
-            return runtimeType == typeof(byte) || runtimeType == typeof(sbyte) || runtimeType == typeof(short) || runtimeType == typeof(ushort) || runtimeType == typeof(int) || runtimeType == typeof(uint) || runtimeType == typeof(long) || runtimeType == typeof(ulong) || runtimeType == typeof(float) || runtimeType == typeof(double) || runtimeType == typeof(char)
+            return fullName == "System.Byte" || fullName == "System.SByte" || fullName == "System.Int16" || fullName == "System.UInt16" || fullName == "System.Int32" || fullName == "System.UInt32" || fullName == "System.Int64" || fullName == "System.UInt64" || fullName == "System.Single" || fullName == "System.Double" || fullName == "System.Char"
         }
 
         return false

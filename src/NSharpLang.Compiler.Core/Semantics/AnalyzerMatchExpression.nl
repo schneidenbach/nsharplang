@@ -1,5 +1,6 @@
 namespace NSharpLang.Compiler
 
+import System
 import NSharpLang.Compiler.Ast
 
 
@@ -320,7 +321,12 @@ class AnalyzerMatchExpression {
             return
         }
 
-        if assignabilityValue.IsAssignable(resultType, caseType) || assignabilityValue.IsAssignable(caseType, resultType) {
+        if assignabilityValue.IsAssignable(resultType, caseType) {
+            return
+        }
+
+        if assignabilityValue.IsAssignable(caseType, resultType) {
+            state.ResultType = caseType
             return
         }
 
@@ -356,11 +362,10 @@ class AnalyzerMatchExpression {
             }
         }
 
-        objectType := typeof(object)
         current := firstClrType.BaseType
-        while current != null && current != objectType {
+        while current != null && !string.Equals(current.FullName, "System.Object", StringComparison.Ordinal) {
             declaredBase := current
-            if declaredBase.IsAssignableFrom(secondClrType) {
+            if AnalyzerConversionFacts.IsReflectionAssignableFrom(declaredBase, secondClrType) {
                 return new ReflectionTypeInfo(declaredBase)
             }
 

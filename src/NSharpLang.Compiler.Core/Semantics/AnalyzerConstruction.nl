@@ -75,6 +75,8 @@ class ConstructionState {
     SoaConstruction: SoaRecordTypeInfo?
     ConstructorArgumentTypes: List<TypeInfo>
     ConstructorSelectionDone: bool
+    ReportedConstructorArity: bool
+    HasHeadError: bool
     SelectedSourceConstructor: DeclaredMemberInfo?
     SelectedReflectedConstructor: ConstructorInfo?
     ArgIndex: int
@@ -102,6 +104,8 @@ class ConstructionState {
         SoaConstruction = null
         ConstructorArgumentTypes = new List<TypeInfo>()
         ConstructorSelectionDone = false
+        ReportedConstructorArity = false
+        HasHeadError = false
         SelectedSourceConstructor = null
         SelectedReflectedConstructor = null
         ArgIndex = 0
@@ -323,6 +327,7 @@ class AnalyzerConstruction {
     // and what C# means by the same braces. A slot that wants a declared type gets the ordinary NL202
     // against that anonymous type, with the spelling that names the type in the hint.
     func ResolveConstructedType(state: ConstructionState, node: NewExpression) {
+        errorsBefore := diagnosticsValue.ErrorCount
         state.UnionCaseName = null
         if IsAnonymousObjectCreation(node) {
             state.IsAnonymousObject = true
@@ -338,6 +343,8 @@ class AnalyzerConstruction {
                 state.ConstructedType = BuiltInTypes.Unknown
             } else {
                 state.ConstructedType = expected
+                ReportAbstractInstantiationIfNeeded(state, node)
+                ReportConstructionConstraintViolationsIfNeeded(state, node)
             }
         } else {
             state.ConstructedType = typeResolverValue.ResolveDeclaredType(node.Type)
@@ -348,8 +355,12 @@ class AnalyzerConstruction {
         }
 
         state.SoaConstruction = declarationContextValue.ResolveDeclaredAlias(NonNullableType(state.ConstructedType)) as SoaRecordTypeInfo
-        if node.Type != null {
+        if !BuiltInTypes.IsUnknown(state.ConstructedType) {
             ReportConstructorArityIfNeeded(state, node)
+        }
+
+        if diagnosticsValue.ErrorCount > errorsBefore {
+            state.HasHeadError = true
         }
 
         state.ResultType = state.ConstructedType
@@ -490,6 +501,10 @@ class AnalyzerConstruction {
                     index = index + 1
                 }
             }
+
+            if !state.ReportedConstructorArity && !state.HasHeadError && node.ConstructorArguments.Count > 0 {
+                ReportConstructorArgumentMismatch(node, constructedType)
+            }
             return
         }
 
@@ -512,6 +527,9 @@ class AnalyzerConstruction {
 
         reflectedSelected := syntheticCallWalkValue.BindNSharpCall(reflectedSignatures, ConstructorCall(node), state.ConstructorArgumentTypes, null)
         if reflectedSelected == null {
+            if !state.ReportedConstructorArity && !state.HasHeadError && reflectedSignatures.Count > 0 && node.ConstructorArguments.Count > 0 {
+                ReportConstructorArgumentMismatch(node, constructedType)
+            }
             return
         }
 
@@ -523,6 +541,11 @@ class AnalyzerConstruction {
             }
             reflectedIndex = reflectedIndex + 1
         }
+    }
+
+    func ReportConstructorArgumentMismatch(node: NewExpression, constructedType: TypeInfo) {
+        span := CreationTypeNameDiagnosticSpan(node)
+        diagnosticsValue.Report(ErrorCode.NoMatchingOverload, "No constructor of '" + TypeText(constructedType) + "' accepts " + ArgumentWord(node.ConstructorArguments.Count) + " with these types", span.Line, span.Column, "Check the constructor parameter types on '" + TypeText(constructedType) + "'.", span.Length)
     }
 
     static func ReflectionConstructorTypeOverrides(constructedType: TypeInfo, reflectedOwner: Type): Dictionary<Type, TypeInfo>? {
@@ -626,7 +649,7 @@ class AnalyzerConstruction {
             return
         }
 
-        opened := state.ConstructedType
+        opened := NonNullableType(state.ConstructedType)
         generic := opened as GenericTypeInfo
         if generic != null {
             definition := generic.GenericDefinition
@@ -673,6 +696,7 @@ class AnalyzerConstruction {
             message = "'" + writtenName + "' declares no constructor, so it takes no arguments — " + ArgumentWord(argumentCount) + " passed"
         }
 
+        state.ReportedConstructorArity = true
         diagnosticsValue.Report(ErrorCode.ConstructorError, message, line, column, ConstructorAritySuggestion(constructors, writtenName, argumentCount), length)
     }
 
@@ -722,7 +746,7 @@ class AnalyzerConstruction {
             return agreed
         }
 
-        opened := state.ConstructedType
+        opened := NonNullableType(state.ConstructedType)
         generic := opened as GenericTypeInfo
         if generic != null {
             definition := generic.GenericDefinition
@@ -946,7 +970,7 @@ class AnalyzerConstruction {
     // the call-site reporter (`AnalyzerGenericConstraintChecks`); only the suggestion differs, because
     // nothing is being passed here.
     func ReportConstructionConstraintViolationsIfNeeded(state: ConstructionState, node: NewExpression) {
-        generic := state.ConstructedType as GenericTypeInfo
+        generic := NonNullableType(state.ConstructedType) as GenericTypeInfo
         if generic == null {
             return
         }
@@ -995,7 +1019,8 @@ class AnalyzerConstruction {
             return
         }
 
-        kind := UninstantiableKind(state.ConstructedType)
+        constructed := NonNullableType(state.ConstructedType)
+        kind := UninstantiableKind(constructed)
         if kind.Length == 0 {
             return
         }
@@ -1003,7 +1028,7 @@ class AnalyzerConstruction {
         line := node.Line
         column := node.Column
         length := 3
-        writtenName := TypeText(state.ConstructedType)
+        writtenName := TypeText(constructed)
         simpleReference := node.Type as SimpleTypeReference
         if simpleReference != null {
             line = simpleReference.Line

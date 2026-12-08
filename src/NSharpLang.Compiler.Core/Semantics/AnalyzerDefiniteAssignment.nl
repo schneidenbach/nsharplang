@@ -324,8 +324,17 @@ class AnalyzerDefiniteAssignment {
         }
 
         breakStmt := stmt as BreakStatement
+        if breakStmt != null {
+            switchBreaks := state.SwitchBreakSets
+            if switchBreaks != null {
+                switchBreaks.Add(CopyNames(state.Assigned))
+            }
+
+            return true
+        }
+
         continueStmt := stmt as ContinueStatement
-        if breakStmt != null || continueStmt != null {
+        if continueStmt != null {
             return true
         }
 
@@ -480,11 +489,14 @@ class AnalyzerDefiniteAssignment {
         // The body may execute zero times, so assignments inside it are not
         // definite afterward. Analyze reads against a snapshot, then restore.
         before := CopyNames(state.Assigned)
+        previousSwitchBreaks := state.SwitchBreakSets
+        state.SwitchBreakSets = null
         AnalyzeStatement(body, state)
         if iterator != null {
             AnalyzeExpression(iterator, state)
         }
 
+        state.SwitchBreakSets = previousSwitchBreaks
         state.Assigned.Clear()
         state.Assigned.UnionWith(before)
     }
@@ -496,6 +508,9 @@ class AnalyzerDefiniteAssignment {
         merged: HashSet<string>? = null
         hasDefault := false
         allCasesExit := true
+        switchBreaks := new List<HashSet<string>>()
+        previousSwitchBreaks := state.SwitchBreakSets
+        state.SwitchBreakSets = switchBreaks
 
         for switchCase in switchStmt.Cases {
             if switchCase.Pattern == null {
@@ -521,6 +536,16 @@ class AnalyzerDefiniteAssignment {
                 } else {
                     merged.IntersectWith(afterCase)
                 }
+            }
+        }
+
+        state.SwitchBreakSets = previousSwitchBreaks
+        for breakAssigned in switchBreaks {
+            allCasesExit = false
+            if merged == null {
+                merged = breakAssigned
+            } else {
+                merged.IntersectWith(breakAssigned)
             }
         }
 
@@ -819,6 +844,25 @@ class AnalyzerDefiniteAssignment {
                 AnalyzeExpression(property.Value, state)
             }
 
+            return
+        }
+
+        matchExpr := expr as MatchExpression
+        if matchExpr != null {
+            AnalyzeExpression(matchExpr.Value, state)
+            beforeMatch := CopyNames(state.Assigned)
+            for matchCase in matchExpr.Cases {
+                state.Assigned.Clear()
+                state.Assigned.UnionWith(beforeMatch)
+                if matchCase.Guard != null {
+                    AnalyzeExpression(matchCase.Guard, state)
+                }
+
+                AnalyzeExpression(matchCase.Expression, state)
+            }
+
+            state.Assigned.Clear()
+            state.Assigned.UnionWith(beforeMatch)
             return
         }
     }

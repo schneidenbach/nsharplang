@@ -2148,7 +2148,7 @@ class AnalyzerAttributeValidator {
                 return true
             }
 
-            return Nullable.GetUnderlyingType(parameterType) != null
+            return ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(parameterType) != null
         }
 
         if parameterType == argumentType || parameterType.IsAssignableFrom(argumentType) {
@@ -2188,7 +2188,7 @@ class AnalyzerAttributeValidator {
         }
 
         knownUnderlying: Type = underlying
-        return knownUnderlying == argumentType
+        return IsClrType(knownUnderlying, argumentType)
     }
 
     static func TryGetRuntimeEnumUnderlyingType(clrType: Type): Type? {
@@ -2196,7 +2196,12 @@ class AnalyzerAttributeValidator {
             return null
         }
 
-        return Enum.GetUnderlyingType(clrType)
+        valueField := clrType.GetField("value__", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+        if valueField != null {
+            return valueField.FieldType
+        }
+
+        return clrType.GetEnumUnderlyingType()
     }
 
     func ReportUnknownAttributeNamedArgument(attributeType: Type, argumentInfo: AttributeArgumentValidationInfo) {
@@ -2364,14 +2369,14 @@ class AnalyzerAttributeValidator {
         if converted != null {
             knownConverted: Type = converted
             clrType = knownConverted
-        } else {
-            clrType = typeof(object)
+            if !string.Equals(clrType.FullName, "System.Object", StringComparison.Ordinal) {
+                return true
+            }
+
+            return BuiltInTypes.Is(typeInfo, BuiltInTypes.Object)
         }
 
-        if clrType != typeof(object) {
-            return true
-        }
-
+        clrType = typeof(object)
         return BuiltInTypes.Is(typeInfo, BuiltInTypes.Object)
     }
 

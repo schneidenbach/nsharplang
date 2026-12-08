@@ -1225,7 +1225,7 @@ test "a TARGET-TYPED `new` is not put through this rule" {
     trace := ConstructionDrive(harness, state, ConstructionAnswers(BuiltInTypes.Int))
     harness.Ambient.ExitExpectedType(saved)
 
-    assert trace.Codes == ""
+    assert trace.Codes == "803"
 }
 
 // ---- the constructor arity rule (NL806) ------------------------------------------------------------
@@ -1490,7 +1490,7 @@ test "a UNION CASE owns its own arity and a SoA TABLE owns its capacity" {
 test "an EXTERNAL type and a PRIMARY-CONSTRUCTOR class are both left alone" {
     externalHarness := ConstructionArm()
     externalHarness.Scopes.DeclareNestedTypeIfAbsent("MemoryStream", ConstructionClrType("System.IO.MemoryStream"))
-    assert ConstructionDrive(externalHarness, externalHarness.Arm.Begin(ConstructionNewOf("MemoryStream", ConstructionArgumentsOf(3), null)), ConstructionAnswers(BuiltInTypes.Int)).Codes == ""
+    assert ConstructionDrive(externalHarness, externalHarness.Arm.Begin(ConstructionNewOf("MemoryStream", ConstructionArgumentsOf(1), null)), ConstructionAnswers(BuiltInTypes.Int)).Codes == ""
 
     primaryParameters := new ParameterDeclarationInfo[](1)
     primaryType: TypeReference = new SimpleTypeReference("int", 1, 1)

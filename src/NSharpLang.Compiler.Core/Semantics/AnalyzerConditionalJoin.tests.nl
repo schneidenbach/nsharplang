@@ -343,7 +343,9 @@ test "A break INSIDE A BRANCH OR A try STILL BELONGS TO THE LOOP" {
     elseGuarded: Statement = JoinIfOver(new BoolLiteralExpression(true, 1, 1), JoinEmptyBlock(), JoinOneStatementBlock(JoinBreak()))
     assert AnalyzerConditionalJoin.ContainsLoopBreak(JoinOneStatementBlock(elseGuarded))
 
-    tryStatement: Statement = new TryStatement(JoinOneStatementBlock(JoinBreak()) as BlockStatement, new List<CatchClause>(), null, 1, 1)
+    tryBody := JoinOneStatementBlock(JoinBreak()) as BlockStatement
+    assert tryBody != null
+    tryStatement: Statement = new TryStatement(tryBody, new List<CatchClause>(), null, 1, 1)
     assert AnalyzerConditionalJoin.ContainsLoopBreak(JoinOneStatementBlock(tryStatement))
 }
 

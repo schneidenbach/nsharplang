@@ -29,6 +29,11 @@ class DefiniteAssignmentState {
     // say about it. Null for every ordinary walk, which is what makes the report the default.
     Collected: HashSet<string>?
 
+    // ASSIGNED SETS AT `break` STATEMENTS TARGETING THE INNERMOST ENCLOSING `switch`. Non-null only
+    // inside a `switch` case (cleared when entering a nested loop so a loop `break` targets the loop
+    // rather than the enclosing `switch`).
+    SwitchBreakSets: List<HashSet<string>>?
+
     constructor() {
         Candidates = new HashSet<string>(StringComparer.Ordinal)
         Assigned = new HashSet<string>(StringComparer.Ordinal)
@@ -37,5 +42,6 @@ class DefiniteAssignmentState {
         LocalFunctions = new Dictionary<string, LocalFunctionStatement>(StringComparer.Ordinal)
         Active = new HashSet<string>(StringComparer.Ordinal)
         Collected = null
+        SwitchBreakSets = null
     }
 }

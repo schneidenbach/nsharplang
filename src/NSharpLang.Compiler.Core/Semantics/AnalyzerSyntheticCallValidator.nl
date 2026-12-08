@@ -321,13 +321,47 @@ class AnalyzerSyntheticCallValidator {
             argType := declarationContext.ResolveDeclaredAlias(argTypes[currentArgument])
             if hasParamsParameter && parameterIndex == paramsParameterIndex {
                 paramsType := declarationContext.ResolveDeclaredAlias(AnalyzerSyntheticCallFacts.ApplyGenericBindings(parameterTypes[paramsParameterIndex], genericBindings, NullabilityGenericSubstitution.LiftedTypeParameterNames(functionType.GenericConstraints)))
+                paramsElementType: TypeInfo = BuiltInTypes.Unknown
                 paramsArrayType := paramsType as ArrayTypeInfo
-                if paramsArrayType == null {
-                    continue
+                if paramsArrayType != null {
+                    paramsElementType = declarationContext.ResolveDeclaredAlias(paramsArrayType.ElementType)
+                } else {
+                    hasElementType := false
+                    paramsGeneric := paramsType as GenericTypeInfo
+                    if paramsGeneric != null && paramsGeneric.TypeArguments.Count == 1 {
+                        paramsName := paramsGeneric.Name
+                        if AnalyzerConversionFacts.IsSpanTypeName(paramsName) || paramsName == "IEnumerable" || paramsName == "IReadOnlyList" || paramsName == "IReadOnlyCollection" || paramsName == "IList" || paramsName == "ICollection" || paramsName == "List" || paramsName == "HashSet" || paramsName == "Queue" || paramsName == "Stack" || paramsName == "ImmutableArray" {
+                            paramsElementType = paramsGeneric.TypeArguments[0]
+                            hasElementType = true
+                        }
+                    } else {
+                        paramsReflection := paramsType as ReflectionTypeInfo
+                        if paramsReflection != null && paramsReflection.Type.IsGenericType && !paramsReflection.Type.IsGenericTypeDefinition {
+                            reflectedArgs := paramsReflection.Type.GetGenericArguments()
+                            if reflectedArgs.Length == 1 {
+                                reflectedName := paramsReflection.Type.Name
+                                if reflectedName == "Span`1" || reflectedName == "ReadOnlySpan`1" || reflectedName == "IEnumerable`1" || reflectedName == "IReadOnlyList`1" || reflectedName == "IReadOnlyCollection`1" || reflectedName == "IList`1" || reflectedName == "ICollection`1" || reflectedName == "List`1" || reflectedName == "HashSet`1" || reflectedName == "Queue`1" || reflectedName == "Stack`1" || reflectedName == "ImmutableArray`1" {
+                                    paramsElementType = AnalyzerReflectionTypeConversion.ConvertReflectionType(reflectedArgs[0])
+                                    hasElementType = true
+                                }
+                            }
+                        }
+                    }
+
+                    if !hasElementType {
+                        continue
+                    }
+
+                    paramsElementType = declarationContext.ResolveDeclaredAlias(paramsElementType)
                 }
 
                 paramsArgumentIndex := paramsParameterIndex - parameterStartIndex
-                isDirectParamsArrayArgument := overloadScoring.IsDirectNSharpParamsArrayArgument(currentArgument, paramsArgumentIndex, call.Arguments, argTypes, paramsArrayType)
+                isDirectParamsArrayArgument := false
+                if paramsArrayType != null {
+                    isDirectParamsArrayArgument = overloadScoring.IsDirectNSharpParamsArrayArgument(currentArgument, paramsArgumentIndex, call.Arguments, argTypes, paramsArrayType)
+                } else if currentArgument == paramsArgumentIndex && call.Arguments.Count == paramsArgumentIndex + 1 && call.Arguments[currentArgument].Value as SpreadExpression == null {
+                    isDirectParamsArrayArgument = assignability.IsAssignable(paramsType, argType)
+                }
 
                 if !isDirectParamsArrayArgument {
                     spread := call.Arguments[currentArgument].Value as SpreadExpression
@@ -335,13 +369,13 @@ class AnalyzerSyntheticCallValidator {
                         // A spread compares ELEMENT to ELEMENT; an unresolved spread says nothing.
                         spreadArrayType := argType as ArrayTypeInfo
                         if spreadArrayType != null {
-                            expectedType = declarationContext.ResolveDeclaredAlias(paramsArrayType.ElementType)
+                            expectedType = paramsElementType
                             argType = declarationContext.ResolveDeclaredAlias(spreadArrayType.ElementType)
                         } else if BuiltInTypes.IsUnknown(argType) {
                             continue
                         }
                     } else {
-                        expectedType = declarationContext.ResolveDeclaredAlias(paramsArrayType.ElementType)
+                        expectedType = paramsElementType
                     }
                 }
             }

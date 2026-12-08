@@ -1,6 +1,7 @@
 namespace NSharpLang.Compiler
 
 import System
+import System.Collections.Generic
 
 
 // WHAT IT MEANS FOR A TYPE TO BE THROWABLE — the one question three N# constructs ask about
@@ -46,6 +47,11 @@ class AnalyzerThrowability {
     // than a recursion because each unwrap can expose another alias, and the alias resolve runs on
     // the way in and again after every unwrap.
     func IsThrowable(candidate: TypeInfo, clrTypeConversion: AnalyzerClrTypeConversion): bool {
+        visited := new HashSet<object>()
+        return IsThrowableCore(candidate, clrTypeConversion, visited)
+    }
+
+    func IsThrowableCore(candidate: TypeInfo, clrTypeConversion: AnalyzerClrTypeConversion, visited: HashSet<object>): bool {
         resolved := declarationContextValue.ResolveDeclaredAlias(candidate)
         oblivious := resolved as ObliviousTypeInfo
         while oblivious != null {
@@ -68,7 +74,7 @@ class AnalyzerThrowability {
 
         nullable := resolved as NullableTypeInfo
         if nullable != null {
-            return IsThrowable(nullable.InnerType, clrTypeConversion)
+            return IsThrowableCore(nullable.InnerType, clrTypeConversion, visited)
         }
 
         reflected := resolved as ReflectionTypeInfo
@@ -78,17 +84,21 @@ class AnalyzerThrowability {
 
         simple := resolved as SimpleTypeInfo
         if simple != null {
-            return IsThrowableSimpleName(simple, resolved, clrTypeConversion)
+            return IsThrowableSimpleName(simple, resolved, clrTypeConversion, visited)
         }
 
         classType := resolved as ClassTypeInfo
         if classType != null {
+            if !visited.Add(classType) {
+                return false
+            }
+
             baseClass := classType.BaseClass
             if baseClass == null {
                 return false
             }
 
-            return IsThrowable(typeSubstitutionValue.ResolveTypeForSourceOwner(baseClass, classType, null), clrTypeConversion)
+            return IsThrowableCore(typeSubstitutionValue.ResolveTypeForSourceOwner(baseClass, classType, null), clrTypeConversion, visited)
         }
 
         return false
@@ -98,15 +108,19 @@ class AnalyzerThrowability {
     // produces for a bare `catch` and for a written `System.Exception`; the scope-stack redirect is
     // guarded against a name that resolves to ITSELF, which would otherwise recurse forever; and the
     // CLR funnel is the last door, so a BCL exception named by an import still answers yes.
-    func IsThrowableSimpleName(simple: SimpleTypeInfo, resolved: TypeInfo, clrTypeConversion: AnalyzerClrTypeConversion): bool {
+    func IsThrowableSimpleName(simple: SimpleTypeInfo, resolved: TypeInfo, clrTypeConversion: AnalyzerClrTypeConversion, visited: HashSet<object>): bool {
         name := simple.Name
         if name == "Exception" || name == "System.Exception" {
             return true
         }
 
+        if !visited.Add(resolved) {
+            return false
+        }
+
         namedType := scopesValue.LookupType(name)
         if namedType != null && !Object.ReferenceEquals(namedType, resolved) {
-            return IsThrowable(namedType, clrTypeConversion)
+            return IsThrowableCore(namedType, clrTypeConversion, visited)
         }
 
         clrType := clrTypeConversion.TryConvertTypeInfoToClrType(resolved)

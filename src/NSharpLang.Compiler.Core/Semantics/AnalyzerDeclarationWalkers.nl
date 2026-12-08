@@ -904,7 +904,10 @@ class AnalyzerDeclarationWalkers {
             // use the dedicated owner slot. A constructor that chains has handed the duty over: the
             // fields it does not set are the other constructor's to set.
             currentClass := ambient.CurrentConstructorDeclaringClass
-            if currentClass != null && ctor.Initializer == null {
+            initializerCall := ctor.Initializer as CallExpression
+            initializerId := initializerCall != null ? initializerCall.Callee as IdentifierExpression : null
+            chainsToSameClass := initializerCall != null && (initializerCall.Callee as ThisExpression != null || (initializerId != null && initializerId.Name == "this"))
+            if currentClass != null && !chainsToSameClass {
                 definiteAssignment.CheckConstructorFields(ctor, currentClass)
             }
 

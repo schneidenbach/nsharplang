@@ -387,8 +387,8 @@ test "a collection expression takes the target's element type, and an array is n
     listOfString: TypeInfo = new GenericTypeInfo("List", AssignabilityOne(BuiltInTypes.String), listDefinition)
     intArray: TypeInfo = new ArrayTypeInfo(BuiltInTypes.Int)
 
-    // int[] → List<long> holds because int is assignable to long ELEMENT-WISE.
-    assert assignability.IsAssignable(listOfLong, intArray)
+    // Arbitrary int[] variables are NOT assignable to List<long>; collection literals target-type via AnalyzerArrayLiteral.
+    assert !assignability.IsAssignable(listOfLong, intArray)
     assert !assignability.IsAssignable(listOfString, intArray)
 }
 

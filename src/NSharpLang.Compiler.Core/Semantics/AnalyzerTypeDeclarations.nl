@@ -2121,6 +2121,11 @@ class AnalyzerTypeDeclarations {
     // reference resolves against the file that WROTE it, and a cross-file cycle would otherwise be
     // resolved against the wrong import context.
     func ValidateNoInheritanceCycle(state: TypeDeclarationState) {
+        if state.Form == 3 {
+            ValidateNoInterfaceInheritanceCycle(state)
+            return
+        }
+
         if state.Form != 0 {
             return
         }
@@ -2144,15 +2149,15 @@ class AnalyzerTypeDeclarations {
         current := DeclaredBaseTypeFor(state)
         depth := 0
         while current != null && depth < 24 {
-            step := current
-            if BuiltInTypes.IsUnknown(step) {
+            step := OpenGenericInstantiation(current)
+            if step == null || BuiltInTypes.IsUnknown(step) {
                 return
             }
 
             chain = chain + " -> " + InheritanceChainName(step)
             stepObject := step as object
             if root.Contains(stepObject) {
-                ReportInheritanceCycle(classDeclaration, chain)
+                ReportInheritanceCycleAt(classDeclaration.Name, classDeclaration.Line, classDeclaration.Column, chain)
                 return
             }
 
@@ -2173,10 +2178,77 @@ class AnalyzerTypeDeclarations {
         }
     }
 
+    func ValidateNoInterfaceInheritanceCycle(state: TypeDeclarationState) {
+        interfaceDeclaration := state.Declaration as InterfaceDeclaration
+        if interfaceDeclaration == null || interfaceDeclaration.BaseInterfaces.Count == 0 {
+            return
+        }
+
+        declaredType := state.DeclaredType
+        if declaredType == null {
+            return
+        }
+
+        rootObject := declaredType as object
+        seen := new HashSet<object>()
+        seen.Add(rootObject)
+        shape := new AnalyzerSourceMemberShape()
+        if !declarationContextValue.TryGetSourceMemberShape(declaredType, null, out shape) {
+            return
+        }
+
+        for baseInterface in shape.BaseInterfaces {
+            cycleChain := FindInterfaceCycleChain(baseInterface, rootObject, seen, interfaceDeclaration.Name, 0)
+            if cycleChain != null {
+                ReportInheritanceCycleAt(interfaceDeclaration.Name, interfaceDeclaration.Line, interfaceDeclaration.Column, cycleChain)
+                return
+            }
+        }
+    }
+
+    func FindInterfaceCycleChain(candidate: TypeInfo, rootObject: object, seen: HashSet<object>, prefix: string, depth: int): string? {
+        if depth >= 24 {
+            return null
+        }
+
+        step := OpenGenericInstantiation(candidate)
+        if step == null || BuiltInTypes.IsUnknown(step) {
+            return null
+        }
+
+        nextChain := prefix + " -> " + InheritanceChainName(step)
+        stepObject := step as object
+        if Object.ReferenceEquals(stepObject, rootObject) {
+            return nextChain
+        }
+
+        if !seen.Add(stepObject) {
+            return null
+        }
+
+        shape := new AnalyzerSourceMemberShape()
+        if !declarationContextValue.TryGetSourceMemberShape(step, null, out shape) {
+            return null
+        }
+
+        for baseInterface in shape.BaseInterfaces {
+            found := FindInterfaceCycleChain(baseInterface, rootObject, seen, nextChain, depth + 1)
+            if found != null {
+                return found
+            }
+        }
+
+        return null
+    }
+
     func ReportInheritanceCycle(classDeclaration: ClassDeclaration, chain: string) {
-        message := "'" + classDeclaration.Name + "' inherits from itself: " + chain
+        ReportInheritanceCycleAt(classDeclaration.Name, classDeclaration.Line, classDeclaration.Column, chain)
+    }
+
+    func ReportInheritanceCycleAt(typeName: string, line: int, column: int, chain: string) {
+        message := "'" + typeName + "' inherits from itself: " + chain
         suggestion := "A base chain must end. Break the cycle — drop one of the `:` clauses, or make one of the links an `interface`, which may be implemented by anything on the chain."
-        span := spansValue.GetTypeNameDiagnosticSpan(classDeclaration.Name, classDeclaration.Line, classDeclaration.Column)
+        span := spansValue.GetTypeNameDiagnosticSpan(typeName, line, column)
         diagnosticsValue.Report(ErrorCode.CircularDependency, message, span.Line, span.Column, suggestion, span.Length)
     }
 

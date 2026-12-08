@@ -649,6 +649,14 @@ class AnalyzerAccessorBodies {
     // the indexer's parameters stop resolving, and the boundary restore is what makes a `return` mean
     // the enclosing function again. Then the walk returns to phase 20 for the other accessor.
     func AdvanceLeaveAccessor(state: AccessorBodyState): AccessorBodyRequest? {
+        if state.Accessor == 0 {
+            getterBody := AccessorBody(state, 0)
+            if getterBody != null && !BuiltInTypes.Is(state.MemberType, BuiltInTypes.Void) && !BuiltInTypes.IsUnknown(state.MemberType) && !AnalyzerStatementTermination.AlwaysReturns(getterBody) {
+                returnTypeName := (state.MemberType as object).ToString() ?? ""
+                diagnosticsValue.Report(ErrorCode.MissingReturn, "This getter should return '" + returnTypeName + "', but not all code paths return a value — make sure every branch ends with a 'return'", getterBody.Line, getterBody.Column, null, 0)
+            }
+        }
+
         ambientValue.ExitAccessorReturnType(state.SavedReturnType)
         state.SavedReturnType = null
         state.Accessor = state.Accessor + 1

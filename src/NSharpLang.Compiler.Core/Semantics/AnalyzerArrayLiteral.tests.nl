@@ -305,8 +305,8 @@ test "a COLLECTION target is scolded in collection words, not array words" {
     assert harness.Errors[0].Message.Contains("Collection element")
     assert harness.Errors[0].Message.Contains("the target collection expects")
 
-    // The ANSWER is still an ARRAY of the collection's element — the literal's own shape.
-    assert trace.Answer == "array(reflection:Int32)"
+    // The ANSWER for a collection target is the collection target type itself.
+    assert trace.Answer == "reflection:List`1"
     harness.Ambient.ExitExpectedType(saved)
 }
 

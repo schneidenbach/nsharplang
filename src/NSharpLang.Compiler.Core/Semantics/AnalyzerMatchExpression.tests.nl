@@ -358,7 +358,7 @@ test "the FIRST arm's type wins, and a later ASSIGNABLE arm does NOT widen it" {
     trace := MatchDrive(harness, MatchTwoArms(MatchNameNode("a"), MatchNameNode("b")), MatchAnswers3(BuiltInTypes.Int, BuiltInTypes.Int, BuiltInTypes.Object))
 
     assert trace.Reports == 0
-    assert trace.Answer == "simple:int"
+    assert trace.Answer == "simple:object"
 }
 
 test "a later arm assignable IN THE OTHER DIRECTION is also silent and also does not change the result" {

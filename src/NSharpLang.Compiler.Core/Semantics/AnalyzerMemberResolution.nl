@@ -206,6 +206,11 @@ class AnalyzerMemberResolution {
     // deciding whether that declaration hides the inherited group. Zero means that no explicit
     // arity was supplied and keeps the ordinary member read unchanged.
     func ResolveMember(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool, inheritedProtectedAccess: bool, writtenTypeArgumentCount: int): TypeInfo {
+        visited := new HashSet<object>()
+        return ResolveMemberCore(objectType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, visited)
+    }
+
+    func ResolveMemberCore(objectType: TypeInfo, memberName: string, includeStaticMembers: bool, currentTypeName: string?, invocationPosition: bool, inheritedProtectedAccess: bool, writtenTypeArgumentCount: int, visited: HashSet<object>): TypeInfo {
         current: TypeInfo = objectType
 
         oblivious := current as ObliviousTypeInfo
@@ -506,6 +511,9 @@ class AnalyzerMemberResolution {
         // a base class's own extension fall-through does NOT apply to a derived receiver.
         sourceShape := new AnalyzerSourceMemberShape()
         if declarationContext.TryGetSourceMemberShape(current, sourceGenericSubstitution, out sourceShape) {
+            if !visited.Add(sourceShape.Owner) {
+                return BuiltInTypes.Unknown
+            }
             // AN EVENT ANSWERS TWO DIFFERENT THINGS DEPENDING ON WHO IS ASKING, and it is asked before
             // the value members because the backing delegate carries the same name. Inside the
             // declaring type the name IS that delegate — which is what makes `Changed?.Invoke(...)`
@@ -576,7 +584,7 @@ class AnalyzerMemberResolution {
 
             declaredBaseType := sourceShape.BaseType
             if declaredBaseType != null {
-                baseMember := ResolveMember(declaredBaseType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount)
+                baseMember := ResolveMemberCore(declaredBaseType, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, visited)
                 if !BuiltInTypes.IsUnknown(baseMember) {
                     return baseMember
                 }
@@ -588,7 +596,7 @@ class AnalyzerMemberResolution {
             // walk is a full re-resolution per base, in written order, exactly as the base-class walk
             // above is, so generic substitution and the base's OWN bases are carried along.
             for baseInterface2 in sourceShape.BaseInterfaces {
-                baseInterfaceMember := ResolveMember(baseInterface2, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount)
+                baseInterfaceMember := ResolveMemberCore(baseInterface2, memberName, includeStaticMembers, currentTypeName, invocationPosition, inheritedProtectedAccess, writtenTypeArgumentCount, visited)
                 if !BuiltInTypes.IsUnknown(baseInterfaceMember) {
                     return baseInterfaceMember
                 }

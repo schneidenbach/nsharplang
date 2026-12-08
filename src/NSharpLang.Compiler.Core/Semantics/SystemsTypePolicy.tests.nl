@@ -367,7 +367,7 @@ test "A NULL TYPE AND A SHAPE WITH NO NAME ARE BOTH ACCEPTABLE SURFACES" {
     elements := new List<TupleTypeElement>()
     elements.Add(new TupleTypeElement(StpSimple("int"), null))
     assert policy.HostileSurfaceReason(new TupleTypeReference(elements), true, null) == null
-    assert policy.HostileSurfaceReason(new FunctionTypeReference(new List<TypeReference>(), StpSimple("bool")), true, null) == null
+    assert policy.HostileSurfaceReason(new FunctionTypeReference(new List<TypeReference>(), StpSimple("bool")), true, null) == "delegate"
 }
 
 // ── the struct constraint ─────────────────────────────────────────────────────

@@ -1755,7 +1755,7 @@ class AnalyzerMemberAccess {
     }
 
     static func IsSystemObjectType(reflected: Type): bool {
-        return reflected == typeof(object) || string.Equals(reflected.FullName, "System.Object", StringComparison.Ordinal)
+        return string.Equals(reflected.FullName, "System.Object", StringComparison.Ordinal)
     }
 
     func ResolveAliasAndMetadata(candidate: TypeInfo): TypeInfo {

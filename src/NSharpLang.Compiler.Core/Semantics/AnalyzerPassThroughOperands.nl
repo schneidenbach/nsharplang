@@ -784,7 +784,7 @@ class AnalyzerPassThroughOperands {
     static func TryReflectionAwaitResultType(clrType: Type, out resultType: TypeInfo): bool {
         resultType = BuiltInTypes.Unknown
         runtimeType := clrType
-        underlying := Nullable.GetUnderlyingType(clrType)
+        underlying := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(clrType)
         if underlying != null {
             runtimeType = underlying
         }

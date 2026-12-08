@@ -97,6 +97,9 @@ sealed class SystemsAnalyzer {
         orderedFileInputs := compilationUnitKeys.ToArray()
         orderedFiles := SystemsReportOrder.OrderedFiles(orderedFileInputs)
         for filePath in orderedFiles {
+            RegisterTypeDeclarations(compilationUnits[filePath].Declarations)
+        }
+        for filePath in orderedFiles {
             RegisterDeclarations(filePath, compilationUnits[filePath].Declarations, null)
         }
 
@@ -192,6 +195,47 @@ sealed class SystemsAnalyzer {
         return FindingSink.EffectiveMode
     }
 
+    private func RegisterTypeDeclarations(declarations: IEnumerable<Declaration>) {
+        declarationEnumerator := declarations.GetEnumerator()
+        movement := declarationEnumerator as IEnumerator
+        try {
+            while movement.MoveNext() {
+                declaration := declarationEnumerator.get_Current()
+                if declaration is ClassDeclaration {
+                    classDeclaration := declaration as ClassDeclaration
+                    RegisterTypeDeclarations(classDeclaration.Members)
+                } else if declaration is StructDeclaration {
+                    structDeclaration := declaration as StructDeclaration
+                    TypePolicy.RegisterStructType(structDeclaration.Name)
+                    if structDeclaration.IsRefStruct {
+                        TypePolicy.RegisterRefStructType(structDeclaration.Name)
+                    }
+                    RegisterTypeDeclarations(structDeclaration.Members)
+                } else if declaration is RecordDeclaration {
+                    recordDeclaration := declaration as RecordDeclaration
+                    if recordDeclaration.IsStruct {
+                        TypePolicy.RegisterStructType(recordDeclaration.Name)
+                    }
+                    RegisterTypeDeclarations(recordDeclaration.Members)
+                } else if declaration is InterfaceDeclaration {
+                    interfaceDeclaration := declaration as InterfaceDeclaration
+                    RegisterTypeDeclarations(interfaceDeclaration.Members)
+                } else if declaration is EnumDeclaration {
+                    enumDeclaration := declaration as EnumDeclaration
+                    TypePolicy.RegisterEnumType(enumDeclaration.Name)
+                } else if declaration is TypeAliasDeclaration {
+                    alias := declaration as TypeAliasDeclaration
+                    StackallocPolicy.RegisterTypeAlias(alias.Name, alias.Type)
+                }
+            }
+        } finally {
+            disposable := declarationEnumerator as IDisposable
+            if disposable != null {
+                disposable.Dispose()
+            }
+        }
+    }
+
     private func RegisterDeclarations(filePath: string, declarations: IEnumerable<Declaration>, containingType: string?) {
         declarationEnumerator := declarations.GetEnumerator()
         movement := declarationEnumerator as IEnumerator
@@ -212,17 +256,10 @@ sealed class SystemsAnalyzer {
                     RegisterDeclarations(filePath, classDeclaration.Members, classDeclaration.Name)
                 } else if declaration is StructDeclaration {
                     structDeclaration := declaration as StructDeclaration
-                    TypePolicy.RegisterStructType(structDeclaration.Name)
-                    if structDeclaration.IsRefStruct {
-                        TypePolicy.RegisterRefStructType(structDeclaration.Name)
-                    }
                     SurfacePolicy.CheckRefLikeFields(filePath, structDeclaration.Name, structDeclaration.IsRefStruct, structDeclaration.Members)
                     RegisterDeclarations(filePath, structDeclaration.Members, structDeclaration.Name)
                 } else if declaration is RecordDeclaration {
                     recordDeclaration := declaration as RecordDeclaration
-                    if recordDeclaration.IsStruct {
-                        TypePolicy.RegisterStructType(recordDeclaration.Name)
-                    }
                     SurfacePolicy.CheckRefLikeFields(filePath, recordDeclaration.Name, false, recordDeclaration.Members)
                     RegisterDeclarations(filePath, recordDeclaration.Members, recordDeclaration.Name)
                 } else if declaration is SoaRecordDeclaration {
@@ -230,12 +267,6 @@ sealed class SystemsAnalyzer {
                 } else if declaration is InterfaceDeclaration {
                     interfaceDeclaration := declaration as InterfaceDeclaration
                     RegisterDeclarations(filePath, interfaceDeclaration.Members, interfaceDeclaration.Name)
-                } else if declaration is EnumDeclaration {
-                    enumDeclaration := declaration as EnumDeclaration
-                    TypePolicy.RegisterEnumType(enumDeclaration.Name)
-                } else if declaration is TypeAliasDeclaration {
-                    alias := declaration as TypeAliasDeclaration
-                    StackallocPolicy.RegisterTypeAlias(alias.Name, alias.Type)
                 }
             }
         } finally {
@@ -309,6 +340,11 @@ sealed class SystemsAnalyzer {
             WalkStatement(function.Body, context)
         }
         if function.ExpressionBody != null {
+            exprEscape := StackallocPolicy.EscapeViolation(function.ExpressionBody, context.Summary.StackallocLocals)
+            if exprEscape != null {
+                context.Summary.ImplicitTrap = true
+                AddFinding(exprEscape.Code, exprEscape.Effect, exprEscape.Message, function.ExpressionBody.Line, function.ExpressionBody.Column, Math.Max(1, function.Name.Length), context, ErrorSeverity.Error, exprEscape.Suggestion)
+            }
             WalkExpression(function.ExpressionBody, context, false)
         }
 
@@ -421,7 +457,7 @@ sealed class SystemsAnalyzer {
                     context.Summary.Resource = true
                     context.Summary.ResourceLocals[variable.Name] = new ResourceLocal(variable.Name, resourceKind, variable.Line, variable.Column)
                 }
-                if StackallocPolicy.IsStackallocBackedInitializer(variable.Initializer) {
+                if StackallocPolicy.IsStackallocBackedInitializer(variable.Initializer, context.Summary.StackallocLocals) {
                     context.Summary.StackallocLocals.Add(variable.Name)
                 }
             }
@@ -458,9 +494,11 @@ sealed class SystemsAnalyzer {
             if forStatement.Condition != null {
                 WalkExpression(forStatement.Condition, context, false)
             }
+            context.PushLoop()
             context.PushGuards(SystemsGuardPolicy.DeriveLoopGuards(forStatement.Condition))
             WalkStatement(forStatement.Body, context)
             context.PopGuards()
+            context.PopLoop()
             if forStatement.Iterator != null {
                 WalkExpression(forStatement.Iterator, context, false)
             }
@@ -470,7 +508,11 @@ sealed class SystemsAnalyzer {
         if statement is ForeachStatement {
             foreachStatement := statement as ForeachStatement
             WalkExpression(foreachStatement.Collection, context, false)
+            context.PushLoop()
+            context.PushEmptyGuards()
             WalkStatement(foreachStatement.Body, context)
+            context.PopGuards()
+            context.PopLoop()
             return
         }
 
@@ -479,16 +521,22 @@ sealed class SystemsAnalyzer {
             context.Summary.Resource = true
             ConstructPolicy.ReportAwaitForEach(awaitForEachStatement.Line, awaitForEachStatement.Column, context.Summary.File, context.Summary.Name, context.Summary.IsHot, context.Summary.IsBoundary)
             WalkExpression(awaitForEachStatement.Collection, context, false)
+            context.PushLoop()
+            context.PushEmptyGuards()
             WalkStatement(awaitForEachStatement.Body, context)
+            context.PopGuards()
+            context.PopLoop()
             return
         }
 
         if statement is WhileStatement {
             whileStatement := statement as WhileStatement
             WalkExpression(whileStatement.Condition, context, false)
+            context.PushLoop()
             context.PushGuards(SystemsGuardPolicy.DeriveLoopGuards(whileStatement.Condition))
             WalkStatement(whileStatement.Body, context)
             context.PopGuards()
+            context.PopLoop()
             return
         }
 
@@ -532,10 +580,14 @@ sealed class SystemsAnalyzer {
             tryStatement := statement as TryStatement
             context.Summary.Throws = true
             ConstructPolicy.ReportTry(context.Allows, tryStatement.Line, tryStatement.Column, context.Summary.File, context.Summary.Name, context.Summary.IsHot, context.Summary.IsBoundary)
+            context.PushEmptyGuards()
             WalkStatement(tryStatement.TryBlock, context)
+            context.PopGuards()
             WalkCatchClauses(tryStatement.CatchClauses, context)
             if tryStatement.FinallyBlock != null {
+                context.PushEmptyGuards()
                 WalkStatement(tryStatement.FinallyBlock, context)
+                context.PopGuards()
             }
             return
         }
@@ -599,12 +651,14 @@ sealed class SystemsAnalyzer {
 
         if statement is LocalFunctionStatement {
             localFunction := statement as LocalFunctionStatement
+            context.PushEmptyGuards()
             if localFunction.Function.Body != null {
                 WalkStatement(localFunction.Function.Body, context)
             }
             if localFunction.Function.ExpressionBody != null {
                 WalkExpression(localFunction.Function.ExpressionBody, context, false)
             }
+            context.PopGuards()
         }
     }
 
@@ -623,7 +677,9 @@ sealed class SystemsAnalyzer {
         catchEnumerator := catchClauses.GetEnumerator()
         try {
             while catchEnumerator.MoveNext() {
+                context.PushEmptyGuards()
                 WalkStatement(catchEnumerator.get_Current().Block, context)
+                context.PopGuards()
             }
         } finally {
             catchEnumerator.Dispose()
@@ -634,7 +690,9 @@ sealed class SystemsAnalyzer {
         caseEnumerator := cases.GetEnumerator()
         try {
             while caseEnumerator.MoveNext() {
+                context.PushEmptyGuards()
                 WalkStatementList(caseEnumerator.get_Current().Statements, context)
+                context.PopGuards()
             }
         } finally {
             caseEnumerator.Dispose()
@@ -953,10 +1011,26 @@ sealed class SystemsAnalyzer {
         if expression is StackAllocExpression {
             stackAlloc := expression as StackAllocExpression
             WalkExpression(stackAlloc.LengthExpression, context, false)
-            budget := StackallocPolicy.BudgetViolation(stackAlloc)
+            if context.InLoop {
+                loopViolation := StackallocPolicy.LoopViolation()
+                context.Summary.ImplicitTrap = true
+                AddFinding(loopViolation.Code, loopViolation.Effect, loopViolation.Message, stackAlloc.Line, stackAlloc.Column, "stackalloc".Length, context, ErrorSeverity.Error, loopViolation.Suggestion)
+                return
+            }
+
+            reservedBytes := 0L
+            budget := StackallocPolicy.BudgetViolationWithBytes(stackAlloc, out reservedBytes)
             if budget != null {
                 context.Summary.ImplicitTrap = true
                 AddFinding(budget.Code, budget.Effect, budget.Message, stackAlloc.Line, stackAlloc.Column, "stackalloc".Length, context, ErrorSeverity.Error, budget.Suggestion)
+            } else {
+                updatedBytes := context.CumulativeStackallocBytes
+                cumulative := StackallocPolicy.CumulativeBudgetViolation(context.CumulativeStackallocBytes, reservedBytes, out updatedBytes)
+                context.CumulativeStackallocBytes = updatedBytes
+                if cumulative != null {
+                    context.Summary.ImplicitTrap = true
+                    AddFinding(cumulative.Code, cumulative.Effect, cumulative.Message, stackAlloc.Line, stackAlloc.Column, "stackalloc".Length, context, ErrorSeverity.Error, cumulative.Suggestion)
+                }
             }
             return
         }
@@ -1001,12 +1075,14 @@ sealed class SystemsAnalyzer {
             context.Summary.Delegate = true
             context.Summary.Closure = true
             ConstructPolicy.ReportLambda(context.Allows, lambda.Line, lambda.Column, context.Summary.File, context.Summary.Name, context.Summary.IsHot, context.Summary.IsBoundary)
+            context.PushEmptyGuards()
             if lambda.ExpressionBody != null {
                 WalkExpression(lambda.ExpressionBody, context, false)
             }
             if lambda.BlockBody != null {
                 WalkStatement(lambda.BlockBody, context)
             }
+            context.PopGuards()
             return
         }
 
@@ -1061,6 +1137,9 @@ sealed class SystemsAnalyzer {
         if expression is UnaryExpression {
             unary := expression as UnaryExpression
             WalkExpression(unary.Operand, context, false)
+            if unary.Operator == UnaryOperator.PreIncrement || unary.Operator == UnaryOperator.PreDecrement || unary.Operator == UnaryOperator.PostIncrement || unary.Operator == UnaryOperator.PostDecrement {
+                context.InvalidateGuardsFor(SystemsExpressionNames.ExpressionKey(unary.Operand))
+            }
             return
         }
 
@@ -1074,6 +1153,11 @@ sealed class SystemsAnalyzer {
             assignment := expression as AssignmentExpression
             WalkExpression(assignment.Target, context, false)
             WalkExpression(assignment.Value, context, false)
+            targetIdentifier := assignment.Target as IdentifierExpression
+            if targetIdentifier != null && StackallocPolicy.IsStackallocBackedInitializer(assignment.Value, context.Summary.StackallocLocals) {
+                context.Summary.StackallocLocals.Add(targetIdentifier.Name)
+            }
+            context.InvalidateGuardsFor(SystemsExpressionNames.ExpressionKey(assignment.Target))
             return
         }
 
@@ -1185,7 +1269,11 @@ sealed class SystemsAnalyzer {
         argumentEnumerator := arguments.GetEnumerator()
         try {
             while argumentEnumerator.MoveNext() {
-                WalkExpression(argumentEnumerator.get_Current().Value, context, false)
+                argument := argumentEnumerator.get_Current()
+                WalkExpression(argument.Value, context, false)
+                if argument.Modifier == ArgumentModifier.Ref || argument.Modifier == ArgumentModifier.Out {
+                    context.InvalidateGuardsFor(SystemsExpressionNames.ExpressionKey(argument.Value))
+                }
             }
         } finally {
             argumentEnumerator.Dispose()
@@ -1536,6 +1624,8 @@ sealed class SystemsAnalyzer {
         private readonly GuardStack: Stack<int>
         private AllocZoneDepth: int
         private UnsafeBlockDepth: int
+        private LoopDepth: int
+        CumulativeStackallocBytes: long
         Entry: FunctionEntry
         Summary: MutableFunctionSummary
         Allows: SystemsAllowStack
@@ -1545,6 +1635,8 @@ sealed class SystemsAnalyzer {
             GuardStack = new Stack<int>()
             AllocZoneDepth = 0
             UnsafeBlockDepth = 0
+            LoopDepth = 0
+            CumulativeStackallocBytes = 0L
             Guards = new List<Guard>()
             Entry = entry
             Summary = summary
@@ -1554,6 +1646,8 @@ sealed class SystemsAnalyzer {
         InAllocZone: bool => AllocZoneDepth > 0
 
         InUnsafeBlock: bool => UnsafeBlockDepth > 0
+
+        InLoop: bool => LoopDepth > 0
 
         func PushAllocZone() {
             AllocZoneDepth = AllocZoneDepth + 1
@@ -1571,6 +1665,14 @@ sealed class SystemsAnalyzer {
             UnsafeBlockDepth = Math.Max(0, UnsafeBlockDepth - 1)
         }
 
+        func PushLoop() {
+            LoopDepth = LoopDepth + 1
+        }
+
+        func PopLoop() {
+            LoopDepth = Math.Max(0, LoopDepth - 1)
+        }
+
         func AddGuards(guards: IReadOnlyList<Guard>) {
             Guards.AddRange(guards)
         }
@@ -1578,6 +1680,29 @@ sealed class SystemsAnalyzer {
         func PushGuards(guards: IReadOnlyList<Guard>) {
             GuardStack.Push(Guards.Count)
             Guards.AddRange(guards)
+        }
+
+        func PushEmptyGuards() {
+            GuardStack.Push(Guards.Count)
+        }
+
+        func InvalidateGuardsFor(key: string?) {
+            if key == null || key.Length == 0 || Guards.Count == 0 {
+                return
+            }
+
+            prefix := key + "."
+            index := Guards.Count - 1
+            while index >= 0 {
+                guard := Guards[index]
+                matchesTarget := string.Equals(guard.Target, key, StringComparison.Ordinal) || guard.Target.StartsWith(prefix, StringComparison.Ordinal)
+                matchesSecondary := guard.Secondary != null && (string.Equals(guard.Secondary, key, StringComparison.Ordinal) || guard.Secondary.StartsWith(prefix, StringComparison.Ordinal))
+                if matchesTarget || matchesSecondary {
+                    Guards.RemoveAt(index)
+                }
+
+                index = index - 1
+            }
         }
 
         func PopGuards() {

@@ -609,9 +609,14 @@ class AnalyzerFunctionBodies {
     // rule of its own: that rule belongs to the top-level declaration, and `Analyzer.cs` never
     // applied it here.
     func AdvanceBlockBodyRules(state: FunctionBodyState): FunctionBodyRequest? {
-        body := state.Declaration.Body
+        declaration := state.Declaration
+        body := declaration.Body
         if body != null {
-            definiteAssignmentValue.CheckLocals(body, state.Declaration)
+            definiteAssignmentValue.CheckLocals(body, declaration)
+            returnType := state.ReturnType
+            if !BuiltInTypes.Is(returnType, BuiltInTypes.Void) && !AnalyzerAmbientContext.HasModifier(declaration, Modifiers.Generator) && !IsAsyncUnitTaskDeclaration(declaration, returnType) && !AnalyzerStatementTermination.AlwaysReturns(body, terminatingCallsValue) {
+                ReportMissingReturn(declaration, returnType)
+            }
         }
 
         state.Phase = 8

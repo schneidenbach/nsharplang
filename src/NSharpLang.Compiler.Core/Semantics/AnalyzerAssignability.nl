@@ -57,7 +57,7 @@ class AnalyzerImplicitConversionGuard {
     // True when the pair was NOT already active and has now been marked so. False means the caller
     // is already inside this exact question and must answer "no" rather than recurse.
     func TryEnter(source: TypeInfo, target: TypeInfo): bool {
-        if IndexOfPair(source, target) >= 0 {
+        if activeSources.Count >= 64 || IndexOfPair(source, target) >= 0 {
             return false
         }
 
@@ -104,6 +104,7 @@ class AnalyzerAssignability {
     typeSubstitution: AnalyzerTypeSubstitution
     clrTypeConversion: AnalyzerClrTypeConversion
     conversionGuard: AnalyzerImplicitConversionGuard
+    subtypeGuard: AnalyzerImplicitConversionGuard
     activeExternalDefinitions: HashSet<Type>
     externalConversionOwners: Dictionary<Type, bool>
 
@@ -114,6 +115,7 @@ class AnalyzerAssignability {
         typeSubstitution = substitution
         clrTypeConversion = clrConversion
         conversionGuard = guard
+        subtypeGuard = new AnalyzerImplicitConversionGuard()
         activeExternalDefinitions = new HashSet<Type>()
         externalConversionOwners = new Dictionary<Type, bool>()
     }
@@ -223,6 +225,10 @@ class AnalyzerAssignability {
                 return false
             }
 
+            if IsMaybeNullIntoNotNull(resolvedTarget, resolvedSource) {
+                return false
+            }
+
             return IsTupleElementCompatible(resolvedTarget, sourceInner)
         }
 
@@ -289,6 +295,14 @@ class AnalyzerAssignability {
 
             reflectedInner := inner as ReflectionTypeInfo
             if reflectedInner == null {
+                arrayInner := inner as ArrayTypeInfo
+                if arrayInner != null {
+                    reflectedElement := arrayInner.ElementType as ReflectionTypeInfo
+                    if reflectedElement != null && ExternalAssemblyScan.IsSharedFrameworkAssembly(reflectedElement.Type.Assembly) {
+                        return NullabilityMetadataCore.ReferencedNullabilityContext(source) != null
+                    }
+                }
+
                 return true
             }
 
@@ -765,16 +779,6 @@ class AnalyzerAssignability {
             }
         }
 
-        // Collection expressions: an array literal may target a collection whose element type
-        // accepts the array's.
-        arraySource := resolvedSource as ArrayTypeInfo
-        if arraySource != null {
-            collectionElementType: TypeInfo = BuiltInTypes.Unknown
-            if assignabilityFacts.TryGetCollectionElementType(resolvedTarget, out collectionElementType) {
-                return IsAssignable(collectionElementType, arraySource.ElementType)
-            }
-        }
-
         // User-defined implicit conversions, last so they can never shadow a built-in relation.
         if HasImplicitConversion(resolvedSource, resolvedTarget) {
             return true
@@ -811,37 +815,65 @@ class AnalyzerAssignability {
 
         classSource := effectiveSource as ClassTypeInfo
         if classSource != null {
-            baseClass := classSource.BaseClass
-            if baseClass != null {
-                baseType := typeSubstitution.ResolveTypeForSourceOwner(baseClass, classSource, substitution)
-                if IsAssignable(target, baseType) {
+            if !subtypeGuard.TryEnter(classSource, target) {
+                return false
+            }
+            try {
+                baseClass := classSource.BaseClass
+                if baseClass != null {
+                    baseType := typeSubstitution.ResolveTypeForSourceOwner(baseClass, classSource, substitution)
+                    if IsAssignable(target, baseType) {
+                        return true
+                    }
+                }
+
+                if AnyInterfaceAssignable(classSource.Interfaces, classSource, substitution, target) {
                     return true
                 }
-            }
-
-            if AnyInterfaceAssignable(classSource.Interfaces, classSource, substitution, target) {
-                return true
+            } finally {
+                subtypeGuard.Exit(classSource, target)
             }
         }
 
         structSource := effectiveSource as StructTypeInfo
         if structSource != null {
-            if AnyInterfaceAssignable(structSource.Interfaces, structSource, substitution, target) {
-                return true
+            if !subtypeGuard.TryEnter(structSource, target) {
+                return false
+            }
+            try {
+                if AnyInterfaceAssignable(structSource.Interfaces, structSource, substitution, target) {
+                    return true
+                }
+            } finally {
+                subtypeGuard.Exit(structSource, target)
             }
         }
 
         recordSource := effectiveSource as RecordTypeInfo
         if recordSource != null {
-            if AnyInterfaceAssignable(recordSource.Interfaces, recordSource, substitution, target) {
-                return true
+            if !subtypeGuard.TryEnter(recordSource, target) {
+                return false
+            }
+            try {
+                if AnyInterfaceAssignable(recordSource.Interfaces, recordSource, substitution, target) {
+                    return true
+                }
+            } finally {
+                subtypeGuard.Exit(recordSource, target)
             }
         }
 
         interfaceSource := effectiveSource as InterfaceTypeInfo
         if interfaceSource != null {
-            if AnyInterfaceAssignable(interfaceSource.BaseInterfaces, interfaceSource, substitution, target) {
-                return true
+            if !subtypeGuard.TryEnter(interfaceSource, target) {
+                return false
+            }
+            try {
+                if AnyInterfaceAssignable(interfaceSource.BaseInterfaces, interfaceSource, substitution, target) {
+                    return true
+                }
+            } finally {
+                subtypeGuard.Exit(interfaceSource, target)
             }
         }
 

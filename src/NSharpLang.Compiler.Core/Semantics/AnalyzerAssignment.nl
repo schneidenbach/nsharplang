@@ -1,6 +1,5 @@
 namespace NSharpLang.Compiler
 
-import System
 import System.Collections.Generic
 import NSharpLang.Compiler.Ast
 
@@ -571,7 +570,7 @@ class AnalyzerAssignment {
         }
 
         reflection := resolved as ReflectionTypeInfo
-        return reflection != null && Nullable.GetUnderlyingType(reflection.Type) != null
+        return reflection != null && ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(reflection.Type) != null
     }
 
     // THREE OPERATORS, THREE BELIEFS, THREE SENTENCES. `-=` believes it can unsubscribe, `+=` believes

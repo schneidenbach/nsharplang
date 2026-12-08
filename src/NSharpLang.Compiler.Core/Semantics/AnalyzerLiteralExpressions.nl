@@ -1,6 +1,5 @@
 namespace NSharpLang.Compiler
 
-import System
 import NSharpLang.Compiler.Ast
 
 
@@ -372,7 +371,7 @@ class AnalyzerLiteralExpressions {
         reflection := resolved as ReflectionTypeInfo
         if reflection != null {
             clrType := reflection.Type
-            underlying := Nullable.GetUnderlyingType(clrType)
+            underlying := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(clrType)
             if underlying != null {
                 clrType = underlying
             }

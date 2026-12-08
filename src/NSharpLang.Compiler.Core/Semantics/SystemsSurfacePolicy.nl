@@ -107,10 +107,7 @@ class SystemsSurfacePolicy {
     // missing is skipped rather than guessed at, because a systems rule that fires on unparsed source
     // reports about the parser and not about the program.
     func CheckRefLikeFields(filePath: string, typeName: string, isRefStruct: bool, members: List<Declaration>) {
-        if isRefStruct {
-            return
-        }
-
+        staticFlag := Convert.ToInt32(Modifiers.Static)
         for member in members {
             field := member as FieldDeclaration
             if field == null {
@@ -118,7 +115,17 @@ class SystemsSurfacePolicy {
             }
 
             fieldType := field.Type
-            if fieldType == null || !typePolicyValue.IsRefLikeType(fieldType) {
+            if fieldType == null || !typePolicyValue.ContainsRefLikeType(fieldType) {
+                continue
+            }
+
+            isStatic := (Convert.ToInt32(field.Modifiers) & staticFlag) == staticFlag
+            if isRefStruct {
+                if !isStatic {
+                    continue
+                }
+
+                sinkValue.AddForType("NSYS080", "lifetime", "static ref-like field '" + field.Name + "' is not allowed even inside a ref struct", filePath, field.Line, field.Column, Math.Max(1, field.Name.Length), typeName, "Make the field an instance field of the `ref struct`, or store a heap-safe owner such as Memory<T>/ReadOnlyMemory<T>.")
                 continue
             }
 

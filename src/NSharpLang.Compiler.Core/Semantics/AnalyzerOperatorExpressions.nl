@@ -662,7 +662,7 @@ class AnalyzerOperatorExpressions {
         // an imported member typed `int?` arrives as a reflection type whose underlying type is what
         // says it can be null.
         reflection := resolved as ReflectionTypeInfo
-        return reflection != null && Nullable.GetUnderlyingType(reflection.Type) != null
+        return reflection != null && ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(reflection.Type) != null
     }
 
     func NonNullable(candidate: TypeInfo): TypeInfo {
@@ -1331,7 +1331,7 @@ class AnalyzerOperatorExpressions {
         }
 
         reflectionUnderlying := reflection.Type
-        underlying := Nullable.GetUnderlyingType(reflection.Type)
+        underlying := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(reflection.Type)
         if underlying != null {
             reflectionUnderlying = underlying
         }
@@ -2019,7 +2019,8 @@ class AnalyzerOperatorExpressions {
     }
 
     static func IsPrimitiveRelationalClrType(candidate: Type): bool {
-        return candidate == typeof(byte) || candidate == typeof(sbyte) || candidate == typeof(short) || candidate == typeof(ushort) || candidate == typeof(int) || candidate == typeof(uint) || candidate == typeof(long) || candidate == typeof(ulong) || candidate == typeof(char) || candidate == typeof(float) || candidate == typeof(double)
+        fullName := candidate.FullName
+        return fullName == "System.Byte" || fullName == "System.SByte" || fullName == "System.Int16" || fullName == "System.UInt16" || fullName == "System.Int32" || fullName == "System.UInt32" || fullName == "System.Int64" || fullName == "System.UInt64" || fullName == "System.Char" || fullName == "System.Single" || fullName == "System.Double"
     }
 
     // WHAT `==` ADMITS. Null on either side compares with anything; two booleans compare; two

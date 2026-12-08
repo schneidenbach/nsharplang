@@ -90,6 +90,12 @@ class SystemsStackallocPolicy {
     // THE SIZE RULE. Null means the reservation is within budget; anything else is the violation the
     // walk reports, with its own wording for which of the three ways it failed.
     func BudgetViolation(stackAlloc: StackAllocExpression): SystemsStackallocViolation? {
+        bytes := 0L
+        return BudgetViolationWithBytes(stackAlloc, out bytes)
+    }
+
+    func BudgetViolationWithBytes(stackAlloc: StackAllocExpression, out reservedBytes: long): SystemsStackallocViolation? {
+        reservedBytes = 0L
         elementCount := 0L
         if !TryGetStackallocElementCount(stackAlloc.LengthExpression, out elementCount) {
             return StackallocLifetimeViolation("stackalloc length must be statically bounded in Systems N# v1")
@@ -100,7 +106,14 @@ class SystemsStackallocPolicy {
         }
 
         elementSize := ElementSizeBytes(ResolveTypeAliasName(SystemsTypeNames.ErasedName(stackAlloc.ElementType)))
-        total := elementCount * elementSize
+        elementSizeLong := Convert.ToInt64(elementSize)
+        maxCountForLong := 9223372036854775807L / elementSizeLong
+        if elementCount > maxCountForLong {
+            return StackallocLifetimeViolation("stackalloc reserves more than " + stackBudgetBytesValue.ToString() + " bytes, above the configured systems stack budget of " + stackBudgetBytesValue.ToString() + " bytes")
+        }
+
+        total := elementCount * elementSizeLong
+        reservedBytes = total
         if total <= stackBudgetBytesValue {
             return null
         }
@@ -108,25 +121,105 @@ class SystemsStackallocPolicy {
         return StackallocLifetimeViolation("stackalloc reserves " + total.ToString() + " bytes, above the configured systems stack budget of " + stackBudgetBytesValue.ToString() + " bytes")
     }
 
-    // WHAT MAKES A LOCAL STACKALLOC BACKED — the escape rule's own input, asked of every local
-    // initializer. It is the DIRECT form only: `s := stackalloc int[4]` binds the reservation, while
-    // `s := (stackalloc int[4])[0]` binds an element and `s := other` binds a copy of a name, neither
-    // of which owns the frame storage. Deliberately NOT the transparent-wrapper unwrap the LENGTH
-    // rule uses: seeing through a cast there reads the same constant, but seeing through one here
-    // would claim ownership the binding does not have.
+    func CumulativeBudgetViolation(previousBytes: long, addedBytes: long, out updatedBytes: long): SystemsStackallocViolation? {
+        if addedBytes <= 0L {
+            updatedBytes = previousBytes
+            return null
+        }
+
+        if previousBytes > 9223372036854775807L - addedBytes {
+            updatedBytes = 9223372036854775807L
+            return StackallocLifetimeViolation("cumulative stackalloc reserves more than " + stackBudgetBytesValue.ToString() + " bytes, above the configured systems stack budget of " + stackBudgetBytesValue.ToString() + " bytes")
+        }
+
+        updatedBytes = previousBytes + addedBytes
+        if updatedBytes <= stackBudgetBytesValue {
+            return null
+        }
+
+        return StackallocLifetimeViolation("cumulative stackalloc reserves " + updatedBytes.ToString() + " bytes, above the configured systems stack budget of " + stackBudgetBytesValue.ToString() + " bytes")
+    }
+
+    func LoopViolation(): SystemsStackallocViolation {
+        return StackallocLifetimeViolation("stackalloc inside a loop is not allowed because repeated reservations can exhaust the stack")
+    }
+
+    // WHAT MAKES A LOCAL STACKALLOC BACKED — direct `stackalloc` as well as aliases, slices, casts,
+    // and range views derived from an existing stackalloc-backed local.
     func IsStackallocBackedInitializer(initializer: Expression): bool {
         return initializer as StackAllocExpression != null
     }
 
-    // THE ESCAPE RULE. Asked of every returned value; answers only for a bare identifier the walk
-    // has already recorded as stackalloc backed.
-    func EscapeViolation(value: Expression, stackallocLocals: HashSet<string>): SystemsStackallocViolation? {
-        identifier := value as IdentifierExpression
-        if identifier == null {
-            return null
+    func IsStackallocBackedInitializer(initializer: Expression, stackallocLocals: HashSet<string>): bool {
+        return IsStackallocDerived(initializer, stackallocLocals)
+    }
+
+    func IsStackallocDerived(expression: Expression, stackallocLocals: HashSet<string>): bool {
+        current := expression
+        peeled := true
+        while peeled {
+            peeled = false
+            parenthesized := current as ParenthesizedExpression
+            checkedExpr := current as CheckedExpression
+            uncheckedExpr := current as UncheckedExpression
+            castExpr := current as CastExpression
+            mustExpr := current as MustExpression
+            allocExpr := current as AllocExpression
+            if parenthesized != null {
+                current = parenthesized.Inner
+                peeled = true
+            } else if checkedExpr != null {
+                current = checkedExpr.Expression
+                peeled = true
+            } else if uncheckedExpr != null {
+                current = uncheckedExpr.Expression
+                peeled = true
+            } else if castExpr != null {
+                current = castExpr.Expression
+                peeled = true
+            } else if mustExpr != null {
+                current = mustExpr.Expression
+                peeled = true
+            } else if allocExpr != null {
+                current = allocExpr.Expression
+                peeled = true
+            }
         }
 
-        if !stackallocLocals.Contains(identifier.Name) {
+        if current as StackAllocExpression != null {
+            return true
+        }
+
+        identifier := current as IdentifierExpression
+        if identifier != null {
+            return stackallocLocals.Contains(identifier.Name)
+        }
+
+        call := current as CallExpression
+        if call != null {
+            member := call.Callee as MemberAccessExpression
+            if member != null && (member.MemberName == "Slice" || member.MemberName == "AsSpan" || member.MemberName == "AsReadOnlySpan") {
+                return IsStackallocDerived(member.Object, stackallocLocals)
+            }
+        }
+
+        indexAccess := current as IndexAccessExpression
+        if indexAccess != null && indexAccess.Index as RangeExpression != null {
+            return IsStackallocDerived(indexAccess.Object, stackallocLocals)
+        }
+
+        ternary := current as TernaryExpression
+        if ternary != null {
+            return IsStackallocDerived(ternary.ThenExpression, stackallocLocals) || IsStackallocDerived(ternary.ElseExpression, stackallocLocals)
+        }
+
+        return false
+    }
+
+    // THE ESCAPE RULE. Asked of every returned value (and expression-bodied function return); detects
+    // direct `stackalloc`, recorded locals, aliases, `.Slice(...)`, range slices, casts, and ternaries.
+    func EscapeViolation(value: Expression, stackallocLocals: HashSet<string>): SystemsStackallocViolation? {
+        if !IsStackallocDerived(value, stackallocLocals) {
             return null
         }
 

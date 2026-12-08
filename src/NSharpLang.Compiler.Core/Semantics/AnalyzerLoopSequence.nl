@@ -815,7 +815,7 @@ class AnalyzerLoopSequence {
     }
 
     func StripNullableRuntimeType(clrType: Type): Type {
-        underlying := Nullable.GetUnderlyingType(clrType)
+        underlying := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(clrType)
         if underlying != null {
             return underlying
         }

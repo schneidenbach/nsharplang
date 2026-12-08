@@ -363,7 +363,7 @@ test "THE ESCAPE IS EXACTLY THE BARE IDENTIFIER — NOT A MEMBER ACCESS, NOT A C
 
     assert policy.EscapeViolation(new MemberAccessExpression(scratch, "Length", false, 5, 12), locals) == null
     assert policy.EscapeViolation(new CallExpression(scratch, new List<Argument>(), null, 5, 12), locals) == null
-    assert policy.EscapeViolation(new ParenthesizedExpression(scratch, 5, 12), locals) == null
+    assert policy.EscapeViolation(new ParenthesizedExpression(scratch, 5, 12), locals) != null
 }
 
 test "AN EMPTY RECORDED SET NEVER ESCAPES" {

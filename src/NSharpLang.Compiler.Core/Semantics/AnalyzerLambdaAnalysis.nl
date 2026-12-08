@@ -543,6 +543,11 @@ class AnalyzerLambdaAnalysis {
             state.ReturnType = inferred
         }
 
+        blockBody := state.Lambda.BlockBody
+        if blockBody != null && state.ReportInferenceFailure && !BuiltInTypes.Is(state.ReturnType, BuiltInTypes.Void) && !BuiltInTypes.IsUnknown(state.ReturnType) && !AnalyzerStatementTermination.AlwaysReturns(blockBody) {
+            diagnostics.Report(ErrorCode.MissingReturn, "This lambda should return '" + LambdaTypeText(state.ReturnType) + "', but not all code paths return a value — make sure every branch ends with a 'return'", state.Lambda.Line, state.Lambda.Column, null, 0)
+        }
+
         state.Phase = 8
         return null
     }

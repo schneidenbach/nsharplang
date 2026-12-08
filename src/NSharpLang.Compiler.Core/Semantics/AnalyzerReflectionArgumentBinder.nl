@@ -1910,11 +1910,53 @@ class AnalyzerReflectionArgumentBinder {
         typeArguments := new Type[](genericArguments.Length)
         index = 0
         while index < genericArguments.Length {
-            typeArguments[index] = state.WorkingBindings[genericArguments[index]]
+            genericParam := genericArguments[index]
+            boundArg := state.WorkingBindings[genericParam]
+            if !SatisfiesReflectionGenericConstraints(genericParam, boundArg) {
+                return false
+            }
+
+            typeArguments[index] = boundArg
             index = index + 1
         }
 
-        state.CloseRuntimeMethod(typeArguments)
+        return state.CloseRuntimeMethod(typeArguments)
+    }
+
+    static func SatisfiesReflectionGenericConstraints(genericParam: Type, boundArg: Type): bool {
+        if boundArg.IsGenericParameter {
+            return true
+        }
+
+        attrs := Convert.ToInt32(genericParam.GenericParameterAttributes)
+        structConstraint := Convert.ToInt32(GenericParameterAttributes.NotNullableValueTypeConstraint)
+        classConstraint := Convert.ToInt32(GenericParameterAttributes.ReferenceTypeConstraint)
+        if (attrs & structConstraint) == structConstraint {
+            if !boundArg.IsValueType || ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(boundArg) != null {
+                return false
+            }
+        }
+
+        if (attrs & classConstraint) == classConstraint {
+            if boundArg.IsValueType {
+                return false
+            }
+        }
+
+        constraints := genericParam.GetGenericParameterConstraints()
+        constraintIndex := 0
+        while constraintIndex < constraints.Length {
+            constraint := constraints[constraintIndex]
+            constraintIndex = constraintIndex + 1
+            if constraint.ContainsGenericParameters || string.Equals(constraint.FullName, "System.ValueType", StringComparison.Ordinal) {
+                continue
+            }
+
+            if !AnalyzerConversionFacts.IsReflectionAssignableFrom(constraint, boundArg) {
+                return false
+            }
+        }
+
         return true
     }
 

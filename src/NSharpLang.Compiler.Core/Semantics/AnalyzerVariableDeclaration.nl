@@ -754,7 +754,7 @@ class AnalyzerVariableDeclaration {
     // spelled `ValueTuple` does not qualify.
     func TryGetReflectionValueTupleElements(clrType: Type): List<TypeInfo>? {
         valueTupleType := clrType
-        underlying := Nullable.GetUnderlyingType(clrType)
+        underlying := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(clrType)
         if underlying != null {
             valueTupleType = underlying
         }

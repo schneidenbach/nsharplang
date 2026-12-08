@@ -175,6 +175,17 @@ class SystemsTypePolicy {
             return ContainsRefLikeType(byRef.InnerType)
         }
 
+        tupleType := typeReference as TupleTypeReference
+        if tupleType != null {
+            for element in tupleType.Elements {
+                if ContainsRefLikeType(element.Type) {
+                    return true
+                }
+            }
+
+            return false
+        }
+
         return false
     }
 
@@ -369,6 +380,27 @@ class SystemsTypePolicy {
         generic := typeReference as GenericTypeReference
         if generic != null {
             return HostileGenericReason(generic, hotStrict, constraints)
+        }
+
+        functionType := typeReference as FunctionTypeReference
+        if functionType != null {
+            if !string.IsNullOrWhiteSpace(functionType.WrittenName) {
+                return functionType.WrittenName
+            }
+
+            return "delegate"
+        }
+
+        tupleType := typeReference as TupleTypeReference
+        if tupleType != null {
+            for element in tupleType.Elements {
+                elementReason := HostileSurfaceReason(element.Type, hotStrict, constraints)
+                if elementReason != null {
+                    return elementReason
+                }
+            }
+
+            return null
         }
 
         simple := typeReference as SimpleTypeReference

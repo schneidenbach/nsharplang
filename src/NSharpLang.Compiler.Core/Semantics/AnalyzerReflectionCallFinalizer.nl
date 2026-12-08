@@ -202,9 +202,15 @@ class ReflectionCallFinalizeState {
     }
 
     // The runtime method is REPLACED by its closed construction, exactly as the walk this replaces
-    // did. The closed method is never read again — but `MakeGenericMethod` validates the constraints
-    // and throws when they are violated, so the call is the behaviour, not the assignment.
-    func CloseRuntimeMethod(typeArguments: Type[]) {
-        runtimeMethodValue = runtimeMethodValue.MakeGenericMethod(typeArguments)
+    // did. Guard `MakeGenericMethod` against `ArgumentException` so violating CLR generic constraints
+    // fails candidate finalization cleanly instead of crashing the analyzer.
+    func CloseRuntimeMethod(typeArguments: Type[]): bool {
+        try {
+            runtimeMethodValue = runtimeMethodValue.MakeGenericMethod(typeArguments)
+            return true
+        } catch constraintError: ArgumentException {
+            Failed = true
+            return false
+        }
     }
 }

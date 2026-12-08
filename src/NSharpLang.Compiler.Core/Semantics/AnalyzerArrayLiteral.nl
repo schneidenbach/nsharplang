@@ -49,6 +49,7 @@ class ArrayLiteralState {
     ElementIndex: int
     ResultType: TypeInfo
     ExpectedElementType: TypeInfo?
+    CollectionTargetType: TypeInfo?
     TargetKind: string
     FirstType: TypeInfo
     SavedExpectedType: TypeInfo?
@@ -60,6 +61,7 @@ class ArrayLiteralState {
         ElementIndex = 0
         ResultType = BuiltInTypes.Unknown
         ExpectedElementType = null
+        CollectionTargetType = null
         TargetKind = "array"
         FirstType = BuiltInTypes.Unknown
         SavedExpectedType = null
@@ -160,10 +162,28 @@ class AnalyzerArrayLiteral {
     func BeginWalk(state: ArrayLiteralState, node: ArrayLiteralExpression) {
         expectedElementType: TypeInfo = BuiltInTypes.Unknown
         targetKind := "array"
-        hasExpectedElement := TryGetExpectedElementType(ambientValue.CurrentExpectedType, out expectedElementType, out targetKind)
-        ReportUnsupportedCollectionExpressionTargetIfNeeded(node, ambientValue.CurrentExpectedType)
+        currentExpected := ambientValue.CurrentExpectedType
+        hasExpectedElement := TryGetExpectedElementType(currentExpected, out expectedElementType, out targetKind)
+        ReportUnsupportedCollectionExpressionTargetIfNeeded(node, currentExpected)
+
+        if hasExpectedElement && targetKind == "collection" && currentExpected != null {
+            collectionTarget := currentExpected
+            nullableTarget := collectionTarget as NullableTypeInfo
+            if nullableTarget != null {
+                collectionTarget = nullableTarget.InnerType
+            }
+
+            state.CollectionTargetType = collectionTarget
+        }
 
         if node.Elements.Count == 0 {
+            collectionTarget := state.CollectionTargetType
+            if collectionTarget != null {
+                state.ResultType = collectionTarget
+                state.Phase = 99
+                return
+            }
+
             emptyElement: TypeInfo = BuiltInTypes.Unknown
             if hasExpectedElement {
                 emptyElement = expectedElementType
@@ -246,6 +266,12 @@ class AnalyzerArrayLiteral {
     // widening the answer to accommodate it would hide the report.
     func FinishWalk(state: ArrayLiteralState) {
         state.Phase = 99
+        collectionTarget := state.CollectionTargetType
+        if collectionTarget != null {
+            state.ResultType = collectionTarget
+            return
+        }
+
         decided: TypeInfo = BuiltInTypes.Unknown
         if state.Mode == 1 {
             expected := state.ExpectedElementType
@@ -373,7 +399,7 @@ class AnalyzerArrayLiteral {
     // parameterless constructor plus an `Add`/`Enqueue`, and an INTERFACE needs to be one of the six
     // supported shapes or to be satisfiable by `List<T>`, `HashSet<T>` or `Queue<T>`.
     static func CanMaterializeReflectionCollectionExpressionTarget(targetType: Type): bool {
-        if targetType == typeof(object) {
+        if string.Equals(targetType.FullName, "System.Object", StringComparison.Ordinal) {
             return false
         }
 

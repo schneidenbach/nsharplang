@@ -1006,10 +1006,9 @@ class AnalyzerWriteTargets {
         return true
     }
 
-    // The MEMBER form of the same rule: `value.Field = 1` where `value` is an `in` parameter writes
-    // through the borrowed reference just as surely as assigning the name would. Only a member whose
-    // receiver is the bare parameter name answers; a member of a COPY taken from it is an ordinary
-    // write to that copy.
+    // The MEMBER form of the same rule: `value.Field = 1` and `value.Inner.Field = 1` where `value`
+    // is an `in` parameter write through the borrowed reference as long as every intermediate receiver
+    // is a value type. Writing through a heap reference-type field mutates the heap object instead.
     func ReportInParameterMemberWriteIfNeeded(target: Expression, action: string): bool {
         parenthesized := target as ParenthesizedExpression
         if parenthesized != null {
@@ -1021,13 +1020,91 @@ class AnalyzerWriteTargets {
             return false
         }
 
-        receiver := member.Object as IdentifierExpression
-        if receiver == null || !IsInParameterName(receiver.Name) {
+        parameterName := ""
+        if !TryFindInParameterValueChainRoot(target, out parameterName) {
             return false
         }
 
         span := spansValue.GetAssignmentTargetNameDiagnosticSpan(target, target.Line, target.Column)
-        diagnosticsValue.Report(ErrorCode.ReadonlyAssignment, "'" + member.MemberName + "' belongs to the `in` parameter '" + receiver.Name + "', which is a read-only reference — it can't be " + action, span.Line, span.Column, "An `in` parameter borrows the caller's storage and promises not to write to it. Copy it into a local first, or declare the parameter `ref` if the callee is meant to change what the caller passed.", span.Length)
+        diagnosticsValue.Report(ErrorCode.ReadonlyAssignment, "'" + member.MemberName + "' belongs to the `in` parameter '" + parameterName + "', which is a read-only reference — it can't be " + action, span.Line, span.Column, "An `in` parameter borrows the caller's storage and promises not to write to it. Copy it into a local first, or declare the parameter `ref` if the callee is meant to change what the caller passed.", span.Length)
+        return true
+    }
+
+    // Walks a member-access chain from `target` down to its root identifier. Succeeds when the root
+    // is an `in` parameter and no intermediate receiver along a multi-hop chain is a known reference
+    // type (so `o.In.X` on nested structs returns true, while `o.RefObj.X` through a class stops).
+    func TryFindInParameterValueChainRoot(target: Expression, out parameterName: string): bool {
+        parameterName = ""
+        hops := new List<MemberAccessExpression>()
+        current: Expression? = target
+        while current != null {
+            paren := current as ParenthesizedExpression
+            if paren != null {
+                current = paren.Inner
+                continue
+            }
+
+            member := current as MemberAccessExpression
+            if member != null {
+                hops.Add(member)
+                current = member.Object
+                continue
+            }
+
+            break
+        }
+
+        root := current as IdentifierExpression
+        if root == null || !IsInParameterName(root.Name) {
+            return false
+        }
+
+        if hops.Count <= 1 {
+            parameterName = root.Name
+            return true
+        }
+
+        receiverType := scopesValue.LookupSymbol(root.Name)
+        if receiverType != null {
+            resolvedReceiver := declarationContextValue.ResolveDeclaredAlias(receiverType)
+            if AnalyzerConversionFacts.IsDefinitelyReferenceType(resolvedReceiver) {
+                return false
+            }
+
+            hopIndex := hops.Count - 1
+            while hopIndex > 0 {
+                hopMember := hops[hopIndex]
+                nextType: TypeInfo = BuiltInTypes.Unknown
+                substitution: Dictionary<string, TypeInfo>? = null
+                sourceOwner := typeSubstitutionValue.GetSourceDeclarationOwner(resolvedReceiver, out substitution)
+                shape := new AnalyzerSourceMemberShape()
+                if declarationContextValue.TryGetSourceMemberShape(sourceOwner, substitution, out shape) {
+                    _ = declarationContextValue.TryResolveDeclaredValueMember(shape.Owner, shape.DeclaredMembers, hopMember.MemberName, substitution, out nextType)
+                } else {
+                    reflected := NormalizeReflectionOwner(resolvedReceiver) as ReflectionTypeInfo
+                    if reflected != null {
+                        fieldInfo := reflected.Type.GetField(hopMember.MemberName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                        if fieldInfo != null {
+                            nextType = AnalyzerReflectionTypeConversion.ConvertReflectionType(fieldInfo.FieldType)
+                        } else {
+                            propInfo := reflected.Type.GetProperty(hopMember.MemberName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                            if propInfo != null {
+                                nextType = AnalyzerReflectionTypeConversion.ConvertReflectionType(propInfo.PropertyType)
+                            }
+                        }
+                    }
+                }
+
+                resolvedReceiver = declarationContextValue.ResolveDeclaredAlias(nextType)
+                if AnalyzerConversionFacts.IsDefinitelyReferenceType(resolvedReceiver) {
+                    return false
+                }
+
+                hopIndex = hopIndex - 1
+            }
+        }
+
+        parameterName = root.Name
         return true
     }
 
@@ -1052,22 +1129,22 @@ class AnalyzerWriteTargets {
         return false
     }
 
-    // AN `in` PARAMETER PASSED AS A `ref` OR AN `out` ARGUMENT — the ESCAPE form. A read-only
-    // reference cannot be handed on as a writable one; doing so would let the callee's callee write
-    // what this callee promised not to.
+    // AN `in` PARAMETER (OR A NESTED VALUE-TYPE FIELD OF ONE) PASSED AS A `ref` OR AN `out` ARGUMENT
+    // — the ESCAPE form. A read-only reference cannot be handed on as a writable one; doing so would
+    // let the callee's callee write what this callee promised not to.
     func ReportInParameterRefOutArgumentIfNeeded(target: Expression, modifier: string): bool {
         parenthesized := target as ParenthesizedExpression
         if parenthesized != null {
             return ReportInParameterRefOutArgumentIfNeeded(parenthesized.Inner, modifier)
         }
 
-        identifier := target as IdentifierExpression
-        if identifier == null || !IsInParameterName(identifier.Name) {
+        parameterName := ""
+        if !TryFindInParameterValueChainRoot(target, out parameterName) {
             return false
         }
 
         span := spansValue.GetAssignmentTargetNameDiagnosticSpan(target, target.Line, target.Column)
-        diagnosticsValue.Report(ErrorCode.ReadonlyAssignment, "The `in` parameter '" + identifier.Name + "' is a read-only reference — it can't be used as a " + modifier + " argument", span.Line, span.Column, "Copy it into a local and pass that instead, or declare the parameter `ref` if the callee is meant to change what the caller passed.", span.Length)
+        diagnosticsValue.Report(ErrorCode.ReadonlyAssignment, "The `in` parameter '" + parameterName + "' is a read-only reference — it can't be used as a " + modifier + " argument", span.Line, span.Column, "Copy it into a local and pass that instead, or declare the parameter `ref` if the callee is meant to change what the caller passed.", span.Length)
         return true
     }
 
