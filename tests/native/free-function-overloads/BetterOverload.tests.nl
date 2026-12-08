@@ -126,8 +126,8 @@ test "local and method-group uses select the best overload" {
 // Receiver-style overload groups called with a LAMBDA argument. The lambda needs its delegate type
 // from the selected overload, so these calls take the emitter's contextual-delegate path, which
 // must run the analyzer's choice and not the first declaration.
-func Applied(this _value: long, _f: Func<long, long>): string => "long"
-func Applied(this _value: int, _f: Func<int, int>): string => "int"
+func AppliedBetter(this _value: long, _f: Func<long, long>): string => "long"
+func AppliedBetter(this _value: int, _f: Func<int, int>): string => "int"
 
 func Produced(this _value: long, _f: Func<int>): string => "long"
 func Produced(this _value: int, _f: Func<int>): string => "int"
@@ -141,8 +141,8 @@ func Folded(this _value: long, _f: Func<long, long>): string => "long"
 test "receiver-style overloads with a lambda argument run the best overload" {
     one := 1
     wide := 1L
-    assert one.Applied(v => v + 1) == "int"
-    assert wide.Applied(v => v + 1) == "long"
+    assert one.AppliedBetter(v => v + 1) == "int"
+    assert wide.AppliedBetter(v => v + 1) == "long"
     assert one.Produced(() => 3) == "int"
     assert wide.Produced(() => 3) == "long"
 }
@@ -181,7 +181,7 @@ test "an overloaded call inside an interpolation hole runs the best overload" {
     assert $"{V(one)}" == "int"
     assert $"{V(2L)}" == "long"
     assert $"{Widen(one) + "!"}" == "int!"
-    assert $"{one.Applied(v => v + 1)}" == "int"
+    assert $"{one.AppliedBetter(v => v + 1)}" == "int"
     assert new InterpolatingCaller().Describe(one) == "int-int"
     results := new List<string>()
     for item in InterpolatedWidenSequence(one) {

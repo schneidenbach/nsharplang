@@ -1,5 +1,6 @@
 namespace NSharpLang.CensusExplicitInterfaceImplementation.Tests
 
+import System
 import System.Collections
 import System.Collections.Generic
 
@@ -82,4 +83,75 @@ class Silent: ICounter {
     func ICounter.Tick(): int => 7
 
     func Describe(): string => "silent"
+}
+
+// AN INHERITED SOURCE INTERFACE NAMED BY THE QUALIFIER (#341). `Relay` lists only `IRelayDerived`;
+// `IRelayBase` and `IRelayMid` are reached through its bases, so their slots are found in their own
+// declarations rather than asked of an unbaked builder. `IRelayBase.Ping` also has an ordinary
+// `Ping` beside it, which is the type's own member.
+interface IRelayBase {
+    Tag: string
+
+    func Ping(): int
+}
+
+interface IRelayMid: IRelayBase {
+    func Mid(): int
+}
+
+interface IRelayDerived: IRelayMid {
+    func Pong(): int
+}
+
+class Relay: IRelayDerived {
+    IRelayBase.Tag: string => "base-tag"
+
+    func IRelayBase.Ping(): int => 1
+
+    func IRelayMid.Mid(): int => 10
+
+    func IRelayDerived.Pong(): int => 2
+
+    func Ping(): int => 100
+}
+
+// AN EXPLICIT MEMBER BESIDE AN IMPLICIT ONE OF THE SAME SIGNATURE (#341). The interface dispatches to
+// the explicit member; the type's own surface keeps the ordinary one. The explicit member is declared
+// FIRST in `Shadowed` and LAST in `ShadowedLate`, because declaration order must not decide it.
+interface IShadow {
+    func Go(): string
+}
+
+interface IShadowOther {
+    func Go(): string
+}
+
+class Shadowed: IShadow {
+    func IShadow.Go(): string => "explicit"
+
+    func Go(): string => "own"
+}
+
+class ShadowedLate: IShadow, IShadowOther {
+    func Go(): string => "own"
+
+    func IShadow.Go(): string => "first"
+
+    func IShadowOther.Go(): string => "second"
+}
+
+// The same pair over a CLOSED generic source interface and over an external one: neither slot handle
+// is shared between the two declarations that match it, so the slot is compared by what it is.
+class ShadowedBox: IBox<string> {
+    IBox<string>.Item: string => "boxed"
+
+    func IBox<string>.Unwrap(): string => "explicit"
+
+    func Unwrap(): string => "own"
+}
+
+class ShadowedComparable: IComparable<int> {
+    func CompareTo(other: int): int => other + 1
+
+    func IComparable<int>.CompareTo(other: int): int => other - 1
 }

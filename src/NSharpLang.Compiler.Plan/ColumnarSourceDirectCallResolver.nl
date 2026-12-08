@@ -1125,12 +1125,14 @@ class ColumnarSourceDirectCallResolver {
             leftType := left[index]
             rightType := right[index]
             actualType := actual[index]
+            // The argument row uses object as a placeholder for a null literal.
+            hasArgumentType := !argumentFacts.IsNullLiteral[index]
             index += 1
 
-            leftIdentity := RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(leftType, actualType)
-            rightIdentity := RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(rightType, actualType)
+            leftIdentity := hasArgumentType && RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(leftType, actualType)
+            rightIdentity := hasArgumentType && RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(rightType, actualType)
             comparison := 0
-            if !argumentFacts.IsNullLiteral[index - 1] {
+            if hasArgumentType {
                 leftQuality := ImplicitConversionQuality(actualType, leftType, argumentFacts.SourceTypeDefinitions)
                 rightQuality := ImplicitConversionQuality(actualType, rightType, argumentFacts.SourceTypeDefinitions)
                 if leftQuality >= 0 && rightQuality >= 0 && leftQuality != rightQuality {

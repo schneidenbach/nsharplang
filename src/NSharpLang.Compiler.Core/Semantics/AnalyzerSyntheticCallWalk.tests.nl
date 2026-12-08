@@ -443,14 +443,21 @@ test "an inapplicable candidate scores -1 and an applicable one may still score 
         BuiltInTypes.Int
     ) == -1
 
-    // An UNKNOWN argument is skipped rather than rejected, so the candidate applies at score zero.
+    // An UNKNOWN argument is skipped rather than rejected, so the candidate applies and the argument
+    // adds nothing: with no receiver the score is zero, and with one it is the receiver's share alone.
     unknownOnly := WalkTypes1(BuiltInTypes.Unknown)
     assert owner.GetCallMatchScore(
         generic,
         WalkMemberCall(WalkArgs1("a")),
         unknownOnly,
-        BuiltInTypes.Int
+        null
     ) == 0
+    assert owner.GetCallMatchScore(
+        generic,
+        WalkMemberCall(WalkArgs1("a")),
+        unknownOnly,
+        BuiltInTypes.Int
+    ) == owner.GetReceiverMatchScore(generic, WalkMemberCall(WalkArgs1("a")), unknownOnly, BuiltInTypes.Int)
     assert errors.Count == 0
 }
 
@@ -522,6 +529,140 @@ test "an unbreakable tie is reported as an ambiguous call" {
     assert errors.Count == 1
     assert errors[0].Code == ErrorCode.AmbiguousCall
     assert errors[0].Message == "The call to 'f' is ambiguous"
+}
+
+// ------------------------------------------------------------------ the receiver is argument zero
+
+// `this receiver: <first>`, optionally followed by one more parameter — a NON-generic
+// receiver-style declaration.
+func WalkReceiverPlain(first: TypeInfo, firstSource: string, second: TypeInfo?, secondSource: string): FunctionTypeInfo {
+    parameterTypes := new List<TypeInfo>()
+    parameterTypes.Add(first)
+    sources := new List<TypeReference>()
+    sources.Add(new SimpleTypeReference(firstSource))
+    if second != null {
+        parameterTypes.Add(second)
+        sources.Add(new SimpleTypeReference(secondSource))
+    }
+    signature := WalkSignature(parameterTypes)
+    signature.SourceHasReceiverParameter = true
+    signature.SourceParameterTypes = sources
+    return signature
+}
+
+test "two surviving receiver-style candidates need the receiver type and one does not" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    viaObject := WalkReceiverPlain(BuiltInTypes.Object, "object", null, "")
+    viaString := WalkReceiverPlain(BuiltInTypes.String, "string", null, "")
+    noArguments := new List<TypeInfo>()
+
+    assert owner.AnyCandidateNeedsReceiverType(WalkCandidates2(viaObject, viaString), WalkMemberCall(WalkArgs()), noArguments)
+    assert !owner.AnyCandidateNeedsReceiverType(WalkCandidates(viaString), WalkMemberCall(WalkArgs()), noArguments)
+
+    // A bare call supplies the first parameter positionally: there is no receiver to read.
+    assert !owner.AnyCandidateNeedsReceiverType(WalkCandidates2(viaObject, viaString), WalkBareCall(WalkArgs1("a")), WalkTypes1(BuiltInTypes.String))
+    assert errors.Count == 0
+}
+
+// Issue #370: `"s".Describe()` against `this object` and `this string` was NL414, because the only
+// position that separates the two — the receiver — was never compared.
+test "the receiver's conversion separates two receiver-style overloads in either order" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    viaObject := WalkReceiverPlain(BuiltInTypes.Object, "object", null, "")
+    viaString := WalkReceiverPlain(BuiltInTypes.String, "string", null, "")
+
+    assert owner.BindNSharpCall(WalkCandidates2(viaObject, viaString), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.String) == viaString
+    assert owner.BindNSharpCall(WalkCandidates2(viaString, viaObject), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.String) == viaString
+
+    // An `object` receiver converts only to `this object`; the string candidate stays out of the score.
+    assert owner.BindNSharpCall(WalkCandidates2(viaString, viaObject), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.Object) == viaObject
+    assert errors.Count == 0
+}
+
+test "an identity receiver beats a widening receiver" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    viaLong := WalkReceiverPlain(BuiltInTypes.Long, "long", null, "")
+    viaInt := WalkReceiverPlain(BuiltInTypes.Int, "int", null, "")
+
+    assert owner.BindNSharpCall(WalkCandidates2(viaLong, viaInt), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.Int) == viaInt
+    assert owner.BindNSharpCall(WalkCandidates2(viaLong, viaInt), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), BuiltInTypes.Long) == viaLong
+    assert errors.Count == 0
+}
+
+// The receiver is compared like any argument, so a receiver that prefers one candidate and a
+// written argument that prefers the other cancel out — C# reports the same call ambiguous.
+test "a receiver and an argument that disagree make the call ambiguous" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    objectThenString := WalkReceiverPlain(BuiltInTypes.Object, "object", BuiltInTypes.String, "string")
+    stringThenObject := WalkReceiverPlain(BuiltInTypes.String, "string", BuiltInTypes.Object, "object")
+
+    owner.BindNSharpCall(WalkCandidates2(objectThenString, stringThenObject), WalkMemberCall(WalkArgs1("a")), WalkTypes1(BuiltInTypes.String), BuiltInTypes.String)
+
+    assert errors.Count == 1
+    assert errors[0].Code == ErrorCode.AmbiguousCall
+}
+
+// A generic `this` function whose receiver is written `List<T>` (or deeper) — no bare `T` anywhere,
+// so only the written-signature tie-break can separate two of them.
+func WalkListReceiver(depth: int): FunctionTypeInfo {
+    closedType: TypeInfo = new SimpleTypeInfo("T")
+    sourceType: TypeReference = new SimpleTypeReference("T")
+    level := 0
+    while level < depth {
+        closedArguments := new List<TypeInfo>()
+        closedArguments.Add(closedType)
+        closedType = new GenericTypeInfo("List", closedArguments)
+        sourceArguments := new List<TypeReference>()
+        sourceArguments.Add(sourceType)
+        sourceType = new GenericTypeReference("List", sourceArguments)
+        level = level + 1
+    }
+    return WalkReceiverGeneric(WalkTypes1(closedType), WalkReferences1(sourceType))
+}
+
+func WalkListOf(element: TypeInfo): TypeInfo {
+    arguments := new List<TypeInfo>()
+    arguments.Add(element)
+    return new GenericTypeInfo("List", arguments)
+}
+
+// Issue #371: `Depth<T>(this List<T>)` and `Depth<T>(this List<List<T>>)` both close to
+// `List<List<int>>` for that receiver. The receiver is argument zero of the written-signature
+// comparison too, so the deeper one wins in either declaration order, exactly as in C#.
+test "the receiver takes part in the written-signature tie-break between two generic candidates" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    shallow := WalkListReceiver(1)
+    deep := WalkListReceiver(2)
+    receiver := WalkListOf(WalkListOf(BuiltInTypes.Int))
+
+    assert owner.BindNSharpCall(WalkCandidates2(shallow, deep), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), receiver) == deep
+    assert owner.BindNSharpCall(WalkCandidates2(deep, shallow), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), receiver) == deep
+
+    // A flat receiver closes only the shallow one.
+    assert owner.BindNSharpCall(WalkCandidates2(deep, shallow), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), WalkListOf(BuiltInTypes.Int)) == shallow
+    assert errors.Count == 0
+}
+
+// A GENERIC candidate's receiver is compared through its closed type: for a `List<int>` receiver,
+// `this List<T>` is an identity and `this T[]` does not apply, while `this T` closes to the same
+// identity and loses only on the bare-`T` cost.
+test "a generic candidate's closed receiver parameter is compared and scored" {
+    errors := WalkErrors()
+    owner := WalkOwner(errors)
+    listReceiver := WalkListReceiver(1)
+    bare := WalkReceiverGeneric(WalkTypes1(new SimpleTypeInfo("T")), WalkReferences1(new SimpleTypeReference("T")))
+    receiver := WalkListOf(BuiltInTypes.Int)
+
+    assert owner.GetClosedReceiverParameterType(listReceiver, WalkMemberCall(WalkArgs()), new List<TypeInfo>(), receiver) != null
+    assert owner.GetReceiverMatchScore(listReceiver, WalkMemberCall(WalkArgs()), new List<TypeInfo>(), receiver) == owner.GetReceiverMatchScore(bare, WalkMemberCall(WalkArgs()), new List<TypeInfo>(), receiver)
+    assert owner.BindNSharpCall(WalkCandidates2(bare, listReceiver), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), receiver) == listReceiver
+    assert owner.BindNSharpCall(WalkCandidates2(listReceiver, bare), WalkMemberCall(WalkArgs()), new List<TypeInfo>(), receiver) == listReceiver
+    assert errors.Count == 0
 }
 
 // THE WRITTEN SIGNATURES ARE THE LAST TIE-BREAK, and the only one that can answer a pair whose

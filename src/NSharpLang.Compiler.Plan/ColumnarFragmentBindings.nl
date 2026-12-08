@@ -451,6 +451,17 @@ class ColumnarFragmentBindings {
         return true
     }
 
+    // The primary facts carrying the full overload group (`Overloads`), used by receiver-style
+    // overload ranking when no analyzer call-site binding was recorded.
+    func TryGetSiblingCallableGroup(name: string, out primary: ColumnarSiblingCallFacts?): bool {
+        primary = null
+        if !SiblingCallables.TryGetValue(name, out primary) || IsSiblingBlockedByMemberBinding(name) || primary == null {
+            primary = null
+            return false
+        }
+        return true
+    }
+
     // Preserve the analyzer's provisional member binding after its NL209 name-collision check.
     // `EnclosingTypeDefinition` is the anchor rather than `CurrentInstance`, because static members
     // take part in the same collision check as instance members.

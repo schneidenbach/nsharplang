@@ -86,13 +86,10 @@ class AnalyzerSyntheticCallWalk {
     // The same question for an OVERLOAD GROUP: does any candidate that survives the scoring gate
     // reach the inference walk's receiver arm? A candidate the arity tables reject never gets
     // there, so asking `NeedsReceiverType` alone would over-answer and analyse a receiver the
-    // current walk never touches.
-    //
-    // TWO RECEIVER-STYLE CANDIDATES NEED IT TOO. `one.tag()` against `tag(this x: long)` and
-    // `tag(this x: int)` writes no arguments at all, so the receiver is the only position the better-
-    // member rule can compare; without its type the pair tied and was reported ambiguous.
+    // current walk never touches. TWO surviving receiver-style candidates need it too: the receiver
+    // is argument zero of the better-member comparison (`GetCallArgumentComparisons`).
     func AnyCandidateNeedsReceiverType(candidates: IReadOnlyList<FunctionTypeInfo>, call: CallExpression, argTypes: IReadOnlyList<TypeInfo>): bool {
-        receiverStyleCandidates := 0
+        receiverCandidates := 0
         for candidate in candidates {
             placement: int[] = new int[0]
             if TryGetScoringPlacement(candidate, call, argTypes, out placement) {
@@ -100,12 +97,12 @@ class AnalyzerSyntheticCallWalk {
                     return true
                 }
                 if AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(candidate, call) > 0 {
-                    receiverStyleCandidates = receiverStyleCandidates + 1
+                    receiverCandidates = receiverCandidates + 1
                 }
             }
         }
 
-        return receiverStyleCandidates > 1
+        return receiverCandidates > 1
     }
 
     // THE BEST-MATCHING OVERLOAD among N#-declared candidates, or null when none applies.
@@ -153,6 +150,38 @@ class AnalyzerSyntheticCallWalk {
 
         if applicable.Count == 1 {
             return applicable[0]
+        }
+
+        // A GENERIC CANDIDATE WHOSE INFERRED TYPE ARGUMENTS BREAK ITS CONSTRAINTS IS NOT APPLICABLE
+        // (ECMA-334 §12.6.4.2), so it takes no part in the comparison: `Pick<T>(this T) where T:
+        // IComparable` does not compete with `Pick(this object)` for an `Object` receiver. When every
+        // candidate breaks its constraints they all stay, so the call still reports the violation of
+        // the one it would have chosen.
+        satisfying := new List<int>()
+        filterIndex := 0
+        while filterIndex < applicable.Count {
+            filterCandidate := applicable[filterIndex]
+            filterConstraints := filterCandidate.GenericConstraints
+            if filterConstraints == null || filterConstraints.Count == 0 || SatisfiesGenericConstraints(filterCandidate, InferGenericBindings(filterCandidate, call, argTypes, receiverType)) {
+                satisfying.Add(filterIndex)
+            }
+            filterIndex = filterIndex + 1
+        }
+        if satisfying.Count > 0 && satisfying.Count < applicable.Count {
+            keptApplicable := new List<FunctionTypeInfo>()
+            keptScores := new List<int>()
+            keptComparisons := new List<SyntheticArgumentComparison?[]>()
+            for kept in satisfying {
+                keptApplicable.Add(applicable[kept])
+                keptScores.Add(scores[kept])
+                keptComparisons.Add(comparisonsByCandidate[kept])
+            }
+            applicable = keptApplicable
+            scores = keptScores
+            comparisonsByCandidate = keptComparisons
+            if applicable.Count == 1 {
+                return applicable[0]
+            }
         }
 
         count := applicable.Count
@@ -216,6 +245,46 @@ class AnalyzerSyntheticCallWalk {
         return matching
     }
 
+    // Whether the inferred type arguments satisfy every constraint the declaration wrote, asked with
+    // the same predicates `AnalyzerSyntheticCallValidator.ValidateGenericConstraints` reports from. A
+    // type parameter inference left unbound is not a violation.
+    func SatisfiesGenericConstraints(functionType: FunctionTypeInfo, bindings: Dictionary<string, TypeInfo>?): bool {
+        constraints := functionType.GenericConstraints
+        if constraints == null || bindings == null || bindings.Count == 0 {
+            return true
+        }
+
+        for constraint in constraints {
+            boundType: TypeInfo = BuiltInTypes.Unknown
+            if !bindings.TryGetValue(constraint.TypeParameter, out boundType) || BuiltInTypes.IsUnknown(boundType) {
+                continue
+            }
+            if AnalyzerGenericConstraintChecks.SpecialViolationKind(Convert.ToInt32(constraint.SpecialConstraints), boundType) != AnalyzerGenericConstraintChecks.ViolationNone() {
+                return false
+            }
+
+            constraintTypes := new List<TypeInfo>()
+            declaredConstraintTypesByParameter := functionType.ResolvedGenericConstraintTypes
+            declaredConstraintTypes: List<TypeInfo> = new List<TypeInfo>()
+            if declaredConstraintTypesByParameter != null && declaredConstraintTypesByParameter.TryGetValue(constraint.TypeParameter, out declaredConstraintTypes) {
+                constraintTypes = declaredConstraintTypes
+            } else {
+                for written in constraint.Constraints {
+                    constraintTypes.Add(typeResolver.ResolveType(written))
+                }
+            }
+
+            for constraintType in constraintTypes {
+                closedConstraintType := AnalyzerSyntheticCallFacts.ApplyGenericBindings(constraintType, bindings)
+                if !assignability.IsSubtypeOf(boundType, closedConstraintType) && !assignability.IsAssignable(closedConstraintType, boundType) {
+                    return false
+                }
+            }
+        }
+
+        return true
+    }
+
     // THE SOURCE WORLD'S "BETTER FUNCTION MEMBER", answered by supplying this world's conversion
     // oracle — `AnalyzerAssignability` over `TypeInfo` — to `AnalyzerOverloadSpecificity`.
     //
@@ -267,8 +336,8 @@ class AnalyzerSyntheticCallWalk {
             }
 
             verdicts.Add(AnalyzerOverloadSpecificity.CompareConversionTargets(
-                TypeInfoIdentityFacts.AreEqual(leftExpected, leftArgument),
-                TypeInfoIdentityFacts.AreEqual(rightExpected, leftArgument),
+                overloadScoring.IsIdentityConversion(leftExpected, leftArgument),
+                overloadScoring.IsIdentityConversion(rightExpected, leftArgument),
                 assignability.IsAssignable(rightExpected, leftExpected),
                 assignability.IsAssignable(leftExpected, rightExpected)
             ))
@@ -292,8 +361,8 @@ class AnalyzerSyntheticCallWalk {
             return conversionVerdict
         }
 
-        leftGenericParameterCost := AnalyzerSyntheticCallFacts.GetGenericParameterCost(left, call, argTypes)
-        rightGenericParameterCost := AnalyzerSyntheticCallFacts.GetGenericParameterCost(right, call, argTypes)
+        leftGenericParameterCost := AnalyzerSyntheticCallFacts.GetGenericParameterCost(left, call, argTypes) + ReceiverGenericParameterCost(left, call)
+        rightGenericParameterCost := AnalyzerSyntheticCallFacts.GetGenericParameterCost(right, call, argTypes) + ReceiverGenericParameterCost(right, call)
         if leftGenericParameterCost != rightGenericParameterCost {
             if leftGenericParameterCost < rightGenericParameterCost {
                 return AnalyzerOverloadSpecificity.LeftIsBetter
@@ -320,12 +389,59 @@ class AnalyzerSyntheticCallWalk {
             Math.Max(0, leftParameterCount - argTypes.Count),
             Math.Max(0, rightParameterCount - argTypes.Count),
             AnalyzerOpenTypeSpecificity.CompareSourceParameterLists(
-                AnalyzerSyntheticCallFacts.GetSourceOpenParameterTypesByArgument(left, call, argTypes.Count),
-                AnalyzerSyntheticCallFacts.GetSourceOpenParameterTypesByArgument(right, call, argTypes.Count),
+                GetSourceOpenParameterTypesWithReceiver(left, right, call, argTypes.Count),
+                GetSourceOpenParameterTypesWithReceiver(right, left, call, argTypes.Count),
                 left.TypeParameters,
                 right.TypeParameters
             )
         )
+    }
+
+    // THE WRITTEN PARAMETER TYPES THE OPEN-TYPE TIE-BREAK COMPARES, one per argument. When both
+    // candidates are `this` functions called receiver-style, the receiver is argument zero here too,
+    // so `Pick<T>(this T[])` beats `Pick<T>(this T)` for an `int[]` even though both close to `int[]`.
+    static func GetSourceOpenParameterTypesWithReceiver(functionType: FunctionTypeInfo, other: FunctionTypeInfo, call: CallExpression, argumentCount: int): TypeReference?[] {
+        byArgument := AnalyzerSyntheticCallFacts.GetSourceOpenParameterTypesByArgument(functionType, call, argumentCount)
+        if AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call) != 1 || AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(other, call) != 1 {
+            return byArgument
+        }
+        sourceParameterTypes := functionType.SourceParameterTypes
+        if sourceParameterTypes == null || sourceParameterTypes.Count == 0 {
+            return byArgument
+        }
+
+        withReceiver := new TypeReference?[](byArgument.Length + 1)
+        withReceiver[0] = sourceParameterTypes[0]
+        index := 0
+        while index < byArgument.Length {
+            withReceiver[index + 1] = byArgument[index]
+            index = index + 1
+        }
+
+        return withReceiver
+    }
+
+    static func HasTypeParameters(functionType: FunctionTypeInfo): bool {
+        typeParameters := functionType.TypeParameters
+        return typeParameters != null && typeParameters.Count > 0
+    }
+
+    // A receiver parameter written as a bare type parameter (`this value: T`) matched by binding that
+    // parameter, which is less specific than a written receiver type — the same cost a written
+    // argument bound to a bare `T` carries.
+    static func ReceiverGenericParameterCost(functionType: FunctionTypeInfo, call: CallExpression): int {
+        if AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call) != 1 {
+            return 0
+        }
+        typeParameters := functionType.TypeParameters
+        sourceParameterTypes := functionType.SourceParameterTypes
+        if typeParameters == null || typeParameters.Count == 0 || sourceParameterTypes == null || sourceParameterTypes.Count == 0 {
+            return 0
+        }
+        if AnalyzerOverloadFacts.IsDirectFunctionTypeParameterReference(sourceParameterTypes[0], typeParameters) {
+            return 1
+        }
+        return 0
     }
 
     // How many parameters the CALLER supplies for this candidate — the receiver offset comes off.
@@ -372,7 +488,10 @@ class AnalyzerSyntheticCallWalk {
         parameterStartIndex := AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call)
         paramsParameterIndex := AnalyzerOverloadFacts.GetSyntheticParamsParameterIndex(functionType, expectedCount)
         genericBindings := InferGenericBindings(functionType, call, argTypes, receiverType)
-        comparisons[call.Arguments.Count] = ReceiverComparison(functionType, parameterStartIndex, receiverType, genericBindings)
+        closedReceiver := GetClosedReceiverParameterTypeFromBindings(functionType, parameterStartIndex, receiverType, genericBindings)
+        if closedReceiver != null && receiverType != null {
+            comparisons[call.Arguments.Count] = new SyntheticArgumentComparison(true, closedReceiver, receiverType)
+        }
 
         argumentIndex := 0
         while argumentIndex < call.Arguments.Count {
@@ -390,18 +509,6 @@ class AnalyzerSyntheticCallWalk {
         }
 
         return comparisons
-    }
-
-    // The receiver of a receiver-style call against the candidate's `this` parameter, with the
-    // call's generic bindings applied, or null when the call has no receiver or its type is unknown.
-    static func ReceiverComparison(functionType: FunctionTypeInfo, parameterStartIndex: int, receiverType: TypeInfo?, genericBindings: Dictionary<string, TypeInfo>?): SyntheticArgumentComparison? {
-        parameterTypes := functionType.ParameterTypes
-        if parameterStartIndex <= 0 || receiverType == null || parameterTypes == null || parameterTypes.Count == 0 {
-            return null
-        }
-
-        expected := AnalyzerSyntheticCallFacts.ApplyGenericBindings(parameterTypes[0], genericBindings, NullabilityGenericSubstitution.LiftedTypeParameterNames(functionType.GenericConstraints))
-        return new SyntheticArgumentComparison(true, expected, receiverType)
     }
 
     // HOW WELL ONE CANDIDATE MATCHES, or -1 when it does not apply at all. Zero is a real score —
@@ -428,17 +535,15 @@ class AnalyzerSyntheticCallWalk {
         genericBindings := InferGenericBindings(functionType, call, argTypes, receiverType)
 
         // A RECEIVER THE `this` PARAMETER CANNOT TAKE makes the candidate inapplicable, exactly as a
-        // written argument would.
-        receiverComparison := ReceiverComparison(functionType, parameterStartIndex, receiverType, genericBindings)
-        if receiverComparison != null {
-            receiverExpected := receiverComparison.ExpectedType
-            receiverArgument := receiverComparison.ArgumentType
-            if receiverExpected != null && receiverArgument != null && !BuiltInTypes.IsUnknown(receiverExpected) && !BuiltInTypes.IsUnknown(receiverArgument) && !assignability.IsAssignable(receiverExpected, receiverArgument) {
+        // written argument would. Otherwise the receiver contributes its match score as argument zero.
+        score := 0
+        closedReceiver := GetClosedReceiverParameterTypeFromBindings(functionType, parameterStartIndex, receiverType, genericBindings)
+        if closedReceiver != null && receiverType != null {
+            if !assignability.IsAssignable(closedReceiver, receiverType) {
                 return -1
             }
+            score = score + overloadScoring.GetNSharpMatchScore(closedReceiver, receiverType)
         }
-
-        score := 0
         argumentIndex := 0
         while argumentIndex < call.Arguments.Count {
             currentArgument := argumentIndex
@@ -497,6 +602,50 @@ class AnalyzerSyntheticCallWalk {
         }
 
         return score
+    }
+
+    // The receiver's share of `GetCallMatchScore`, computed through the same closed receiver parameter.
+    func GetReceiverMatchScore(functionType: FunctionTypeInfo, call: CallExpression, argTypes: IReadOnlyList<TypeInfo>, receiverType: TypeInfo?): int {
+        expectedType := GetClosedReceiverParameterType(functionType, call, argTypes, receiverType)
+        if expectedType == null || receiverType == null || !assignability.IsAssignable(expectedType, receiverType) {
+            return 0
+        }
+
+        return overloadScoring.GetNSharpMatchScore(expectedType, receiverType)
+    }
+
+    // A `this` function's receiver parameter as this call would convert to it: the written type, with
+    // this call's generic inference substituted in. Null when the candidate has no receiver parameter,
+    // the receiver type is unknown, or the substitution leaves the type open or unknown.
+    func GetClosedReceiverParameterType(functionType: FunctionTypeInfo, call: CallExpression, argTypes: IReadOnlyList<TypeInfo>, receiverType: TypeInfo?): TypeInfo? {
+        parameterStartIndex := AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call)
+        genericBindings := InferGenericBindings(functionType, call, argTypes, receiverType)
+        return GetClosedReceiverParameterTypeFromBindings(functionType, parameterStartIndex, receiverType, genericBindings)
+    }
+
+    static func GetClosedReceiverParameterTypeFromBindings(functionType: FunctionTypeInfo, parameterStartIndex: int, receiverType: TypeInfo?, genericBindings: Dictionary<string, TypeInfo>?): TypeInfo? {
+        if parameterStartIndex <= 0 || receiverType == null || BuiltInTypes.IsUnknown(receiverType) {
+            return null
+        }
+        parameterTypes := functionType.ParameterTypes
+        if parameterTypes == null || parameterTypes.Count == 0 {
+            return null
+        }
+        expectedType := parameterTypes[0]
+        if expectedType == null {
+            return null
+        }
+        if HasTypeParameters(functionType) {
+            expectedType = AnalyzerSyntheticCallFacts.ApplyGenericBindings(expectedType, genericBindings, NullabilityGenericSubstitution.LiftedTypeParameterNames(functionType.GenericConstraints))
+            if AnalyzerSyntheticCallFacts.MentionsTypeParameter(expectedType, functionType.TypeParameters) {
+                return null
+            }
+        }
+        if BuiltInTypes.IsUnknown(expectedType) {
+            return null
+        }
+
+        return expectedType
     }
 
     // A lambda is applicable only when its parameter count matches the candidate delegate. Every

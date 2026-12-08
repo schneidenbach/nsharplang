@@ -236,8 +236,89 @@ class AnalyzerExtensionMethodResolution {
             return TypeInfoIdentityFacts.AreEqual(resolvedClosedReceiverType, targetType) || assignability.IsAssignable(resolvedClosedReceiverType, targetType)
         }
 
+        // ANY OTHER SPELLING THAT MENTIONS A TYPE PARAMETER (`T[]`, `T?`) is closed by inference from
+        // the receiver, exactly as a call would close it, and is applicable only when every type
+        // parameter it mentions was bound and the closed type accepts the receiver. Resolving `T[]`
+        // as written would ask about an array of whatever `T` happens to name in scope.
+        if typeParameters != null && typeParameters.Count > 0 && MentionsFunctionTypeParameter(candidate, receiverTypeReference) {
+            return IsInferredReceiverApplicable(candidate, receiverTypeReference, targetType, typeParameters)
+        }
+
         receiverType := typeResolver.ResolveType(receiverTypeReference)
         return TypeInfoIdentityFacts.AreEqual(receiverType, targetType) || assignability.IsAssignable(receiverType, targetType)
+    }
+
+    func IsInferredReceiverApplicable(candidate: FunctionDeclaration, receiverTypeReference: TypeReference, targetType: TypeInfo, typeParameters: List<TypeParameter>): bool {
+        binder := genericCallBinder
+        if binder == null {
+            return false
+        }
+
+        allBounds := new Dictionary<string, List<TypeInfo>>()
+        for typeParameter in typeParameters {
+            allBounds[typeParameter.Name] = new List<TypeInfo>()
+        }
+        binder.CollectTypeParameterBounds(receiverTypeReference, targetType, typeParameters, allBounds)
+
+        bindings := new Dictionary<string, TypeInfo>()
+        for typeParameter in typeParameters {
+            bounds := allBounds[typeParameter.Name]
+            if bounds.Count == 1 {
+                bindings[typeParameter.Name] = bounds[0]
+            } else if bounds.Count > 1 {
+                bindings[typeParameter.Name] = binder.ComputeLeastUpperBound(bounds)
+            }
+        }
+
+        functionType := functionTypeFactory.CreateFromDeclaration(candidate, null)
+        parameterTypes := functionType.ParameterTypes
+        if parameterTypes == null || parameterTypes.Count == 0 {
+            return false
+        }
+
+        closedReceiverType := AnalyzerSyntheticCallFacts.ApplyGenericBindings(
+            parameterTypes[0],
+            bindings,
+            NullabilityGenericSubstitution.LiftedTypeParameterNames(functionType.GenericConstraints)
+        )
+        if AnalyzerSyntheticCallFacts.MentionsTypeParameter(closedReceiverType, typeParameters) {
+            return false
+        }
+        resolvedClosedReceiverType := declarationContext.ResolveDeclaredAlias(closedReceiverType)
+        return TypeInfoIdentityFacts.AreEqual(resolvedClosedReceiverType, targetType) || assignability.IsAssignable(resolvedClosedReceiverType, targetType)
+    }
+
+    // Whether a written type mentions one of the declaration's own type parameters anywhere inside it.
+    static func MentionsFunctionTypeParameter(candidate: FunctionDeclaration, typeReference: TypeReference?): bool {
+        if typeReference == null {
+            return false
+        }
+
+        simple := typeReference as SimpleTypeReference
+        if simple != null {
+            return IsFunctionTypeParameter(candidate, simple.Name)
+        }
+
+        array := typeReference as ArrayTypeReference
+        if array != null {
+            return MentionsFunctionTypeParameter(candidate, array.ElementType)
+        }
+
+        nullable := typeReference as NullableTypeReference
+        if nullable != null {
+            return MentionsFunctionTypeParameter(candidate, nullable.InnerType)
+        }
+
+        generic := typeReference as GenericTypeReference
+        if generic != null {
+            for typeArgument in generic.TypeArguments {
+                if MentionsFunctionTypeParameter(candidate, typeArgument) {
+                    return true
+                }
+            }
+        }
+
+        return false
     }
 
     // A declaration with NO type parameter list at all is not a generic function, so no spelling can

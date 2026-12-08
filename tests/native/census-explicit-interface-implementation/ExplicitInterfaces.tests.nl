@@ -1,5 +1,6 @@
 namespace NSharpLang.CensusExplicitInterfaceImplementation.Tests
 
+import System
 import System.Collections
 import System.Linq
 
@@ -87,4 +88,47 @@ test "a type whose only implementation is explicit still dispatches through the 
 
     // And the type's own surface is unchanged by it.
     assert silent.Describe() == "silent"
+}
+
+test "a member of an inherited source interface is implemented explicitly" {
+    relay := new Relay()
+    derived: IRelayDerived = relay
+    middle: IRelayMid = relay
+    root: IRelayBase = relay
+
+    assert derived.Pong() == 2
+    assert derived.Mid() == 10
+    assert derived.Ping() == 1
+    assert middle.Mid() == 10
+    assert root.Ping() == 1
+    assert root.Tag == "base-tag"
+
+    // The type's own `Ping` is the ordinary member, not the explicit one.
+    assert relay.Ping() == 100
+}
+
+test "an explicit member wins its slot over an implicit member of the same signature" {
+    shadowed := new Shadowed()
+    viaInterface: IShadow = shadowed
+    assert viaInterface.Go() == "explicit"
+    assert shadowed.Go() == "own"
+
+    late := new ShadowedLate()
+    first: IShadow = late
+    second: IShadowOther = late
+    assert first.Go() == "first"
+    assert second.Go() == "second"
+    assert late.Go() == "own"
+}
+
+test "an explicit member wins a closed generic or external slot over an implicit one" {
+    box := new ShadowedBox()
+    view: IBox<string> = box
+    assert view.Unwrap() == "explicit"
+    assert box.Unwrap() == "own"
+
+    comparable := new ShadowedComparable()
+    asInterface: IComparable<int> = comparable
+    assert asInterface.CompareTo(0) == -1
+    assert comparable.CompareTo(0) == 1
 }

@@ -1734,6 +1734,11 @@ class ColumnarDirectCallPlanner {
     // imported-extension tiers run before this helper. Generic parameters are inferred receiver
     // first, then from already typed arguments, through the same unifier the explicit sibling path
     // uses; contextually typed lambdas remain with their dedicated inference path.
+    //
+    // A NAME CAN HAVE SEVERAL `this` FUNCTIONS, and the call means the one its receiver and arguments
+    // select — never simply the one written first. Every receiver-style declaration of the name is a
+    // candidate (`ColumnarSiblingCallFacts.Overloads`); a single candidate keeps the one-declaration
+    // path exactly as it was, and several are ranked by `SelectReceiverStyleOverload`.
     static func TryAppendReceiverStyleSiblingCall(nodes: ColumnarNodeTable, source: string, callNode: int, receiverNode: int, memberName: string, genericCallee: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, knownReceiverType: Type?, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
@@ -1747,13 +1752,21 @@ class ColumnarDirectCallPlanner {
         if memberCallee >= 0 {
             memberOffset = MemberAccessDotOffset(nodes, source, memberCallee)
         }
-        facts: ColumnarSiblingCallFacts? = null
-        if !bindings.TryGetSiblingCallableAt(memberName, memberOffset, out facts) || facts == null || facts.ParameterTypes.Length == 0 || facts.ParameterModifierKinds.Length != facts.ParameterTypes.Length || facts.ParameterModifierKinds[0] != 4 {
+        primary: ColumnarSiblingCallFacts? = null
+        if !bindings.TryGetSiblingCallableAt(memberName, memberOffset, out primary) || primary == null {
+            if !bindings.TryGetSiblingCallableGroup(memberName, out primary) || primary == null {
+                return false
+            }
+        }
+        candidates := ReceiverStyleCandidates(primary)
+        if candidates.Count == 0 {
             return false
         }
-        if facts.ParameterNames.Length != facts.ParameterTypes.Length || facts.ParameterDefaultKinds.Length != facts.ParameterTypes.Length || facts.ParameterDefaultTexts.Length != facts.ParameterTypes.Length || facts.Method == null || !facts.Method.IsStatic || facts.ParameterTypes[0] == null || facts.ParameterTypes[0].IsByRef {
-            legacyWholeSubtreePlanning = true
-            return false
+        for candidate in candidates {
+            if candidate.ParameterNames.Length != candidate.ParameterTypes.Length || candidate.ParameterDefaultKinds.Length != candidate.ParameterTypes.Length || candidate.ParameterDefaultTexts.Length != candidate.ParameterTypes.Length || candidate.Method == null || !candidate.Method.IsStatic || candidate.ParameterTypes[0] == null || candidate.ParameterTypes[0].IsByRef {
+                legacyWholeSubtreePlanning = true
+                return false
+            }
         }
 
         ownership = ColumnarDirectCallOwnership.OwnedRejected
@@ -1802,10 +1815,68 @@ class ColumnarDirectCallPlanner {
             }
         }
 
+        if candidates.Count > 1 {
+            return TryAppendReceiverStyleOverload(nodes, source, callNode, receiverNode, genericCallee, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, receiverType, candidates, out ownership, out legacyWholeSubtreePlanning, out resultType)
+        }
+
+        facts := candidates[0]
+        yieldsToLegacy := false
+        selectedMethod: MethodInfo? = null
+        closedParameterTypes := new Type[](0)
+        closedReturnType := typeof(object)
+        if !TryCloseReceiverStyleCandidate(nodes, source, callNode, genericCallee, receiverType, bindings, argumentTypes, argumentFacts, facts, out selectedMethod, out closedParameterTypes, out closedReturnType, out yieldsToLegacy) {
+            if yieldsToLegacy {
+                ownership = ColumnarDirectCallOwnership.NotOwned
+                legacyWholeSubtreePlanning = true
+            }
+            return false
+        }
+
+        checkpoint := plan.CreateCheckpoint()
+        if !AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, facts, out resultType, receiverNode, receiverType, selectedMethod, closedParameterTypes, closedReturnType) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        ownership = ColumnarDirectCallOwnership.Planned
+        return true
+    }
+
+    // The receiver-style declarations of a name: those whose first parameter is the `this` receiver.
+    static func ReceiverStyleCandidates(primary: ColumnarSiblingCallFacts): List<ColumnarSiblingCallFacts> {
+        candidates := new List<ColumnarSiblingCallFacts>()
+        overloads := primary.Overloads
+        if overloads == null {
+            if IsReceiverStyleSibling(primary) {
+                candidates.Add(primary)
+            }
+            return candidates
+        }
+        for candidate in overloads {
+            if IsReceiverStyleSibling(candidate) {
+                candidates.Add(candidate)
+            }
+        }
+        return candidates
+    }
+
+    static func IsReceiverStyleSibling(facts: ColumnarSiblingCallFacts): bool {
+        return facts.ParameterTypes.Length > 0 && facts.ParameterModifierKinds.Length == facts.ParameterTypes.Length && facts.ParameterModifierKinds[0] == 4
+    }
+
+    // One candidate's signature closed for this call: its type arguments (explicit or inferred from
+    // the receiver and the typed arguments), validated against its constraints and substituted into
+    // its parameters and return. `yieldsToLegacy` says the failure belongs to the emitter's own
+    // receiver-style owner rather than being a rejection of the candidate.
+    static func TryCloseReceiverStyleCandidate(nodes: ColumnarNodeTable, source: string, callNode: int, genericCallee: int, receiverType: Type, bindings: ColumnarFragmentBindings, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, facts: ColumnarSiblingCallFacts, out selectedMethod: MethodInfo?, out closedParameterTypes: Type[], out closedReturnType: Type, out yieldsToLegacy: bool): bool {
+        selectedMethod = null
+        closedParameterTypes = new Type[](0)
+        closedReturnType = typeof(object)
+        yieldsToLegacy = false
+
         typeParameters := facts.Method.GetGenericArguments()
         if typeParameters == null || typeParameters.Length != facts.TypeParameterCount {
-            legacyWholeSubtreePlanning = true
-            ownership = ColumnarDirectCallOwnership.NotOwned
+            yieldsToLegacy = true
             return false
         }
 
@@ -1816,8 +1887,7 @@ class ColumnarDirectCallPlanner {
             }
             scope := ColumnarBindingScopeFacts.Of(nodes)
             if scope == null {
-                ownership = ColumnarDirectCallOwnership.NotOwned
-                legacyWholeSubtreePlanning = true
+                yieldsToLegacy = true
                 return false
             }
             typeIndex := 0
@@ -1826,8 +1896,7 @@ class ColumnarDirectCallPlanner {
                 resolved := typeof(object)
                 claimed := false
                 if !ColumnarTypeOfPlanner.TryBuildTypeCanonical(nodes, source, ColumnarGenericCalleeFacts.TypeArgumentNode(nodes, genericCallee, typeIndex), 0, out canonical) || !scope.TryResolveExactExplicitTypeInContext(nodes.EnclosingTypeName, canonical, bindings, out resolved, out claimed) {
-                    ownership = ColumnarDirectCallOwnership.NotOwned
-                    legacyWholeSubtreePlanning = true
+                    yieldsToLegacy = true
                     return false
                 }
                 typeArguments[typeIndex] = resolved
@@ -1847,37 +1916,237 @@ class ColumnarDirectCallPlanner {
             }
         }
 
-        closedParameterTypes := new Type[](facts.ParameterTypes.Length)
+        closedParameters := new Type[](facts.ParameterTypes.Length)
         parameterIndex := 0
-        while parameterIndex < closedParameterTypes.Length {
+        while parameterIndex < closedParameters.Length {
             closedParameter := typeof(object)
             if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, facts.ParameterTypes[parameterIndex], out closedParameter) {
                 return false
             }
-            closedParameterTypes[parameterIndex] = closedParameter
+            closedParameters[parameterIndex] = closedParameter
             parameterIndex += 1
         }
-        closedReturnType := typeof(object)
-        if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, facts.ReturnType, out closedReturnType) {
+        closedReturn := typeof(object)
+        if !ColumnarGenericConstraintPlanner.TrySubstituteGenericTypeArguments(typeParameters, typeArguments, facts.ReturnType, out closedReturn) {
             return false
         }
 
-        selectedMethod := facts.Method
+        method := facts.Method
         if typeArguments.Length > 0 {
             try {
-                selectedMethod = facts.Method.MakeGenericMethod(typeArguments)
+                method = facts.Method.MakeGenericMethod(typeArguments)
             } catch {
                 return false
             }
         }
 
-        checkpoint := plan.CreateCheckpoint()
-        if !AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, facts, out resultType, receiverNode, receiverType, selectedMethod, closedParameterTypes, closedReturnType) {
-            plan.Rollback(checkpoint)
-            return false
+        selectedMethod = method
+        closedParameterTypes = closedParameters
+        closedReturnType = closedReturn
+        return true
+    }
+
+    // SEVERAL `this` FUNCTIONS OF ONE NAME: the receiver is argument zero and takes part in the
+    // comparison exactly as a written argument does (website/docs/functions.md, "Which overload a call
+    // means"). Candidates whose parameter count matches the call are scored on the receiver and every
+    // argument; the best score wins, a tie goes to the more specific parameter list (so `this B` beats
+    // `this A` for a `B`), and a tie that survives that goes to the only non-generic candidate.
+    // Declaration order never decides. When no exact-count candidate applies, a candidate that the
+    // call can reach only by named arguments or trailing defaults is accepted if it is the only one.
+    static func TryAppendReceiverStyleOverload(nodes: ColumnarNodeTable, source: string, callNode: int, receiverNode: int, genericCallee: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, callFragment: int, depth: int, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, receiverType: Type, candidates: List<ColumnarSiblingCallFacts>, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
+        ownership = ColumnarDirectCallOwnership.OwnedRejected
+        legacyWholeSubtreePlanning = false
+        resultType = typeof(int)
+
+        closedFacts := new List<ColumnarSiblingCallFacts>()
+        closedMethods := new List<MethodInfo>()
+        closedParameterLists := new List<Type[]>()
+        closedReturns := new List<Type>()
+        anyYieldsToLegacy := false
+        for candidate in candidates {
+            yieldsToLegacy := false
+            selectedMethod: MethodInfo? = null
+            closedParameterTypes := new Type[](0)
+            closedReturnType := typeof(object)
+            if !TryCloseReceiverStyleCandidate(nodes, source, callNode, genericCallee, receiverType, bindings, argumentTypes, argumentFacts, candidate, out selectedMethod, out closedParameterTypes, out closedReturnType, out yieldsToLegacy) || selectedMethod == null {
+                if yieldsToLegacy {
+                    anyYieldsToLegacy = true
+                }
+                continue
+            }
+            closedFacts.Add(candidate)
+            closedMethods.Add(selectedMethod)
+            closedParameterLists.Add(closedParameterTypes)
+            closedReturns.Add(closedReturnType)
         }
 
-        ownership = ColumnarDirectCallOwnership.Planned
+        selected := SelectReceiverStyleOverload(nodes, callNode, receiverNode, receiverType, argumentTypes, argumentFacts, closedFacts, closedParameterLists)
+        if selected >= 0 {
+            checkpoint := plan.CreateCheckpoint()
+            if !AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, closedFacts[selected], out resultType, receiverNode, receiverType, closedMethods[selected], closedParameterLists[selected], closedReturns[selected]) {
+                plan.Rollback(checkpoint)
+                return false
+            }
+            ownership = ColumnarDirectCallOwnership.Planned
+            return true
+        }
+
+        // No exact-count candidate applied. A candidate reached through named arguments or trailing
+        // defaults is admitted only when it is the single one the call can bind.
+        if selected == -1 {
+            reachable := -1
+            index := 0
+            while index < closedFacts.Count {
+                if closedParameterLists[index].Length - 1 != argumentTypes.Length || ColumnarNamedArgumentBinder.HasNamedArgument(nodes, callNode, 1, argumentTypes.Length) {
+                    probe := plan.CreateCheckpoint()
+                    probeResult := typeof(int)
+                    if AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, closedFacts[index], out probeResult, receiverNode, receiverType, closedMethods[index], closedParameterLists[index], closedReturns[index]) {
+                        if reachable >= 0 {
+                            plan.Rollback(probe)
+                            return false
+                        }
+                        reachable = index
+                    }
+                    plan.Rollback(probe)
+                }
+                index += 1
+            }
+            if reachable >= 0 {
+                checkpoint := plan.CreateCheckpoint()
+                if !AppendSiblingSelection(nodes, source, callNode, bindings, handles, plan, callFragment, depth, argumentTypes, argumentFacts, closedFacts[reachable], out resultType, receiverNode, receiverType, closedMethods[reachable], closedParameterLists[reachable], closedReturns[reachable]) {
+                    plan.Rollback(checkpoint)
+                    return false
+                }
+                ownership = ColumnarDirectCallOwnership.Planned
+                return true
+            }
+        }
+
+        if anyYieldsToLegacy {
+            ownership = ColumnarDirectCallOwnership.NotOwned
+            legacyWholeSubtreePlanning = true
+        }
+        return false
+    }
+
+    // The index of the receiver-style candidate the call selects among those whose parameter count is
+    // the call's (receiver included); -1 when none applies, -2 when the best ones cannot be separated.
+    static func SelectReceiverStyleOverload(nodes: ColumnarNodeTable, callNode: int, receiverNode: int, receiverType: Type, argumentTypes: Type[], argumentFacts: ColumnarDirectCallArgumentFacts, candidates: List<ColumnarSiblingCallFacts>, parameterLists: List<Type[]>): int {
+        if ColumnarNamedArgumentBinder.HasNamedArgument(nodes, callNode, 1, argumentTypes.Length) {
+            return -1
+        }
+
+        actual := new Type[](argumentTypes.Length + 1)
+        actual[0] = receiverType
+        combinedFacts := ColumnarDirectCallArgumentFacts.Empty(argumentTypes.Length + 1)
+        combinedFacts.SourceTypeDefinitions = argumentFacts.SourceTypeDefinitions
+        combinedFacts.ArgumentNodes[0] = receiverNode
+        index := 0
+        while index < argumentTypes.Length {
+            actual[index + 1] = argumentTypes[index]
+            CopyArgumentFactInto(argumentFacts, index, combinedFacts, index + 1)
+            index += 1
+        }
+
+        bestScore := -1
+        tiedIndexes := new List<int>()
+        tiedParameters := new List<Type[]>()
+        candidateIndex := 0
+        while candidateIndex < candidates.Count {
+            parameters := parameterLists[candidateIndex]
+            modifierKinds := new int[](parameters.Length)
+            modifierIndex := 1
+            while modifierIndex < parameters.Length {
+                modifierKinds[modifierIndex] = candidates[candidateIndex].ParameterModifierKinds[modifierIndex]
+                modifierIndex += 1
+            }
+            score := -1
+            if parameters.Length == actual.Length {
+                score = ColumnarSourceDirectCallResolver.ArgumentsScoreWithFacts(parameters, actual, combinedFacts, modifierKinds)
+            }
+            if score > bestScore {
+                bestScore = score
+                tiedIndexes.Clear()
+                tiedParameters.Clear()
+                tiedIndexes.Add(candidateIndex)
+                tiedParameters.Add(parameters)
+            } else if score >= 0 && score == bestScore {
+                tiedIndexes.Add(candidateIndex)
+                tiedParameters.Add(parameters)
+            }
+            candidateIndex += 1
+        }
+
+        if tiedIndexes.Count == 0 {
+            return -1
+        }
+        if tiedIndexes.Count == 1 {
+            return tiedIndexes[0]
+        }
+
+        mostSpecific := ColumnarSourceDirectCallResolver.SelectMostSpecificParameters(tiedParameters, actual, combinedFacts)
+        if mostSpecific >= 0 {
+            return tiedIndexes[mostSpecific]
+        }
+
+        nonGeneric := -1
+        for tied in tiedIndexes {
+            if candidates[tied].TypeParameterCount == 0 {
+                if nonGeneric >= 0 {
+                    return -2
+                }
+                nonGeneric = tied
+            }
+        }
+        if nonGeneric >= 0 {
+            return nonGeneric
+        }
+        return SelectMostSpecificOpenParameters(candidates, tiedIndexes, parameterLists)
+    }
+
+    // GENERIC CANDIDATES THAT CLOSE TO THE SAME PARAMETER TYPES are separated by the types each
+    // declaration WROTE (ECMA-334 §12.6.4.3's last tie-break, `AnalyzerOpenTypeSpecificity`): for an
+    // `int[]` receiver, `Pick<T>(this T[])` and `Pick<T>(this T)` both close to `(int[])`, and C# calls
+    // `T[]` because it says more than a bare `T`. The rule applies only between candidates whose closed
+    // lists are identical; a pair that differs after substitution was already compared by conversion
+    // and stays a tie. -2 when no single candidate is the most specific.
+    static func SelectMostSpecificOpenParameters(candidates: List<ColumnarSiblingCallFacts>, tiedIndexes: List<int>, parameterLists: List<Type[]>): int {
+        count := tiedIndexes.Count
+        comparisons := new int[count * count]
+        row := 0
+        while row < count {
+            column := 0
+            while column < count {
+                if row != column {
+                    left := tiedIndexes[row]
+                    right := tiedIndexes[column]
+                    if SameClosedParameters(parameterLists[left], parameterLists[right]) {
+                        comparisons[row * count + column] = AnalyzerOpenTypeSpecificity.CompareReflectionParameterLists(candidates[left].ParameterTypes, candidates[right].ParameterTypes)
+                    }
+                }
+                column += 1
+            }
+            row += 1
+        }
+
+        maximal := AnalyzerOverloadSpecificity.FindMaximalIndexes(comparisons, count)
+        if maximal.Count != 1 {
+            return -2
+        }
+        return tiedIndexes[maximal[0]]
+    }
+
+    static func SameClosedParameters(left: Type[], right: Type[]): bool {
+        if left.Length != right.Length {
+            return false
+        }
+        index := 0
+        while index < left.Length {
+            if !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(left[index], right[index]) {
+                return false
+            }
+            index += 1
+        }
         return true
     }
 
@@ -3519,7 +3788,10 @@ class ColumnarDirectCallPlanner {
             if receiverType == null || parameterTypes.Length == 0 {
                 return false
             }
-            if receiverType.IsValueType {
+            // A value-type receiver, and a type-parameter one (which may be a value type once
+            // instantiated), is passed exactly like a written argument, so it is boxed or converted
+            // to the `this` parameter's type. Only a known reference receiver loads as it stands.
+            if receiverType.IsValueType || receiverType.IsGenericParameter {
                 if !AppendReceiverSiblingArgument(nodes, source, receiverNode, receiverType, parameterTypes[0], bindings, handles, plan, callFragment, depth + 1) {
                     return false
                 }
@@ -4027,7 +4299,8 @@ class ColumnarDirectCallPlanner {
                     return true
                 }
 
-                legacyWholeSubtreePlanning = true
+                siblingOwnership := ownership
+                YieldAfterReceiverStyleSibling(nodes, callNode, siblingOwnership, out ownership, out legacyWholeSubtreePlanning)
                 plan.Rollback(checkpoint)
                 return false
             }
@@ -4225,11 +4498,29 @@ class ColumnarDirectCallPlanner {
                 legacyWholeSubtreePlanning = false
             }
         } else {
-            legacyWholeSubtreePlanning = true
+            siblingOwnership := ownership
+            YieldAfterReceiverStyleSibling(nodes, callNode, siblingOwnership, out ownership, out legacyWholeSubtreePlanning)
         }
 
         plan.Rollback(checkpoint)
         return false
+    }
+
+    // WHAT A MEMBER CALL LEAVES BEHIND WHEN THE RECEIVER-STYLE SIBLING TIER DID NOT PLAN IT. That
+    // tier reports `OwnedRejected` once it found receiver-style declarations of the name and chose
+    // among them, and its rejection is terminal like every other N#-owned rejection: handing the call
+    // to the whole-subtree queue as well would claim both outcomes at once, which
+    // `ValidateOwnershipBoundary` refuses. Only a contextual lambda argument, whose type this owner
+    // cannot read on its own, still goes to the emitter's contextual pass. When the tier found no
+    // receiver-style declaration at all, the call was never owned and the queue takes it.
+    static func YieldAfterReceiverStyleSibling(nodes: ColumnarNodeTable, callNode: int, siblingOwnership: ColumnarDirectCallOwnership, out ownership: ColumnarDirectCallOwnership, out legacyWholeSubtreePlanning: bool) {
+        if siblingOwnership == ColumnarDirectCallOwnership.OwnedRejected && !HasContextualLambdaArgument(nodes, callNode) {
+            ownership = ColumnarDirectCallOwnership.OwnedRejected
+            legacyWholeSubtreePlanning = false
+            return
+        }
+        ownership = ColumnarDirectCallOwnership.NotOwned
+        legacyWholeSubtreePlanning = true
     }
 
     // A constrained type parameter exposes the instance members of each declared constraint.

@@ -985,23 +985,7 @@ class AnalyzerOverloadScoring {
         resolvedParam := declarationContext.ResolveDeclaredAlias(parameterType)
         resolvedArg := declarationContext.ResolveDeclaredAlias(argumentType)
 
-        if Object.ReferenceEquals(resolvedParam, resolvedArg) {
-            return 8
-        }
-
-        // EXACT TYPE IDENTITY IS THE BEST MATCH WHETHER OR NOT THE CLR HAS A NAME FOR IT. The CLR
-        // comparison below cannot see an N#-declared type -- a constructed source generic converts to
-        // nothing -- so a parameter of exactly the argument's own type used to score the same 4 as a
-        // plain `object` parameter, and `obj is Outcome<TOk, TErr> other && Equals(other)` reported an
-        // ambiguity between `Equals(Outcome<TOk, TErr>)` and `Equals(object?)` that C# resolves without
-        // hesitating.
-        if TypeInfoIdentityFacts.AreEqual(resolvedParam, resolvedArg) {
-            return 8
-        }
-
-        paramClr := clrTypeConversion.TryConvertTypeInfoToClrType(resolvedParam)
-        argClr := clrTypeConversion.TryConvertTypeInfoToClrType(resolvedArg)
-        if paramClr != null && argClr != null && paramClr == argClr {
+        if IsResolvedIdentity(resolvedParam, resolvedArg) {
             return 8
         }
 
@@ -1014,6 +998,33 @@ class AnalyzerOverloadScoring {
         }
 
         return 2
+    }
+
+    // WHETHER AN ARGUMENT REACHES A PARAMETER BY IDENTITY, with declared aliases resolved first —
+    // the question `GetNSharpMatchScore` rates highest. The spellings differ more than the types do:
+    // a `new Object()` receiver and an `object` parameter are one type.
+    func IsIdentityConversion(parameterType: TypeInfo, argumentType: TypeInfo): bool {
+        return IsResolvedIdentity(declarationContext.ResolveDeclaredAlias(parameterType), declarationContext.ResolveDeclaredAlias(argumentType))
+    }
+
+    func IsResolvedIdentity(resolvedParam: TypeInfo, resolvedArg: TypeInfo): bool {
+        if Object.ReferenceEquals(resolvedParam, resolvedArg) {
+            return true
+        }
+
+        // EXACT TYPE IDENTITY IS THE BEST MATCH WHETHER OR NOT THE CLR HAS A NAME FOR IT. The CLR
+        // comparison below cannot see an N#-declared type -- a constructed source generic converts to
+        // nothing -- so a parameter of exactly the argument's own type used to score the same 4 as a
+        // plain `object` parameter, and `obj is Outcome<TOk, TErr> other && Equals(other)` reported an
+        // ambiguity between `Equals(Outcome<TOk, TErr>)` and `Equals(object?)` that C# resolves without
+        // hesitating.
+        if TypeInfoIdentityFacts.AreEqual(resolvedParam, resolvedArg) {
+            return true
+        }
+
+        paramClr := clrTypeConversion.TryConvertTypeInfoToClrType(resolvedParam)
+        argClr := clrTypeConversion.TryConvertTypeInfoToClrType(resolvedArg)
+        return paramClr != null && argClr != null && paramClr == argClr
     }
 
     // The final per-argument check a bound reflection call makes, with ONE relaxation over plain

@@ -2678,6 +2678,68 @@ func examples(items: List<Query>, words: string[], text: string, map: Dictionary
 The element type may be a type your own project declares — `List<Query>` above is an
 `IEnumerable<Query>` exactly as `List<string>` is an `IEnumerable<string>`.
 
+When several `this` functions share a name, the receiver is **argument zero** of the call and is
+compared exactly like a written argument under [Which overload a call means](#which-overload-a-call-means):
+
+```n#
+func Describe(this _value: object): string => "object"
+func Describe(this _value: string): string => "string"
+func Label(this _value: string, _key: int): string => "int key"
+func Label(this _value: string, _key: string): string => "string key"
+func Pick(this _value: object, _other: string): string => "first"
+func Pick(this _value: string, _other: object): string => "second"
+
+func examples(count: int) {
+    "s".Describe()   // "string": `string` is the receiver's own type
+    count.Describe() // "object": only `this object` accepts an `int`
+    "s".Label(1)     // "int key": the receiver ties, the written argument decides
+    // "s".Pick("t") is NL414: the receiver prefers the second, the argument the first
+}
+```
+
+Two **generic** `this` functions can close to the same parameter types for one receiver. They are then
+separated by the types each declaration wrote, receiver included: `T[]`, `List<T>` and
+`IEnumerable<T>` each say more than a bare `T`, and `List<List<T>>` says more than `List<T>`. A generic
+candidate whose inferred type arguments break its `where` constraints does not compete at all:
+
+```n#
+import System
+import System.Collections.Generic
+
+func Pick<T>(this _value: T[]): string => "array"
+func Pick<T>(this _value: T): string => "any"
+func Kind<T>(this _value: T): string where T: IComparable => "comparable"
+func Kind(this _value: object): string => "object"
+
+func examples(numbers: int[], items: List<int>) {
+    numbers.Pick()      // "array": both close to `int[]`, and `T[]` is the more specific written type
+    items.Pick()        // "any": only the bare `T` accepts a `List<int>`
+    5.Kind()            // "comparable": `T` is `int`, the receiver's own type
+    new Object().Kind() // "object": `object` is not `IComparable`, so the generic one does not apply
+}
+```
+
+The same holds when an argument is a lambda or a method group: the receiver and the delegate
+parameter select the `this` function, never the order the declarations were written in. A receiver
+whose type is a type parameter `T` converts only to `object` (and to its constraints), so an
+unconstrained `T` calls the `this object` overload for every instantiation, as in C#:
+
+```n#
+import System
+
+func Apply(this x: int, f: Func<int, int>): int => f(x)
+func Apply(this s: string, f: Func<string, string>): string => f(s)
+func Describe(this _value: object): string => "object"
+func Describe(this _value: string): string => "string"
+func Use<T>(value: T): string => value.Describe()
+
+func examples() {
+    5.Apply((x) => x + 1)       // 6
+    "a".Apply((s) => s + "b")   // "ab"
+    Use("s")                    // "object": inside `Use`, `value` is a `T`, not a `string`
+}
+```
+
 A lambda argument is typed by the selected parameter, so the compiler chooses the method first and
 types the lambda afterwards when the other arguments or an explicit type-argument list identify one
 candidate. Same-arity delegate targets that need the lambda body to choose between them remain

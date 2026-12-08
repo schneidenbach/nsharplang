@@ -80,10 +80,11 @@ class ColumnarIteratorBodyFacts {
         for entry in unions {
             unionDefinitions.Add(entry.Value)
         }
-        callables := new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal)
+        // Keep the same overload facts as ordinary bodies in a map owned by this body.
+        projectedCallables := ColumnarSiblingViewProjections.CallFactsFor(siblings)
+        callables := new Dictionary<string, ColumnarSiblingCallFacts>(projectedCallables, StringComparer.Ordinal)
         names := new List<string>()
         for entry in siblings {
-            callables[entry.Key] = ColumnarSiblingViewProjections.CallFactsForDefinition(entry.Value)
             names.Add(entry.Key)
         }
         return new ColumnarIteratorBodyFacts(
