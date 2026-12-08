@@ -151,25 +151,29 @@ class AnalyzerExtensionMethodResolution {
         }
 
         if applicableExtensions.Count == 1 {
-            declarationFile := declarationContext.GetDeclarationFileFor(applicableExtensions[0])
-            if declarationFile != null {
-                return functionTypeFactory.CreateFromDeclarationInFile(applicableExtensions[0], declarationFile)
-            }
-            return functionTypeFactory.CreateFromDeclaration(applicableExtensions[0], currentTypeName)
+            return SourceExtensionType(applicableExtensions[0], currentTypeName)
         }
 
         // Several source extensions claim the name; overload resolution picks between them later.
         functionTypes := new List<FunctionTypeInfo>()
         for applicableExtension in applicableExtensions {
-            declarationFile := declarationContext.GetDeclarationFileFor(applicableExtension)
-            if declarationFile != null {
-                functionTypes.Add(functionTypeFactory.CreateFromDeclarationInFile(applicableExtension, declarationFile))
-            } else {
-                functionTypes.Add(functionTypeFactory.CreateFromDeclaration(applicableExtension, currentTypeName))
-            }
+            functionTypes.Add(SourceExtensionType(applicableExtension, currentTypeName))
         }
 
         return NSharpMethodGroupInfoFactory.FromFunctions(functionTypes)
+    }
+
+    // Use the declaring file for imported extensions and retain the active file for
+    // extensions without registered declaration context. The emitter matches the bound
+    // signature to its builder by declaration location.
+    func SourceExtensionType(declaration: FunctionDeclaration, currentTypeName: string?): FunctionTypeInfo {
+        declarationFile := declarationContext.GetDeclarationFileFor(declaration)
+        if declarationFile != null {
+            return functionTypeFactory.CreateFromDeclarationInFile(declaration, declarationFile)
+        }
+        functionType := functionTypeFactory.CreateFromDeclaration(declaration, currentTypeName)
+        functionType.SourceFilePath = typeResolver.CurrentFilePath()
+        return functionType
     }
 
     // Does this source extension accept this receiver?

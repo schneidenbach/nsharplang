@@ -285,6 +285,11 @@ class AnalyzerSyntheticCallFacts {
     //
     // A signature whose arguments do not even PLACE has no meaningful cost and answers zero: the
     // tie-break only ever runs between two candidates that already scored equally.
+    //
+    // THE RECEIVER OF A RECEIVER-STYLE CALL IS AN ARGUMENT TOO. `1.tag()` against `tag<T>(this x: T)`
+    // and `tag(this x: int)` writes nothing inside the parentheses, so the `this` parameter is the only
+    // position either candidate binds; written as a bare `T` it costs one, as C# ranks the non-generic
+    // `tag(this int)` better.
     static func GetGenericParameterCost(functionType: FunctionTypeInfo, call: CallExpression, argTypes: IReadOnlyList<TypeInfo>): int {
         typeParameters := functionType.TypeParameters
         sourceParameterTypes := functionType.SourceParameterTypes
@@ -306,6 +311,9 @@ class AnalyzerSyntheticCallFacts {
         paramsParameterIndex := AnalyzerOverloadFacts.GetSyntheticParamsParameterIndex(functionType, sourceParameterTypes.Count)
         parameterIndexByArgument := binding.ParameterIndexByArgument
         cost := 0
+        if parameterStartIndex > 0 && AnalyzerOverloadFacts.IsDirectFunctionTypeParameterReference(sourceParameterTypes[0], typeParameters) {
+            cost = 1
+        }
         argumentIndex := 0
         while argumentIndex < argTypes.Count && argumentIndex < parameterIndexByArgument.Length {
             parameterIndex := parameterIndexByArgument[argumentIndex]
@@ -336,14 +344,20 @@ class AnalyzerSyntheticCallFacts {
     // fold reads as "this position says nothing". A PARAMS tail is read through its element, exactly
     // as the generic-parameter cost reads it, so a spread argument compares against the type each of
     // its elements is really converted to.
+    //
+    // The LAST slot is the receiver of a receiver-style call — the `this` parameter as written — and
+    // stays null for a call with no receiver, so two candidates compare it like any other position.
     static func GetSourceOpenParameterTypesByArgument(functionType: FunctionTypeInfo, call: CallExpression, argumentCount: int): TypeReference?[] {
-        openParameterTypes := new TypeReference?[](argumentCount)
+        openParameterTypes := new TypeReference?[](argumentCount + 1)
         sourceParameterTypes := functionType.SourceParameterTypes
         if sourceParameterTypes == null || sourceParameterTypes.Count == 0 {
             return openParameterTypes
         }
 
         parameterStartIndex := AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call)
+        if parameterStartIndex > 0 {
+            openParameterTypes[argumentCount] = sourceParameterTypes[0]
+        }
         functionName := ResolveSyntheticFunctionName(functionType, call)
         binding := BindFunctionArguments(functionType, functionName, call, parameterStartIndex)
         if !binding.Success {

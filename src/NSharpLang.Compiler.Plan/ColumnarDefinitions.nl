@@ -296,23 +296,64 @@ class ColumnarSiblingViewProjections {
 
         facts := new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal)
         for entry in siblings {
-            sibling := entry.Value
-            facts[entry.Key] = new ColumnarSiblingCallFacts(
-                sibling.Method,
-                sibling.ParamTypes,
-                sibling.ParamModifierKinds,
-                sibling.ReturnType,
-                sibling.TypeParams.Length,
-                sibling.ParamNames,
-                sibling.ParamDefaultKinds,
-                sibling.ParamDefaultTexts,
-                sibling.SpecialConstraints,
-                sibling.BaseConstraints,
-                sibling.InterfaceConstraints
-            )
+            facts[entry.Key] = CallFactsForDefinition(entry.Value)
         }
         projections.CallFacts = facts
         return facts
+    }
+
+    // The planners' call facts for ONE declaration.
+    static func CallFactsForDefinition(sibling: ColumnarSiblingMethodDefinition): ColumnarSiblingCallFacts {
+        return new ColumnarSiblingCallFacts(
+            sibling.Method,
+            sibling.ParamTypes,
+            sibling.ParamModifierKinds,
+            sibling.ReturnType,
+            sibling.TypeParams.Length,
+            sibling.ParamNames,
+            sibling.ParamDefaultKinds,
+            sibling.ParamDefaultTexts,
+            sibling.SpecialConstraints,
+            sibling.BaseConstraints,
+            sibling.InterfaceConstraints
+        )
+    }
+
+    // AN OVERLOADED NAME HAS NO FACTS OF ITS OWN. The view keeps one PRIMARY declaration per name
+    // (the first one declared), and a planner that read the primary's facts for `w(1)` planned a call
+    // to `w(long)` whenever `w(long)` was declared before `w(int)` -- declaration order deciding an
+    // overload, which the language forbids. The analyzer has already chosen the best member for every
+    // call site (`AnalyzerSyntheticCallWalk.BindNSharpCall`), so an overloaded name's facts carry a
+    // selector that reads THAT choice back for the call being planned, exactly as the host's own
+    // bare-call arm does. A name with one declaration is returned unchanged, and so is the whole map
+    // when nothing in it is overloaded.
+    static func WithOverloadSelection(facts: Dictionary<string, ColumnarSiblingCallFacts>, context: ColumnarEmitContext?): Dictionary<string, ColumnarSiblingCallFacts> {
+        if context == null {
+            return facts
+        }
+
+        selected: Dictionary<string, ColumnarSiblingCallFacts>? = null
+        for entry in context.SiblingOverloads {
+            group := entry.Value
+            primary: ColumnarSiblingCallFacts? = null
+            if group == null || group.Count < 2 || !facts.TryGetValue(entry.Key, out primary) || primary == null {
+                continue
+            }
+
+            if selected == null {
+                selected = new Dictionary<string, ColumnarSiblingCallFacts>(facts, StringComparer.Ordinal)
+            }
+
+            overloaded := CallFactsForDefinition(group[0])
+            overloaded.OverloadSelector = new ColumnarSiblingOverloadSelector(context, entry.Key)
+            selected[entry.Key] = overloaded
+        }
+
+        if selected == null {
+            return facts
+        }
+
+        return selected
     }
 
     // The view's names as an ordinal set, so a planner's "is this name a callable sibling" is a lookup
@@ -351,8 +392,47 @@ class ColumnarSiblingViewProjections {
     }
 }
 
+// THE ANALYZER'S CHOICE AMONG A FREE FUNCTION'S OVERLOADS, READ BACK FOR ONE CALL SITE.
+//
+// The semantic model records the declaration the analyzer bound at the callee's position, and
+// `ColumnarEmitContext.TryGetBoundSibling` maps that declaration to its builder. A call site the
+// analyzer recorded nothing for has no selection, and the planner then has no facts to plan it with.
+class ColumnarSiblingOverloadSelector {
+    context: ColumnarEmitContext
+    name: string
+    selected: Dictionary<object, ColumnarSiblingCallFacts>
+
+    constructor(emitContext: ColumnarEmitContext, overloadedName: string) {
+        context = emitContext
+        name = overloadedName
+        selected = new Dictionary<object, ColumnarSiblingCallFacts>()
+    }
+
+    func TrySelect(calleeOffset: int, out facts: ColumnarSiblingCallFacts?): bool {
+        facts = null
+        sibling: ColumnarSiblingMethodDefinition? = null
+        if calleeOffset < 0 || !context.TryGetBoundSibling(calleeOffset, out sibling) || sibling == null || sibling.Method.Name != name {
+            return false
+        }
+
+        cached: ColumnarSiblingCallFacts? = null
+        if selected.TryGetValue(sibling, out cached) && cached != null {
+            facts = cached
+            return true
+        }
+
+        created := ColumnarSiblingViewProjections.CallFactsForDefinition(sibling)
+        selected[sibling] = created
+        facts = created
+        return true
+    }
+}
+
 class ColumnarSiblingCallFacts {
     Method: MethodInfo
+    // Non-null when the name has more than one declaration: these facts are then only the primary's,
+    // and a call site must ask the selector which declaration it actually calls.
+    OverloadSelector: ColumnarSiblingOverloadSelector?
     ParameterTypes: Type[]
     ParameterModifierKinds: int[]
     ReturnType: Type
@@ -383,6 +463,7 @@ class ColumnarSiblingCallFacts {
         ParameterNames = parameterNames ?? new string[](0)
         ParameterDefaultKinds = parameterDefaultKinds ?? new int[](0)
         ParameterDefaultTexts = parameterDefaultTexts ?? new string[](0)
+        OverloadSelector = null
     }
 }
 

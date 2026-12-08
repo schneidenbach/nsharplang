@@ -2045,7 +2045,7 @@ sealed class ColumnarIlEmitter {
             typeResolution.Structs.Resolver.ExactSourceTypes,
             ownerDefinition,
             typeResolution.StructuralTypeReferences,
-            _context.SiblingOverloads
+            _context
         )
         bodyFacts.ModifiedMemberReferences = _context.ModifiedMemberReferences
         bodyFacts.SemanticModel = _context.SemanticModelForCurrentFile()
@@ -7442,7 +7442,7 @@ sealed class ColumnarIlEmitter {
                         typeResolution.Structs.Resolver.ExactSourceTypes,
                         null,
                         typeResolution.StructuralTypeReferences,
-                        freeFunctionScope.OverloadsFor(fn.SourceFileId)
+                        emitContext.ForSourceFile(fn.SourceFileId)
                     )
                     generatorFacts.ModifiedMemberReferences = modifiedMemberReferences
                     generatorFacts.SemanticModel = program.SemanticModelForFileId(fn.SourceFileId)
@@ -7534,7 +7534,7 @@ sealed class ColumnarIlEmitter {
                     typeResolution.Structs.Resolver.ExactSourceTypes,
                     null,
                     typeResolution.StructuralTypeReferences,
-                    freeFunctionScope.OverloadsFor(fn.SourceFileId)
+                    emitContext.ForSourceFile(fn.SourceFileId)
                 )
                 asyncBodyFacts.ModifiedMemberReferences = modifiedMemberReferences
                 asyncBodyFacts.SemanticModel = program.SemanticModelForFileId(fn.SourceFileId)
@@ -7691,7 +7691,7 @@ sealed class ColumnarIlEmitter {
                         bodyTypeResolution2.Structs.Resolver.ExactSourceTypes,
                         job.Item1,
                         bodyTypeResolution2.StructuralTypeReferences,
-                        freeFunctionScope.OverloadsFor(job.Item2.SourceFileId)
+                        emitContext.ForSourceFile(job.Item2.SourceFileId)
                     )
                     memberGeneratorFacts.ModifiedMemberReferences = modifiedMemberReferences
                     memberGeneratorFacts.SemanticModel = program.SemanticModelForFileId(job.Item2.SourceFileId)
@@ -7808,7 +7808,7 @@ sealed class ColumnarIlEmitter {
                 memberVisibleLocalFuncNames = memberLocalFunctionLowering.VisibleNames
                 memberLocalFunctionClosure = memberLocalFunctionLowering.Closure
             }
-            memberBodyContext := emitContext.WithRegistries(methodJobEnumRegistry, methodJobStructRegistry, methodJobUnionRegistry, methodJobUnionCaseRegistry).WithSiblings(methodJobSiblings, freeFunctionScope.ReturnLabeledCanonicalsFor(job.Item2.SourceFileId)).WithSourceFileId(job.Item2.SourceFileId).WithProgramHolder(new ColumnarFreeFunctionHolderSlot(holders, job.Item2.SourceFileId)).WithTypeResolution(bodyTypeResolution).WithGenericInterfaceConstraints(memberGenericInterfaceConstraints)
+            memberBodyContext := emitContext.WithRegistries(methodJobEnumRegistry, methodJobStructRegistry, methodJobUnionRegistry, methodJobUnionCaseRegistry).WithSiblings(methodJobSiblings, freeFunctionScope.ReturnLabeledCanonicalsFor(job.Item2.SourceFileId), freeFunctionScope.OverloadsFor(job.Item2.SourceFileId)).WithSourceFileId(job.Item2.SourceFileId).WithProgramHolder(new ColumnarFreeFunctionHolderSlot(holders, job.Item2.SourceFileId)).WithTypeResolution(bodyTypeResolution).WithGenericInterfaceConstraints(memberGenericInterfaceConstraints)
             if job.Item2.IsAsync {
                 asyncMemberFacts := ColumnarIteratorBodyFacts.FromEmissionFacts(
                     enumRegistry,
@@ -7818,7 +7818,7 @@ sealed class ColumnarIlEmitter {
                     bodyTypeResolution.Structs.Resolver.ExactSourceTypes,
                     job.Item1,
                     bodyTypeResolution.StructuralTypeReferences,
-                    freeFunctionScope.OverloadsFor(job.Item2.SourceFileId)
+                    memberBodyContext
                 )
                 asyncMemberFacts.ModifiedMemberReferences = modifiedMemberReferences
                 asyncMemberFacts.SemanticModel = program.SemanticModelForFileId(job.Item2.SourceFileId)
@@ -8272,7 +8272,7 @@ sealed class ColumnarIlEmitter {
                             testTypeResolution.Structs.Resolver.ExactSourceTypes,
                             null,
                             testTypeResolution.StructuralTypeReferences,
-                            freeFunctionScope.OverloadsFor(testBody.SourceFileId)
+                            emitContext.ForSourceFile(testBody.SourceFileId)
                         )
                         testBodyFacts.ModifiedMemberReferences = modifiedMemberReferences
                         testBodyFacts.SemanticModel = program.SemanticModelForFileId(testBody.SourceFileId)
@@ -9033,7 +9033,7 @@ sealed class ColumnarIlEmitter {
                         typeResolution.Structs.Resolver.ExactSourceTypes,
                         localOwnerDefinition,
                         typeResolution.StructuralTypeReferences,
-                        context.SiblingOverloads
+                        context
                     )
                     bodyFacts.ModifiedMemberReferences = context.ModifiedMemberReferences
                     bodyFacts.SemanticModel = context.SemanticModelForCurrentFile()
@@ -14044,7 +14044,7 @@ sealed class ColumnarIlEmitter {
         if (_siblingCallFacts != null) {
             return _siblingCallFacts
         }
-        facts := ColumnarSiblingViewProjections.CallFactsFor(_siblings)
+        facts := ColumnarSiblingViewProjections.WithOverloadSelection(ColumnarSiblingViewProjections.CallFactsFor(_siblings), _context)
         _siblingCallFacts = facts
         return facts
     }
@@ -14200,7 +14200,7 @@ sealed class ColumnarIlEmitter {
             // StringLiteral
             stringText := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
             if (stringText.Length > 0 && stringText[0] == '$') {
-                return TryEmitInterpolatedString(stringText, out columnarResolvedType)
+                return TryEmitInterpolatedString(stringText, _nodes.ValueStart(idx), out columnarResolvedType)
             }
             return false
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.ParenthesizedExpression {
@@ -25718,6 +25718,32 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
+    // THE DECLARATION A RECEIVER-STYLE CALL `x.member(...)` BINDS. A name with one declaration
+    // answers with it. An overloaded name answers only with the analyzer's choice, recorded at the
+    // call's `.` (`AnalyzerSyntheticCallWalk.BindNSharpCall`), exactly as the bare-call arm and the
+    // direct-call planner read it: the view's primary declaration is merely the first one written,
+    // and declaration order never decides an overload.
+    private func TryGetReceiverSiblingForCall(callIdx: int, member: string, out target: ColumnarSiblingMethodDefinition?): bool {
+        target = null
+        let overloads: List<NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition>? = null
+        if (!_context.SiblingOverloads.TryGetValue(member, out overloads) || overloads == null || overloads.Count < 2) {
+            return _siblings.TryGetValue(member, out target) && target != null
+        }
+        calleeNode := Child(callIdx, 0)
+        if (_nodes.Kind(calleeNode) == 38) {
+            calleeNode = ColumnarGenericCalleeFacts.CalleeExpressionNode(_nodes, calleeNode)
+        }
+        if (calleeNode < 0) {
+            return false
+        }
+        dotOffset := ColumnarDirectCallPlanner.MemberAccessDotOffset(_nodes, _source, calleeNode)
+        if (dotOffset < 0 || !_context.TryGetBoundSibling(dotOffset, out target) || target == null || target.Method.Name != member) {
+            target = null
+            return false
+        }
+        return true
+    }
+
     // Residual preflight for inferred generic receiver siblings whose arguments need a delegate
     // target (a lambda or method group). Non-generic receiver siblings with contextual delegate
     // arguments have the same narrow residual path because the direct-call plan does not lower
@@ -25726,7 +25752,7 @@ sealed class ColumnarIlEmitter {
         columnarResolvedType = null
         argCount := _nodes.ChildCount(callIdx) - 1
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.ParamTypes.Length != argCount + 1 || target.ParamModifierKinds.Length == 0 || target.ParamModifierKinds[0] != 4 || target.TypeParams.Length == 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
+        if (!TryGetReceiverSiblingForCall(callIdx, member, out target) || target == null || target.ParamTypes.Length != argCount + 1 || target.ParamModifierKinds.Length == 0 || target.ParamModifierKinds[0] != 4 || target.TypeParams.Length == 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
             return false
         }
         let genericBinding: System.Type[]? = null
@@ -25738,7 +25764,7 @@ sealed class ColumnarIlEmitter {
         columnarResolvedType = null
         argCount := _nodes.ChildCount(callIdx) - 1
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.TypeParams.Length != 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
+        if (!TryGetReceiverSiblingForCall(callIdx, member, out target) || target == null || target.TypeParams.Length != 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
             return false
         }
         let parameterTypes: System.Type[]? = null
@@ -29233,7 +29259,7 @@ sealed class ColumnarIlEmitter {
     private func TryEmitContextualGenericReceiverSiblingCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.ParamTypes.Length != argCount + 1 || target.ParamModifierKinds.Length == 0 || target.ParamModifierKinds[0] != 4 || target.TypeParams.Length == 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
+        if (!TryGetReceiverSiblingForCall(callIdx, member, out target) || target == null || target.ParamTypes.Length != argCount + 1 || target.ParamModifierKinds.Length == 0 || target.ParamModifierKinds[0] != 4 || target.TypeParams.Length == 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
             return false
         }
         let binding: System.Type[]? = null
@@ -29260,7 +29286,7 @@ sealed class ColumnarIlEmitter {
     private func TryEmitContextualReceiverSiblingCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.TypeParams.Length != 0) {
+        if (!TryGetReceiverSiblingForCall(callIdx, member, out target) || target == null || target.TypeParams.Length != 0) {
             return false
         }
         let parameterTypes: System.Type[]? = null
@@ -31821,7 +31847,12 @@ sealed class ColumnarIlEmitter {
     // ToStringAndClear. Hole chains resolve EMISSION-FREE first: roots are locals/params (lifted/boxed
     // decline), hops instance FIELDS, plus an optional final zero-argument user instance call
     // (`{value.ToString()}`); builder-typed hole VALUES decline (legacy boxes those — a later rung).
-    private func TryEmitInterpolatedString(literal: string, out columnarResolvedType: Type): bool {
+    //
+    // `literalStart` is where the literal sits in `_source`. A hole the plan has to PARSE keeps that
+    // position: its node table is placed at the hole's own offsets in `_source`, so everything the
+    // analyzer recorded by source offset -- which overload `{w(a)}` calls -- is read for the hole
+    // exactly as for the same expression written outside a string.
+    private func TryEmitInterpolatedString(literal: string, literalStart: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         parts := new List<ColumnarInterpolationPart>()
         if (!ColumnarInterpolationSplitter.TrySplit(literal, parts)) {
@@ -31852,7 +31883,11 @@ sealed class ColumnarIlEmitter {
                 continue
             }
             let plan: NSharpLang.Compiler.Columnar.ColumnarInterpolationHolePlan? = null
-            if (!TryResolveInterpolationHolePlan(part.Text, part.Format, out plan)) {
+            holeStart := -1
+            if (literalStart >= 0 && part.SourceOffset >= 0) {
+                holeStart = literalStart + part.SourceOffset
+            }
+            if (!TryResolveInterpolationHolePlan(part.Text, holeStart, part.Format, out plan)) {
                 return DeclineStatic(
                     "emit.interpolation.hole",
                     "interpolated string hole '" + part.Text + "' is not modeled",
@@ -31925,8 +31960,9 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
-    private func TryResolveInterpolationHolePlan(text: string, format: string?, out plan: ColumnarInterpolationHolePlan): bool {
+    private func TryResolveInterpolationHolePlan(text: string, holeStart: int, format: string?, out plan: ColumnarInterpolationHolePlan): bool {
         plan = null
+        untrimmed := text
         text = text.Trim()
         // The cast decomposition (target-type name + operand text) is decided by the N# splitter owner
         // (ColumnarInterpolationSplitter.TrySplitCast); this tier resolves the target type, plans the
@@ -32014,10 +32050,21 @@ sealed class ColumnarIlEmitter {
         let expressionNodes: NSharpLang.Compiler.Columnar.ColumnarNodeTable? = null
         let expressionRoot: int = 0
         let expressionType: System.Type? = null
-        if (TryParseInterpolationExpressionHole(text, out expressionNodes, out expressionRoot) && TryGetParsedInterpolationExpressionType(expressionNodes, text, expressionRoot, out expressionType)) {
+        // The trimmed hole's position in `_source`, when `_source` holds it there; otherwise the hole is
+        // parsed as a source of its own.
+        expressionSource := text
+        expressionOffset := 0
+        if (holeStart >= 0) {
+            trimmedStart := holeStart + untrimmed.IndexOf(text, StringComparison.Ordinal)
+            if (trimmedStart >= holeStart && trimmedStart + text.Length <= _source.Length && string.CompareOrdinal(_source, trimmedStart, text, 0, text.Length) == 0) {
+                expressionSource = _source
+                expressionOffset = trimmedStart
+            }
+        }
+        if (TryParseInterpolationExpressionHole(text, expressionOffset, out expressionNodes, out expressionRoot) && TryGetParsedInterpolationExpressionType(expressionNodes, expressionSource, expressionRoot, out expressionType)) {
             expressionPlan := new ColumnarInterpolationHolePlan()
             expressionPlan.ExpressionNodes = expressionNodes
-            expressionPlan.ExpressionSource = text
+            expressionPlan.ExpressionSource = expressionSource
             expressionPlan.ExpressionRoot = expressionRoot
             expressionPlan.ValueType = expressionType
             expressionPlan.Format = format
@@ -32228,7 +32275,9 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
-    private static func TryParseInterpolationExpressionHole(text: string, out nodes: ColumnarNodeTable, out root: int): bool {
+    // `offset` places the parsed nodes at the hole's position in the source that holds it (0 when the
+    // hole text is the whole source).
+    private static func TryParseInterpolationExpressionHole(text: string, offset: int, out nodes: ColumnarNodeTable, out root: int): bool {
         nodes = null
         root = -1
         if (string.IsNullOrWhiteSpace(text)) {
@@ -32308,6 +32357,7 @@ sealed class ColumnarIlEmitter {
             spanStarts[..rowCount],
             spanLengths[..rowCount]
         )
+        nodes.PlaceAt(offset)
         root = result[0]
         return true
     }

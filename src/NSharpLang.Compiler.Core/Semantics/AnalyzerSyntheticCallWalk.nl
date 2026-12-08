@@ -87,17 +87,25 @@ class AnalyzerSyntheticCallWalk {
     // reach the inference walk's receiver arm? A candidate the arity tables reject never gets
     // there, so asking `NeedsReceiverType` alone would over-answer and analyse a receiver the
     // current walk never touches.
+    //
+    // TWO RECEIVER-STYLE CANDIDATES NEED IT TOO. `one.tag()` against `tag(this x: long)` and
+    // `tag(this x: int)` writes no arguments at all, so the receiver is the only position the better-
+    // member rule can compare; without its type the pair tied and was reported ambiguous.
     func AnyCandidateNeedsReceiverType(candidates: IReadOnlyList<FunctionTypeInfo>, call: CallExpression, argTypes: IReadOnlyList<TypeInfo>): bool {
+        receiverStyleCandidates := 0
         for candidate in candidates {
             placement: int[] = new int[0]
             if TryGetScoringPlacement(candidate, call, argTypes, out placement) {
                 if NeedsReceiverType(candidate, call) {
                     return true
                 }
+                if AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(candidate, call) > 0 {
+                    receiverStyleCandidates = receiverStyleCandidates + 1
+                }
             }
         }
 
-        return false
+        return receiverStyleCandidates > 1
     }
 
     // THE BEST-MATCHING OVERLOAD among N#-declared candidates, or null when none applies.
@@ -122,10 +130,11 @@ class AnalyzerSyntheticCallWalk {
         applicable := new List<FunctionTypeInfo>()
         scores := new List<int>()
         comparisonsByCandidate := new List<SyntheticArgumentComparison?[]>()
+        pool := CandidatesForWrittenTypeArguments(candidates, call)
 
         index := 0
-        while index < candidates.Count {
-            candidate := candidates[index]
+        while index < pool.Count {
+            candidate := pool[index]
             index = index + 1
 
             score := GetCallMatchScore(candidate, call, argTypes, receiverType)
@@ -153,7 +162,7 @@ class AnalyzerSyntheticCallWalk {
             column := 0
             while column < count {
                 if row != column {
-                    comparisons[row * count + column] = CompareNSharpCandidates(applicable[row], applicable[column], scores[row], scores[column], comparisonsByCandidate[row], comparisonsByCandidate[column], call, argTypes, receiverType)
+                    comparisons[row * count + column] = CompareNSharpCandidates(applicable[row], applicable[column], scores[row], scores[column], comparisonsByCandidate[row], comparisonsByCandidate[column], call, argTypes)
                 }
 
                 column = column + 1
@@ -175,12 +184,44 @@ class AnalyzerSyntheticCallWalk {
         return bestFunction
     }
 
+    // A CALL THAT WRITES ITS TYPE ARGUMENTS NAMES ONLY THE OVERLOADS DECLARING THAT MANY TYPE
+    // PARAMETERS (ECMA-334 §12.6.4.2: a candidate's type parameter count must equal the written list's
+    // length). `m<int>(2)` against `func m<T>(x: T)` and `func m(x: int)` has exactly one candidate,
+    // the generic one; without this filter the non-generic overload stayed in the group, won the
+    // tie-break a non-generic member wins, and was then reported as "not generic". When NO overload
+    // declares that many, the whole group is kept, so the chosen one's NL207 still names the mismatch.
+    static func CandidatesForWrittenTypeArguments(candidates: IReadOnlyList<FunctionTypeInfo>, call: CallExpression): IReadOnlyList<FunctionTypeInfo> {
+        writtenTypeArguments := call.TypeArguments
+        if writtenTypeArguments == null || writtenTypeArguments.Count == 0 {
+            return candidates
+        }
+
+        matching := new List<FunctionTypeInfo>()
+        for candidate in candidates {
+            declaredCount := 0
+            typeParameters := candidate.TypeParameters
+            if typeParameters != null {
+                declaredCount = typeParameters.Count
+            }
+
+            if declaredCount == writtenTypeArguments.Count {
+                matching.Add(candidate)
+            }
+        }
+
+        if matching.Count == 0 {
+            return candidates
+        }
+
+        return matching
+    }
+
     // THE SOURCE WORLD'S "BETTER FUNCTION MEMBER", answered by supplying this world's conversion
     // oracle — `AnalyzerAssignability` over `TypeInfo` — to `AnalyzerOverloadSpecificity`.
     //
     // The score decides first for the same reason it does in the reflected world: it is the
     // applicability ladder, and specificity separates the candidates it rated the same.
-    func CompareNSharpCandidates(left: FunctionTypeInfo, right: FunctionTypeInfo, leftScore: int, rightScore: int, leftComparisons: SyntheticArgumentComparison?[], rightComparisons: SyntheticArgumentComparison?[], call: CallExpression, argTypes: IReadOnlyList<TypeInfo>, receiverType: TypeInfo?): int {
+    func CompareNSharpCandidates(left: FunctionTypeInfo, right: FunctionTypeInfo, leftScore: int, rightScore: int, leftComparisons: SyntheticArgumentComparison?[], rightComparisons: SyntheticArgumentComparison?[], call: CallExpression, argTypes: IReadOnlyList<TypeInfo>): int {
         if leftScore != rightScore {
             if leftScore > rightScore {
                 return AnalyzerOverloadSpecificity.LeftIsBetter
@@ -242,29 +283,6 @@ class AnalyzerSyntheticCallWalk {
                 )
                 if directionPreference != AnalyzerOverloadSpecificity.NeitherIsBetter {
                     verdicts.Add(directionPreference)
-                }
-            }
-        }
-
-        // A receiver-style invocation supplies its receiver as argument zero for overload
-        // resolution even though it is absent from the written argument list. Compare those
-        // conversions alongside explicit arguments so a receiver convertible to both Base and
-        // Derived selects Derived, exactly as an ordinary extension call does.
-        if receiverType != null && AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(left, call) > 0 && AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(right, call) > 0 {
-            leftParameters := left.ParameterTypes
-            rightParameters := right.ParameterTypes
-            if leftParameters != null && rightParameters != null && leftParameters.Count > 0 && rightParameters.Count > 0 {
-                leftBindings := InferGenericBindings(left, call, argTypes, receiverType)
-                rightBindings := InferGenericBindings(right, call, argTypes, receiverType)
-                leftReceiverType := AnalyzerSyntheticCallFacts.ApplyGenericBindings(leftParameters[0], leftBindings, NullabilityGenericSubstitution.LiftedTypeParameterNames(left.GenericConstraints))
-                rightReceiverType := AnalyzerSyntheticCallFacts.ApplyGenericBindings(rightParameters[0], rightBindings, NullabilityGenericSubstitution.LiftedTypeParameterNames(right.GenericConstraints))
-                if !BuiltInTypes.IsUnknown(receiverType) && !BuiltInTypes.IsUnknown(leftReceiverType) && !BuiltInTypes.IsUnknown(rightReceiverType) {
-                    verdicts.Add(AnalyzerOverloadSpecificity.CompareConversionTargets(
-                        TypeInfoIdentityFacts.AreEqual(leftReceiverType, receiverType),
-                        TypeInfoIdentityFacts.AreEqual(rightReceiverType, receiverType),
-                        assignability.IsAssignable(rightReceiverType, leftReceiverType),
-                        assignability.IsAssignable(leftReceiverType, rightReceiverType)
-                    ))
                 }
             }
         }
@@ -337,7 +355,9 @@ class AnalyzerSyntheticCallWalk {
     // placement could not fill, or one the comparison declares carries no information, is left null
     // and the rule asks nothing about it.
     func GetCallArgumentComparisons(functionType: FunctionTypeInfo, call: CallExpression, argTypes: IReadOnlyList<TypeInfo>, receiverType: TypeInfo?): SyntheticArgumentComparison?[] {
-        comparisons := new SyntheticArgumentComparison?[](call.Arguments.Count)
+        // The LAST slot is the receiver of a receiver-style call: it is an argument like any other
+        // to the better-member rule, it just was not written inside the parentheses.
+        comparisons := new SyntheticArgumentComparison?[](call.Arguments.Count + 1)
         parameterIndexByArgument: int[] = new int[0]
         if !TryGetScoringPlacement(functionType, call, argTypes, out parameterIndexByArgument) {
             return comparisons
@@ -352,6 +372,7 @@ class AnalyzerSyntheticCallWalk {
         parameterStartIndex := AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call)
         paramsParameterIndex := AnalyzerOverloadFacts.GetSyntheticParamsParameterIndex(functionType, expectedCount)
         genericBindings := InferGenericBindings(functionType, call, argTypes, receiverType)
+        comparisons[call.Arguments.Count] = ReceiverComparison(functionType, parameterStartIndex, receiverType, genericBindings)
 
         argumentIndex := 0
         while argumentIndex < call.Arguments.Count {
@@ -369,6 +390,18 @@ class AnalyzerSyntheticCallWalk {
         }
 
         return comparisons
+    }
+
+    // The receiver of a receiver-style call against the candidate's `this` parameter, with the
+    // call's generic bindings applied, or null when the call has no receiver or its type is unknown.
+    static func ReceiverComparison(functionType: FunctionTypeInfo, parameterStartIndex: int, receiverType: TypeInfo?, genericBindings: Dictionary<string, TypeInfo>?): SyntheticArgumentComparison? {
+        parameterTypes := functionType.ParameterTypes
+        if parameterStartIndex <= 0 || receiverType == null || parameterTypes == null || parameterTypes.Count == 0 {
+            return null
+        }
+
+        expected := AnalyzerSyntheticCallFacts.ApplyGenericBindings(parameterTypes[0], genericBindings, NullabilityGenericSubstitution.LiftedTypeParameterNames(functionType.GenericConstraints))
+        return new SyntheticArgumentComparison(true, expected, receiverType)
     }
 
     // HOW WELL ONE CANDIDATE MATCHES, or -1 when it does not apply at all. Zero is a real score —
@@ -393,6 +426,17 @@ class AnalyzerSyntheticCallWalk {
         parameterStartIndex := AnalyzerOverloadFacts.GetSyntheticParameterStartIndex(functionType, call)
         paramsParameterIndex := AnalyzerOverloadFacts.GetSyntheticParamsParameterIndex(functionType, expectedCount)
         genericBindings := InferGenericBindings(functionType, call, argTypes, receiverType)
+
+        // A RECEIVER THE `this` PARAMETER CANNOT TAKE makes the candidate inapplicable, exactly as a
+        // written argument would.
+        receiverComparison := ReceiverComparison(functionType, parameterStartIndex, receiverType, genericBindings)
+        if receiverComparison != null {
+            receiverExpected := receiverComparison.ExpectedType
+            receiverArgument := receiverComparison.ArgumentType
+            if receiverExpected != null && receiverArgument != null && !BuiltInTypes.IsUnknown(receiverExpected) && !BuiltInTypes.IsUnknown(receiverArgument) && !assignability.IsAssignable(receiverExpected, receiverArgument) {
+                return -1
+            }
+        }
 
         score := 0
         argumentIndex := 0

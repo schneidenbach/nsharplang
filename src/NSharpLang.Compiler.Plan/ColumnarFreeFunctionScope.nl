@@ -248,8 +248,12 @@ class ColumnarFreeFunctionScope {
             return false
         }
 
+        // A member method is never a free function. A SOURCE EXTENSION is one, but the analyzer stamps
+        // it with the type whose body the call is written in (`n.tag()` inside `class C` carries `C`),
+        // so a receiver-style signature is matched by its declaration site alone — the file, line and
+        // column below, which only one free function can occupy.
         function := selected as FunctionTypeInfo
-        if function == null || function.SourceName == null || function.SourceContainingType != null || function.SourceLine <= 0 || function.SourceColumn <= 0 {
+        if function == null || function.SourceName == null || (function.SourceContainingType != null && !function.SourceHasReceiverParameter) || function.SourceLine <= 0 || function.SourceColumn <= 0 {
             return false
         }
 

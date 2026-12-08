@@ -4184,10 +4184,12 @@ class ColumnarIteratorBodyPlanner {
         previousNodes := emit.ExpressionNodes
         previousSource := emit.ExpressionSource
         previousSourceOffset := emit.ExpressionSourceOffset
+        previousSiblingOffset := bindings.SiblingSourceOffset
         bindings.IteratorMoveNextEmitter = emit.IsAsync ? emit : null
         emit.ExpressionNodes = nodes
         emit.ExpressionSource = source
         emit.ExpressionSourceOffset = sourceOffset
+        bindings.SiblingSourceOffset = sourceOffset
         try {
             parentFragment := -1
             if emit.Plan.OpenFragmentCount > 0 {
@@ -4199,6 +4201,7 @@ class ColumnarIteratorBodyPlanner {
             emit.ExpressionNodes = previousNodes
             emit.ExpressionSource = previousSource
             emit.ExpressionSourceOffset = previousSourceOffset
+            bindings.SiblingSourceOffset = previousSiblingOffset
         }
     }
 

@@ -8,6 +8,7 @@ class ColumnarInterpolationPart {
     IsHole: bool
     Text: string
     Format: string?
+    // A hole's expression start in the literal, or -1 for text.
     SourceOffset: int
 }
 
@@ -140,7 +141,7 @@ class ColumnarInterpolationSplitter {
                 }
 
                 if text.Length > 0 {
-                    partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 0, text.ToString(), "", 0, i)
+                    partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 0, text.ToString(), "", 0, -1)
                     if partCount < 0 {
                         return -1
                     }
@@ -187,7 +188,7 @@ class ColumnarInterpolationSplitter {
         }
 
         if text.Length > 0 {
-            partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 0, text.ToString(), "", 0, end)
+            partCount = EmitColumnarInterpolatedStringPart(outKinds, outTexts, outFormats, outFormatFlags, outSourceOffsets, partCount, 0, text.ToString(), "", 0, -1)
             if partCount < 0 {
                 return -1
             }
@@ -398,7 +399,8 @@ class ColumnarInterpolationSplitter {
             }
         }
 
-        if length > 4 && literal[start + length - 1] == ')' {
+        // `f(x)` -- four characters -- is the shortest one-argument call.
+        if length >= 4 && literal[start + length - 1] == ')' {
             openParen := -1
             i := 0
             while i < length {

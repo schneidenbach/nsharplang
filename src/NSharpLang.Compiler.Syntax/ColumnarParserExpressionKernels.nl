@@ -2354,7 +2354,7 @@ func ParseRangeExpressionNode(tokens: ParserTokenTable, count: int, st: ParserSt
         return -1
     }
 
-    if st.Pos < count && tokens.Kinds[st.Pos] == 125 {
+    if st.Pos < count && tokens.Kinds[st.Pos] == 125 && !ParserTokenBeginsLine(tokens, st.Pos) {
         dotDotStart := tokens.Starts[st.Pos]
         dotDotLength := tokens.ValueLengths[st.Pos]
         st.Pos = st.Pos + 1
@@ -2448,7 +2448,7 @@ func ParseBinaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserS
     // TYPE-kernel subtree (name scans walk child 0 ONLY -- type kinds collide with expression kinds).
     // IsExpression -> kind 46, AsExpression -> kind 47. Non-chaining (a second is/as after refuses
     // naturally: the bool/result re-enters the climber and 47/48 have no precedence).
-    if st.Pos < count && (tokens.Kinds[st.Pos] == 47 || tokens.Kinds[st.Pos] == 48) {
+    if st.Pos < count && (tokens.Kinds[st.Pos] == 47 || tokens.Kinds[st.Pos] == 48) && !ParserTokenBeginsLine(tokens, st.Pos) {
         isAsKind := 46
         if tokens.Kinds[st.Pos] == 48 {
             isAsKind = 47
@@ -2496,8 +2496,10 @@ func ParseBinaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserS
             opKind = tokens.Kinds[st.Pos]
         }
 
+        // An infix operator that opens a line opens a statement — the recovery parser's
+        // `CheckInfixOperator`, for the same documented continuation rule.
         prec := BinaryOpPrecedence(opKind)
-        if prec == 0 || prec < minPrec {
+        if prec == 0 || prec < minPrec || ParserTokenBeginsLine(tokens, st.Pos) {
             keepGoing = false
         } else {
             opStart := tokens.Starts[st.Pos]
