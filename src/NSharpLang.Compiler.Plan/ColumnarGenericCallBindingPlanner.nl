@@ -74,6 +74,23 @@ class ColumnarGenericCallBindingPlanner {
         return ColumnarTypeEquivalenceFacts.TypesEquivalent(declared, actual)
     }
 
+    // The same unification, plus C#'s lower-bound inference from a plain value type `U` to a `V1?`
+    // parameter: it is an inference from `U` to `V1`, and the argument then converts to `Nullable<U>`.
+    // Only a caller that emits each argument AGAINST its substituted parameter type may use it, since
+    // that emission is what performs the conversion; `SameOptional(1, absent)` over
+    // `func SameOptional<T>(a: T?, b: T?) where T : struct` passed analysis and declined at emit.
+    static func TryUnifyGenericCallArgumentLiftingToNullable(
+        typeParams: Type[],
+        binding: Type[],
+        declared: Type,
+        actual: Type
+    ): bool {
+        if declared.IsGenericType && !declared.IsGenericTypeDefinition && ColumnarNullableMetadata.IsNullableValueTypeShape(declared.GetGenericTypeDefinition()) && actual != null && actual.IsValueType && !ColumnarNullableMetadata.IsNullableValueTypeShape(actual) {
+            return TryUnifyGenericCallArgument(typeParams, binding, declared.GetGenericArguments()[0], actual)
+        }
+        return TryUnifyGenericCallArgument(typeParams, binding, declared, actual)
+    }
+
     static func TryUnifyGenericContainer(
         typeParams: Type[],
         binding: Type[],

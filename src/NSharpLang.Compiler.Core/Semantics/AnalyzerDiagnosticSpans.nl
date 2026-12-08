@@ -72,6 +72,10 @@ class AnalyzerDiagnosticSpanFacts {
         return new DiagnosticSpan(expression.Line, expression.Column, Math.Max(1, BinaryOperatorTextLength(expression)))
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-prop-of-call); this spelling waits only on the
+    // pinned seed and can be collapsed to `Only().Severity`, `Make().Length` (S-length-of-call) at the next
+    // reseed.
+    //
     // Bound to a local first: a property read chained onto a call result is off the .nl surface.
     static func BinaryOperatorTextLength(expression: BinaryExpression): int {
         text := OperatorFacts.GetBinaryText(expression.Operator)

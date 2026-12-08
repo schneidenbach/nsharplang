@@ -16,10 +16,10 @@ class ColumnarRangeIndexPlanner {
     // N# gates syntax/type shape before allocating bindings or resolving any reflection handle.
     static func TryEmitFromFacts(nodes: ColumnarNodeTable, source: string, node: int, parameterOrdinals: Dictionary<string, int>, parameterTypes: Dictionary<string, Type>, locals: Dictionary<string, LocalBuilder>, enums: Dictionary<string, ColumnarEnumDef>, liftedLocals: Dictionary<string, (Box: LocalBuilder, ValueType: Type)>, boxedCaptures: Dictionary<string, (BoxField: FieldInfo, ValueType: Type)>?, currentInstance: ColumnarStructDef?, enclosingTypeDefinition: ColumnarStructDef?, sourceTypeDefinitions: IEnumerable<ColumnarStructDef>, sourceUnionDefinitions: IEnumerable<ColumnarUnionDef>, tupleNames: Dictionary<string, string[]>, labeledTypes: Dictionary<string, string>, enclosingNames: IEnumerable<string>, siblingNames: IEnumerable<string>, visibleLocalFunctionNames: IEnumerable<string>, plan: ColumnarCodePlan, il: ILGenerator, out nsharpOwned: bool, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
         typeParameters := new Dictionary<string, Type>(StringComparer.Ordinal)
-        return TryEmitFromFacts(nodes, source, node, parameterOrdinals, parameterTypes, locals, enums, liftedLocals, boxedCaptures, currentInstance, enclosingTypeDefinition, sourceTypeDefinitions, sourceUnionDefinitions, tupleNames, labeledTypes, enclosingNames, siblingNames, visibleLocalFunctionNames, typeParameters, new Dictionary<string, Type>(StringComparer.Ordinal), false, new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal), plan, il, out nsharpOwned, out legacyWholeSubtreePlanning, out resultType, null, null)
+        return TryEmitFromFacts(nodes, source, node, parameterOrdinals, parameterTypes, locals, enums, liftedLocals, boxedCaptures, currentInstance, enclosingTypeDefinition, sourceTypeDefinitions, sourceUnionDefinitions, tupleNames, labeledTypes, enclosingNames, siblingNames, visibleLocalFunctionNames, typeParameters, new Dictionary<string, Type>(StringComparer.Ordinal), false, new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal), plan, il, out nsharpOwned, out legacyWholeSubtreePlanning, out resultType, null, null, null)
     }
 
-    static func TryEmitFromFacts(nodes: ColumnarNodeTable, source: string, node: int, parameterOrdinals: Dictionary<string, int>, parameterTypes: Dictionary<string, Type>, locals: Dictionary<string, LocalBuilder>, enums: Dictionary<string, ColumnarEnumDef>, liftedLocals: Dictionary<string, (Box: LocalBuilder, ValueType: Type)>, boxedCaptures: Dictionary<string, (BoxField: FieldInfo, ValueType: Type)>?, currentInstance: ColumnarStructDef?, enclosingTypeDefinition: ColumnarStructDef?, sourceTypeDefinitions: IEnumerable<ColumnarStructDef>, sourceUnionDefinitions: IEnumerable<ColumnarUnionDef>, tupleNames: Dictionary<string, string[]>, labeledTypes: Dictionary<string, string>, enclosingNames: IEnumerable<string>, siblingNames: IEnumerable<string>, visibleLocalFunctionNames: IEnumerable<string>, typeParameters: Dictionary<string, Type>, exactSourceTypes: Dictionary<string, Type>, overflowCheckingEnabled: bool, siblingCallables: Dictionary<string, ColumnarSiblingCallFacts>, plan: ColumnarCodePlan, il: ILGenerator, out nsharpOwned: bool, out legacyWholeSubtreePlanning: bool, out resultType: Type, structuralTypeReferences: ColumnarStructuralTypeReferenceTable? = null, modifiedMemberReferences: ColumnarModifiedMemberReferenceLedger? = null): bool {
+    static func TryEmitFromFacts(nodes: ColumnarNodeTable, source: string, node: int, parameterOrdinals: Dictionary<string, int>, parameterTypes: Dictionary<string, Type>, locals: Dictionary<string, LocalBuilder>, enums: Dictionary<string, ColumnarEnumDef>, liftedLocals: Dictionary<string, (Box: LocalBuilder, ValueType: Type)>, boxedCaptures: Dictionary<string, (BoxField: FieldInfo, ValueType: Type)>?, currentInstance: ColumnarStructDef?, enclosingTypeDefinition: ColumnarStructDef?, sourceTypeDefinitions: IEnumerable<ColumnarStructDef>, sourceUnionDefinitions: IEnumerable<ColumnarUnionDef>, tupleNames: Dictionary<string, string[]>, labeledTypes: Dictionary<string, string>, enclosingNames: IEnumerable<string>, siblingNames: IEnumerable<string>, visibleLocalFunctionNames: IEnumerable<string>, typeParameters: Dictionary<string, Type>, exactSourceTypes: Dictionary<string, Type>, overflowCheckingEnabled: bool, siblingCallables: Dictionary<string, ColumnarSiblingCallFacts>, plan: ColumnarCodePlan, il: ILGenerator, out nsharpOwned: bool, out legacyWholeSubtreePlanning: bool, out resultType: Type, structuralTypeReferences: ColumnarStructuralTypeReferenceTable? = null, modifiedMemberReferences: ColumnarModifiedMemberReferenceLedger? = null, indexedTupleNames: Dictionary<LocalBuilder, string[]>? = null): bool {
         ValidateFacadeRootInputs(nodes, source, node, plan)
         nsharpOwned = false
         legacyWholeSubtreePlanning = false
@@ -30,6 +30,7 @@ class ColumnarRangeIndexPlanner {
         }
 
         bindings := ColumnarFragmentBindings.FromRawFacts(parameterOrdinals, parameterTypes, locals, enums, liftedLocals, boxedCaptures, currentInstance, sourceTypeDefinitions, sourceUnionDefinitions, tupleNames, labeledTypes, enclosingNames, siblingNames, visibleLocalFunctionNames, typeParameters, structuralTypeReferences)
+        bindings.IndexedTupleNames = indexedTupleNames
         bindings.ExactSourceTypes = exactSourceTypes
         bindings.OverflowCheckingEnabled = overflowCheckingEnabled
         if siblingCallables != null {
@@ -93,10 +94,10 @@ class ColumnarRangeIndexPlanner {
 
     static func TryGetTypeFromFacts(nodes: ColumnarNodeTable, source: string, node: int, parameterOrdinals: Dictionary<string, int>, parameterTypes: Dictionary<string, Type>, locals: Dictionary<string, LocalBuilder>, enums: Dictionary<string, ColumnarEnumDef>, liftedLocals: Dictionary<string, (Box: LocalBuilder, ValueType: Type)>, boxedCaptures: Dictionary<string, (BoxField: FieldInfo, ValueType: Type)>?, currentInstance: ColumnarStructDef?, enclosingTypeDefinition: ColumnarStructDef?, sourceTypeDefinitions: IEnumerable<ColumnarStructDef>, sourceUnionDefinitions: IEnumerable<ColumnarUnionDef>, tupleNames: Dictionary<string, string[]>, labeledTypes: Dictionary<string, string>, enclosingNames: IEnumerable<string>, siblingNames: IEnumerable<string>, visibleLocalFunctionNames: IEnumerable<string>, plan: ColumnarCodePlan, out nsharpOwned: bool, out legacyWholeSubtreePlanning: bool, out resultType: Type): bool {
         typeParameters := new Dictionary<string, Type>(StringComparer.Ordinal)
-        return TryGetTypeFromFacts(nodes, source, node, parameterOrdinals, parameterTypes, locals, enums, liftedLocals, boxedCaptures, currentInstance, enclosingTypeDefinition, sourceTypeDefinitions, sourceUnionDefinitions, tupleNames, labeledTypes, enclosingNames, siblingNames, visibleLocalFunctionNames, typeParameters, new Dictionary<string, Type>(StringComparer.Ordinal), false, new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal), plan, out nsharpOwned, out legacyWholeSubtreePlanning, out resultType, null)
+        return TryGetTypeFromFacts(nodes, source, node, parameterOrdinals, parameterTypes, locals, enums, liftedLocals, boxedCaptures, currentInstance, enclosingTypeDefinition, sourceTypeDefinitions, sourceUnionDefinitions, tupleNames, labeledTypes, enclosingNames, siblingNames, visibleLocalFunctionNames, typeParameters, new Dictionary<string, Type>(StringComparer.Ordinal), false, new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal), plan, out nsharpOwned, out legacyWholeSubtreePlanning, out resultType, null, null)
     }
 
-    static func TryGetTypeFromFacts(nodes: ColumnarNodeTable, source: string, node: int, parameterOrdinals: Dictionary<string, int>, parameterTypes: Dictionary<string, Type>, locals: Dictionary<string, LocalBuilder>, enums: Dictionary<string, ColumnarEnumDef>, liftedLocals: Dictionary<string, (Box: LocalBuilder, ValueType: Type)>, boxedCaptures: Dictionary<string, (BoxField: FieldInfo, ValueType: Type)>?, currentInstance: ColumnarStructDef?, enclosingTypeDefinition: ColumnarStructDef?, sourceTypeDefinitions: IEnumerable<ColumnarStructDef>, sourceUnionDefinitions: IEnumerable<ColumnarUnionDef>, tupleNames: Dictionary<string, string[]>, labeledTypes: Dictionary<string, string>, enclosingNames: IEnumerable<string>, siblingNames: IEnumerable<string>, visibleLocalFunctionNames: IEnumerable<string>, typeParameters: Dictionary<string, Type>, exactSourceTypes: Dictionary<string, Type>, overflowCheckingEnabled: bool, siblingCallables: Dictionary<string, ColumnarSiblingCallFacts>, plan: ColumnarCodePlan, out nsharpOwned: bool, out legacyWholeSubtreePlanning: bool, out resultType: Type, structuralTypeReferences: ColumnarStructuralTypeReferenceTable? = null): bool {
+    static func TryGetTypeFromFacts(nodes: ColumnarNodeTable, source: string, node: int, parameterOrdinals: Dictionary<string, int>, parameterTypes: Dictionary<string, Type>, locals: Dictionary<string, LocalBuilder>, enums: Dictionary<string, ColumnarEnumDef>, liftedLocals: Dictionary<string, (Box: LocalBuilder, ValueType: Type)>, boxedCaptures: Dictionary<string, (BoxField: FieldInfo, ValueType: Type)>?, currentInstance: ColumnarStructDef?, enclosingTypeDefinition: ColumnarStructDef?, sourceTypeDefinitions: IEnumerable<ColumnarStructDef>, sourceUnionDefinitions: IEnumerable<ColumnarUnionDef>, tupleNames: Dictionary<string, string[]>, labeledTypes: Dictionary<string, string>, enclosingNames: IEnumerable<string>, siblingNames: IEnumerable<string>, visibleLocalFunctionNames: IEnumerable<string>, typeParameters: Dictionary<string, Type>, exactSourceTypes: Dictionary<string, Type>, overflowCheckingEnabled: bool, siblingCallables: Dictionary<string, ColumnarSiblingCallFacts>, plan: ColumnarCodePlan, out nsharpOwned: bool, out legacyWholeSubtreePlanning: bool, out resultType: Type, structuralTypeReferences: ColumnarStructuralTypeReferenceTable? = null, indexedTupleNames: Dictionary<LocalBuilder, string[]>? = null): bool {
         ValidateFacadeRootInputs(nodes, source, node, plan)
         nsharpOwned = false
         legacyWholeSubtreePlanning = false
@@ -107,6 +108,7 @@ class ColumnarRangeIndexPlanner {
         }
 
         bindings := ColumnarFragmentBindings.FromRawFacts(parameterOrdinals, parameterTypes, locals, enums, liftedLocals, boxedCaptures, currentInstance, sourceTypeDefinitions, sourceUnionDefinitions, tupleNames, labeledTypes, enclosingNames, siblingNames, visibleLocalFunctionNames, typeParameters, structuralTypeReferences)
+        bindings.IndexedTupleNames = indexedTupleNames
         bindings.ExactSourceTypes = exactSourceTypes
         bindings.OverflowCheckingEnabled = overflowCheckingEnabled
         if siblingCallables != null {
@@ -216,7 +218,7 @@ class ColumnarRangeIndexPlanner {
             return plan.Status
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -434,13 +436,55 @@ class ColumnarRangeIndexPlanner {
     static func TryAppendPlannableValueCore(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, allowPrimitiveBinary: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
-        if depth > 200 {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
+        }
+
+        // INSIDE A TYPE-DISCOVERY SCRATCH, A NESTED VALUE ALREADY TYPED UNDER THE SAME INPUTS IS NOT
+        // APPENDED AGAIN. The scratch types a receiver or an argument only after the same binding set
+        // typed that value's own receiver or argument, and appending the whole subtree here repeated
+        // that work at every enclosing level: one scratch per link, each as long as the chain below it
+        // (#438, #439). The value is loaded as a typed stand-in instead.
+        if parentFragment >= 0 && plan.HasNestedValueFrame() {
+            let discovered: ColumnarValueTypeDiscovery? = null
+            if ColumnarDirectCallPlanner.TryGetDiscoveredValueType(nodes, source, node, bindings, depth, allowPrimitiveBinary, plan.IsMethodBodySchema(), out discovered) && discovered != null {
+                standInNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
+                if standInNode >= 0 && standInNode < nodes.Kinds.Length {
+                    standInFragment := plan.BeginFragment(parentFragment, nodes.Kind(standInNode), standInNode)
+                    plan.AppendTypedStandIn(discovered.ResultType)
+                    plan.CompleteFragment(standInFragment, discovered.ResultType)
+                    resultType = discovered.ResultType
+                    nestedOwnership = discovered.Ownership
+                    return true
+                }
+            }
         }
 
         node = ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
         if node < 0 || node >= nodes.Kinds.Length {
             return false
+        }
+
+        // `checked(expr)` / `unchecked(expr)` in a VALUE position: the method-body door's
+        // `TryAppendCheckedContext`, for every nested position — flip the one overflow flag the
+        // arithmetic owner reads, plan the child through this same dispatcher, put the flag back. Like
+        // parentheses it adds no rows of its own, so it opens no fragment: a fragment spanning exactly
+        // its one child's rows is an invalid payload.
+        if nodes.Kind(node) == ColumnarExpressionNodeKind.CheckedContextExpression {
+            if nodes.ChildCount(node) != 1 || nodes.ValueStart(node) < 0 || nodes.ValueLengths[node] <= 0 || nodes.ValueStart(node) + nodes.ValueLengths[node] > source.Length {
+                return false
+            }
+            keyword := nodes.Text(source, node)
+            if keyword != "checked" && keyword != "unchecked" {
+                return false
+            }
+            previousChecking := bindings.OverflowCheckingEnabled
+            bindings.OverflowCheckingEnabled = keyword == "checked"
+            try {
+                return TryAppendPlannableValueCore(nodes, source, nodes.Child(node, 0), bindings, handles, plan, parentFragment, depth + 1, allowPrimitiveBinary, out resultType, out nestedOwnership)
+            } finally {
+                bindings.OverflowCheckingEnabled = previousChecking
+            }
         }
 
         checkpoint := plan.CreateCheckpoint()
@@ -554,6 +598,8 @@ class ColumnarRangeIndexPlanner {
             if !planned {
                 planned = TryPlanFromEnd(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
             }
+        } else if kind == ColumnarExpressionNodeKind.CastExpression && IsTypelessCastOperand(nodes, node) {
+            planned = TryPlanTypelessCast(nodes, source, node, bindings, plan, out resultType)
         } else if kind == ColumnarExpressionNodeKind.CastExpression {
             planned = TryPlanNumericCast(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
         } else if kind == ColumnarExpressionNodeKind.AsExpression {
@@ -562,6 +608,8 @@ class ColumnarRangeIndexPlanner {
             planned = ColumnarMustExpressionPlanner.TryAppend(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
         } else if kind == ColumnarExpressionNodeKind.RangeExpression {
             planned = TryPlanRange(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
+        } else if kind == ColumnarExpressionNodeKind.TupleExpression {
+            planned = ColumnarTupleLiteralPlanner.TryAppend(nodes, source, node, bindings, handles, plan, fragment, depth, out resultType)
         } else if kind == ColumnarExpressionNodeKind.TernaryExpression {
             planned = ColumnarConditionalPlanner.TryPlanTernary(nodes, source, node, bindings, handles, plan, fragment, depth, out resultType, out nestedOwnership)
         } else if kind == ColumnarExpressionNodeKind.IndexAccessExpression {
@@ -599,7 +647,20 @@ class ColumnarRangeIndexPlanner {
             return false
         }
         selected := ColumnarIteratorBodyPlanner.SelectedAwaitablePatternForNode(emitter, awaitNode)
-        if selected == null || !ColumnarIteratorBodyPlanner.TryResolveAwaitPatternType(emitter, selected.ResultType, out resultType) || resultType == null || resultType.IsByRef || resultType.IsPointer {
+        if selected == null {
+            return false
+        }
+        if !ColumnarIteratorBodyPlanner.TryResolveAwaitPatternType(emitter, selected.ResultType, out resultType) {
+            // A source result's short name may not identify its emitted type. The selected
+            // GetResult handle carries that identity without looking up the short name again.
+            found := false
+            binding: AwaitablePatternBinding? = null
+            if !ColumnarIteratorBodyPlanner.TryBindSharedAwaitablePatternForEmit(emitter, awaitNode, awaitableType, out found, out binding) || binding == null {
+                return false
+            }
+            resultType = ColumnarIteratorBodyPlanner.AwaitPatternReturnType(binding.AwaiterType, binding.GetResult)
+        }
+        if resultType == null || resultType.IsByRef || resultType.IsPointer {
             return false
         }
         awaitableLocal := plan.DeclarePlanLocal(plan.AddType(awaitableType))
@@ -743,6 +804,12 @@ class ColumnarRangeIndexPlanner {
             return false
         }
 
+        // A checked conversion that can lose the value is `conv.ovf.*`, which this table does not
+        // model: it stays with the emitter's cast owner, which selects it by source signedness.
+        if bindings != null && bindings.OverflowCheckingEnabled && ColumnarNumericFacts.CheckedConversionCanOverflow(operandType, targetType) {
+            return false
+        }
+
         // RULING (task 006, family f): a non-literal cast of an exact int/uint source, or of a known
         // int-backed enum source, to int/uint is an i4-slot reinterpretation the legacy case-16 arm
         // emits as a NO-OP (enum->int and int<->uint share the Int32 stack slot). A no-op would seal
@@ -778,15 +845,19 @@ class ColumnarRangeIndexPlanner {
 
         // The legacy target-driven opcode table. A non-identity ushort target shares conv.u2 with
         // char but the validation stack models conv.u2 as char, so that form stays legacy-owned.
+        // The SOURCE's signedness selects too (`ColumnarNumericFacts`): a uint/ulong is read as
+        // unsigned before it becomes floating, and a uint widens to 64 bits by zero extension.
+        if ColumnarNumericFacts.NeedsUnsignedToFloating(operandType, targetType) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+        }
         if targetType == typeof(double) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
         } else if targetType == typeof(float) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
-        } else if targetType == typeof(long) {
-            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
-        } else if targetType == typeof(ulong) {
-            // N# unchecked: int sign-extends, uint zero-extends — exactly the legacy selection.
-            if operandType == typeof(uint) {
+        } else if targetType == typeof(long) || targetType == typeof(ulong) {
+            // N# unchecked: a signed source sign-extends, a uint zero-extends, and a floating
+            // source converts to ulong as an unsigned magnitude.
+            if ColumnarNumericFacts.ConvertsToInt64Unsigned(operandType, targetType) {
                 plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
             } else {
                 plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
@@ -814,6 +885,56 @@ class ColumnarRangeIndexPlanner {
 
         resultType = targetType
         return true
+    }
+
+    // `(T?)null` / `(T)default`: the operand is a typeless literal, so the cast IS its type, exactly as C#
+    // reads it. The literal is written directly AS the target type: the null reference for a reference
+    // type (or a type parameter constrained to one), and the all-zero value otherwise.
+    static func IsTypelessCastOperand(nodes: ColumnarNodeTable, node: int): bool {
+        if nodes.ChildCount(node) != 2 {
+            return false
+        }
+        operandNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(node, 1))
+        if operandNode < 0 || operandNode >= nodes.Kinds.Length {
+            return false
+        }
+        operandKind := nodes.Kind(operandNode)
+        return operandKind == ColumnarExpressionNodeKind.NullLiteralExpression || (operandKind == ColumnarExpressionNodeKind.DefaultExpression && nodes.ChildCount(operandNode) == 0)
+    }
+
+    static func TryPlanTypelessCast(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
+        resultType = typeof(int)
+        canonical := ""
+        if !ColumnarTypeOfPlanner.TryBuildTypeCanonical(nodes, source, nodes.Child(node, 0), 0, out canonical) {
+            return false
+        }
+        targetType := typeof(object)
+        if !ColumnarConstructionPlanner.TryResolveExactType(nodes, canonical, bindings, out targetType) || targetType == null || targetType.IsByRef || targetType.IsPointer || ColumnarCodePlanExecutor.IsVoidType(targetType) {
+            return false
+        }
+        operandNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(node, 1))
+        isNull := nodes.Kind(operandNode) == ColumnarExpressionNodeKind.NullLiteralExpression
+        // A reference-constrained parameter's default value is null. Use the typed local
+        // emitted by AppendDefaultValue, so the verification stack sees an exact T.
+        if isNull && !ColumnarNullableArgumentLowering.CanAdoptNull(targetType) && !IsReferenceConstrainedCastTarget(targetType) {
+            return false
+        }
+        if !ColumnarNullableArgumentLowering.AppendDefaultValue(plan, targetType) {
+            return false
+        }
+        resultType = targetType
+        return true
+    }
+
+    static func IsReferenceConstrainedCastTarget(targetType: Type): bool {
+        if !targetType.IsGenericParameter {
+            return false
+        }
+        try {
+            return ColumnarRuntimeGenericMethodResolver.HasReferenceTypeGuarantee(targetType)
+        } catch ex: NotSupportedException {
+            return false
+        }
     }
 
     // The eleven builtin numeric cast targets the Conv-opcode table serves. decimal is excluded
@@ -1123,6 +1244,16 @@ class ColumnarRangeIndexPlanner {
     // pointer — the selector is spilled first so the written left-to-right order is the one that ran.
     static func PlanRuntimeIndexerRead(plan: ColumnarCodePlan, receiverType: Type, selectorType: Type, bindings: ColumnarFragmentBindings, out resultType: Type): bool {
         resultType = typeof(int)
+        sourceIndexer := ColumnarSourceIndexerAccess.Select(receiverType, bindings)
+        if sourceIndexer != null {
+            if receiverType.IsValueType || !ColumnarDirectCallPlanner.AppendArgumentConversion(plan, selectorType, sourceIndexer.IndexType, bindings.SourceTypeDefinitions) {
+                return false
+            }
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), plan.AddMethodWithSignature(sourceIndexer.Getter, sourceIndexer.Owner, [sourceIndexer.IndexType], sourceIndexer.ValueType, false, false))
+            resultType = sourceIndexer.ValueType
+            return true
+        }
+
         lookupType := ColumnarInheritedExternalBase.ResolveForReceiver(receiverType, bindings.SourceTypeDefinitions) ?? receiverType
         if lookupType is TypeBuilder {
             return false
@@ -1232,6 +1363,16 @@ class ColumnarRangeIndexPlanner {
             return false
         }
 
+        AppendArrayIndexOffset(plan, handles, arrayType)
+        AppendArrayElementLoad(plan, elementType)
+        resultType = elementType
+        return true
+    }
+
+    // `array, index` (a `System.Index`) on the stack becomes `array, offset`: the array is evaluated
+    // once and the offset is `index.GetOffset(array.Length)`, so `^1` names the last element. The
+    // element load (`PlanArrayIndex`) and the element ADDRESS a struct call takes share it.
+    static func AppendArrayIndexOffset(plan: ColumnarCodePlan, handles: ColumnarRangeIndexHandles, arrayType: Type) {
         indexLocal := DeclarePlanLocal(plan, typeof(Index))
         arrayLocal := DeclarePlanLocal(plan, arrayType)
         plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), indexLocal)
@@ -1243,9 +1384,6 @@ class ColumnarRangeIndexPlanner {
         plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI4())
         getOffset := plan.AddMethod(handles.IndexGetOffset)
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), getOffset)
-        AppendArrayElementLoad(plan, elementType)
-        resultType = elementType
-        return true
     }
 
     static func PlanArrayRange(plan: ColumnarCodePlan, handles: ColumnarRangeIndexHandles, arrayType: Type, out resultType: Type): bool {

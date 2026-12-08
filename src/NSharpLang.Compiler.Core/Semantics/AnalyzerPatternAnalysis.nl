@@ -612,14 +612,21 @@ class AnalyzerPatternAnalysis {
         return null
     }
 
-    // A positional pattern's elements are analysed against the scrutinee ITSELF, not against a
-    // per-position element type. That is what `Analyzer.cs` did — its own comment said so — and it is
-    // preserved verbatim; an ownership slice does not improve behaviour.
+    // A positional pattern's elements are analysed against the scrutinee's ELEMENT at the same
+    // position: `(x, 0)` over an `(int, int)` binds `x` as an `int`, so a guard `x == y` compares two
+    // ints. A scrutinee that is not a tuple of the pattern's arity has no per-position type, and its
+    // elements are analysed against the scrutinee itself, as they always were.
     func AdvancePositional(state: PatternAnalysisState, positionalPattern: PositionalPattern): PatternAnalysisRequest? {
         if state.Index < positionalPattern.Patterns.Count {
             child := positionalPattern.Patterns[state.Index]
+            elementType := state.ValueType
+            tupleType := state.ValueType as TupleTypeInfo
+            if tupleType != null && tupleType.Elements.Count == positionalPattern.Patterns.Count {
+                elementType = tupleType.Elements[state.Index].Type
+            }
+
             state.Index = state.Index + 1
-            return PatternRequest(child, state.ValueType)
+            return PatternRequest(child, elementType)
         }
 
         state.Phase = 99

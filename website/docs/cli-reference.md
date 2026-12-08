@@ -199,10 +199,12 @@ nlc completion bash > /etc/bash_completion.d/nlc
 ## Build, Test, And Publish Truth
 
 - `nlc build --release` selects the Release configuration and `bin/Release/<targetFramework>` output layout unless `--output` is provided. The direct IL backend does not have a separate optimization mode yet.
+- A library DLL built by `nlc build` uses the target framework's public assembly identities when its reference pack is available, so a C# project can reference the DLL directly.
 - `nlc build --emit-reference-assembly` writes the compiler-produced public API assembly under `nsharpref/` beside the implementation. Use it when a downstream compiler needs to bind against the library surface without loading the implementation assembly.
 - **Test files (`*.tests.nl`).** `nlc build` compiles the product only, the way `go build` ignores `_test.go`: test files are not emitted into the output assembly, and errors inside them do not fail the build. Run `nlc check` to type-check them (it reads sources and tests together) and `nlc test` to run them. `nlc fix`, `nlc lint` and `nlc format` treat test files like any other source file. A library that contains only test files has nothing to build, so `nlc build` reports [NL936](errors/NL936.md) instead of producing an empty assembly; `nlc test` still runs it. Because `nlc lint` and `nlc fix` read test files, `nlc lint` can fail on lint errors in them (for example an unused import).
 - **Conditional compilation.** `#if`/`#elif`/`#else`/`#endif` are evaluated by the compiler against the set of defined symbols; only the live branch is compiled (`#region`/`#endregion` remain organizational pass-through). `DEBUG` is defined for debug builds (`nlc run`, `nlc build`, `nlc test`) and omitted under `nlc build --release`. Project-wide symbols come from `defines:` in `project.yml`; ad-hoc symbols come from `--define <symbol>` / `-d <symbol>` (repeatable, and comma/semicolon lists are accepted). Conditions support symbols, `true`/`false`, `!`, `&&`, `||`, and parentheses, matching established preprocessor semantics. Symbol names are case-sensitive.
 - `nlc test --coverage` and `nlc test --coverage-report` are unavailable in the native test runner today. They exit 1 with a clear text error, or with the same message in the schemaVersion 1 JSON `error` field when `--json` is present.
+- When the test build fails, `nlc test --json` keeps `"error": "Test build failed."` and adds a `diagnostics` array: the build's diagnostics in the `nlc check --json` shape, so an [NL924](errors/NL924.md) internal compiler error carries its `internalError` object (stage, member, exception and stack trace). The text diagnostics still go to standard error. A run whose build succeeds has no `diagnostics` member.
 - `nlc test --timings` reports where the run spent its time: the incremental build of the project with its tests, the runner over the emitted assembly, and the whole command. Text mode prints a `Test timings:` block on standard error, where `nlc build --timings` prints its own, so standard output is unchanged; with `--json` the envelope gains a `timings` object of integer milliseconds (`buildMs`, `runMs`, `totalMs`). Without the flag neither appears, so the schemaVersion 1 envelope a caller already reads is byte-for-byte the same.
 - A failing `nlc test` run names every failed test before its summary: a `Failed tests (N):` block gives each failure's `test "…"` sentence, the generated method it lowered to, and the failure message indented beneath it. A passing run prints no block. `--json` carries the same facts per row as `displayName`, `name` and `errorMessage`.
 - `nlc test --json` result rows carry a stable vocabulary: `outcome` is exactly `passed`, `skipped` or `failed`, and `duration` is three decimal places and an `s` formatted with the invariant culture, so the envelope reads the same on every machine regardless of locale. `displayName` and `nsharpDescription` prefer the `test "…"` sentence over the generated method name.
@@ -266,6 +268,13 @@ A routed command exits with exactly the code the in-process command would have; 
 
 An unexpected exception escaping any command exits **`2`** and prints
 [NL924: internal compiler error](errors/NL924.md) to stderr. This is a bug in N#.
+An exception inside a compilation stage (parse, plan or emit) is reported as an NL924 *diagnostic*
+instead, naming the stage, the member and position being compiled and the exception; its stack trace
+is in the result's `internalError` object in `--json` output (`nlc check --json`, and the
+`diagnostics` array `nlc test --json` adds when its test build fails) and is printed in text output
+when `NSHARP_STACK_TRACE=1` is set. The same switch adds the exception's full report (type, message,
+stack, inner exceptions) to a command's one-line `... failed: <message>` error and to the
+process-boundary NL924.
 The process boundary uses the same plain diagnostic for text and JSON requests and leaves stdout
 untouched; check the exit status before treating stdout as a complete response. Ordinary errors
 handled by a command retain the exit codes and JSON envelopes documented above.

@@ -180,6 +180,16 @@ class ColumnarForeachLoopPlanner {
         }
 
         pattern := ForeachPatternFacts.FindPattern(definition)
+        if pattern != null && !RuntimeTypeShapeFacts.ContainsBuilderBoundType(collectionType) {
+            retrofitted := ForeachPatternFacts.FindTypedSequenceForObjectPattern(collectionType, pattern)
+            if retrofitted != null {
+                retrofittedPlan := PlanThroughSequenceInterface(retrofitted, definitions)
+                if retrofittedPlan != null {
+                    return retrofittedPlan
+                }
+            }
+        }
+
         if pattern != null && IsReferenceablePattern(pattern) {
             plan := BuildEnumeratorPlan(
                 RebindMember(pattern.GetEnumeratorMethod, collectionType),

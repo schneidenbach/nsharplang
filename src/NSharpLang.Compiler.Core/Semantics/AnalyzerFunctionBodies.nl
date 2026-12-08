@@ -3,6 +3,7 @@ namespace NSharpLang.Compiler
 import System
 import System.Collections.Generic
 import NSharpLang.Compiler.Ast
+import NSharpLang.Compiler.Columnar
 
 
 // THE TEN STEPS A DECLARED FUNCTION'S BODY CANNOT TAKE FOR ITSELF, AND EVERYTHING EACH STEP NEEDS.
@@ -459,6 +460,8 @@ class AnalyzerFunctionBodies {
             return
         }
 
+        scopesValue.RecordConstructibleTypeParameters(constraints)
+
         for constraint in constraints {
             references := constraint.Constraints
             resolved := new List<TypeInfo>()
@@ -565,6 +568,7 @@ class AnalyzerFunctionBodies {
         state.ReturnType = returnType
         state.FunctionFrame = ambientValue.EnterNestedBody(declaration, returnType)
         ReportGeneratorReturnTypeIfNeeded(declaration, returnType)
+        ReportStateMachineByRefParametersIfNeeded(declaration)
 
         body := declaration.Body
         if body != null {
@@ -604,16 +608,9 @@ class AnalyzerFunctionBodies {
         return returnType
     }
 
-    // PHASE 6 — A BLOCK BODY'S ONE REMAINING RULE. Definite assignment runs AFTER the statements have
-    // been walked, because it reads what the walk recorded. A local function has no missing-return
-    // rule of its own: that rule belongs to the top-level declaration, and `Analyzer.cs` never
-    // applied it here.
+    // PHASE 6 — Local functions use the same block rules as declared functions.
     func AdvanceBlockBodyRules(state: FunctionBodyState): FunctionBodyRequest? {
-        body := state.Declaration.Body
-        if body != null {
-            definiteAssignmentValue.CheckLocals(body, state.Declaration)
-        }
-
+        CheckFunctionBlockBody(state)
         state.Phase = 8
         return null
     }
@@ -812,6 +809,7 @@ class AnalyzerFunctionBodies {
         state.ReturnType = returnType
         state.FunctionFrame = ambientValue.EnterFunctionDeclaration(declaration, returnType)
         ReportGeneratorReturnTypeIfNeeded(declaration, returnType)
+        ReportStateMachineByRefParametersIfNeeded(declaration)
 
         state.Phase = 16
         request := new FunctionBodyRequest(8, state.SymbolType)
@@ -849,40 +847,41 @@ class AnalyzerFunctionBodies {
         return null
     }
 
-    // PHASE 17 — A BLOCK BODY'S TWO RULES. Definite assignment runs first and reads what the walk
-    // recorded. THE MISSING-RETURN RULE IS THIS FORM'S ALONE: a local function never had it. It is
-    // silent for a function that returns nothing, silent for a GENERATOR — which produces its values
-    // with `yield` and never returns one — silent for an `async` function whose declared type is a
-    // unit task, asked BOTH of the resolved type and of the written reference so an unresolvable
-    // `Task` still counts, and silent when every path already returns.
+    // PHASE 17 — Finish the declared function's block.
     func AdvanceDeclarationBlockBodyRules(state: FunctionBodyState): FunctionBodyRequest? {
         state.Phase = 19
+        CheckFunctionBlockBody(state)
+        return null
+    }
+
+    func CheckFunctionBlockBody(state: FunctionBodyState) {
         declaration := state.Declaration
         body := declaration.Body
         if body == null {
-            return null
+            return
         }
-
         definiteAssignmentValue.CheckLocals(body, declaration)
-        returnType := state.ReturnType
-        if BuiltInTypes.Is(returnType, BuiltInTypes.Void) {
-            return null
+        if AnalyzerAmbientContext.HasModifier(declaration, Modifiers.Generator) || IsAsyncUnitTaskDeclaration(declaration, state.ReturnType) {
+            return
+        }
+        CheckBlockReturn(body, state.ReturnType, declaration.Line, declaration.Column, declaration.Name.Length + 5, 0)
+    }
+
+    func CheckBlockReturn(body: BlockStatement, returnType: TypeInfo, line: int, column: int, length: int, detailLength: int) {
+        if BuiltInTypes.Is(returnType, BuiltInTypes.Void) || AnalyzerStatementTermination.AlwaysReturns(body, terminatingCallsValue) {
+            return
         }
 
-        if AnalyzerAmbientContext.HasModifier(declaration, Modifiers.Generator) {
-            return null
+        returnTypeName := TypeText(returnType)
+        sourceSnippet := diagnosticsValue.SourceSnippet(line)
+        currentFilePath := diagnosticsValue.CurrentFilePath
+        if sourceSnippet != null && currentFilePath != null {
+            diagnosticsValue.ReportBuilt(ErrorMessageBuilder.MissingReturn(currentFilePath, line, column, sourceSnippet, length, returnTypeName))
+            return
         }
 
-        if IsAsyncUnitTaskDeclaration(declaration, returnType) {
-            return null
-        }
-
-        if AnalyzerStatementTermination.AlwaysReturns(body, terminatingCallsValue) {
-            return null
-        }
-
-        ReportMissingReturn(declaration, returnType)
-        return null
+        subject := detailLength == 0 ? "This function" : "This body"
+        diagnosticsValue.Report(ErrorCode.MissingReturn, subject + " should return '" + returnTypeName + "', but not all code paths return a value — make sure every branch ends with a 'return'", line, column, null, detailLength)
     }
 
     // AN `async` FUNCTION THAT OWES NO VALUE. `async func f(): Task` returns a task carrying nothing,
@@ -899,21 +898,6 @@ class AnalyzerFunctionBodies {
         }
 
         return TaskLikeTypeFacts.IsUnitTaskLikeTypeReference(declaration.ReturnType)
-    }
-
-    // THE MISSING-RETURN REPORT, IN BOTH ITS SHAPES. The rich builder underlines `func ` plus the
-    // name — five characters plus the identifier — on the declaration's own line, and the detail-only
-    // shape is what a file with no readable source text gets. They are one report through one door.
-    func ReportMissingReturn(declaration: FunctionDeclaration, returnType: TypeInfo) {
-        returnTypeName := TypeText(returnType)
-        sourceSnippet := diagnosticsValue.SourceSnippet(declaration.Line)
-        currentFilePath := diagnosticsValue.CurrentFilePath
-        if sourceSnippet != null && currentFilePath != null {
-            diagnosticsValue.ReportBuilt(ErrorMessageBuilder.MissingReturn(currentFilePath, declaration.Line, declaration.Column, sourceSnippet, declaration.Name.Length + 5, returnTypeName))
-            return
-        }
-
-        diagnosticsValue.Report(ErrorCode.MissingReturn, "This function should return '" + returnTypeName + "', but not all code paths return a value — make sure every branch ends with a 'return'", declaration.Line, declaration.Column, null, 0)
     }
 
     // PHASE 18 — A TOP-LEVEL DECLARATION'S EXPRESSION BODY. Same phase number, same rules: the two
@@ -1266,6 +1250,95 @@ class AnalyzerFunctionBodies {
         return true
     }
 
+    // A STATE-MACHINE BODY CANNOT TAKE A BY-REFERENCE PARAMETER. A `func*`, an `async func*` and an
+    // `async func` all move their parameters into fields of a synthesized machine that outlives the
+    // call, and a `ref`, `out`, `in` or `&T` parameter is a pointer into the CALLER'S frame, which no
+    // field can hold. C# refuses the same declarations (CS1623 for iterators, CS1988 for async
+    // methods). One report per offending parameter, on the parameter itself; the emitter never sees
+    // the declaration, so check and build agree.
+    func ReportStateMachineByRefParametersIfNeeded(declaration: FunctionDeclaration): bool {
+        isGenerator := AnalyzerAmbientContext.HasModifier(declaration, Modifiers.Generator)
+        isAsync := AnalyzerAmbientContext.HasModifier(declaration, Modifiers.Async)
+        if !isGenerator && !isAsync {
+            return false
+        }
+
+        reported := false
+        for parameter in declaration.Parameters {
+            message := ""
+            suggestion := ""
+            if AnalyzerBindingFacts.IsByReferenceParameter(parameter) {
+                message = StateMachineByRefParameterMessage(declaration.Name, parameter.Name, isGenerator, isAsync)
+                suggestion = StateMachineByRefParameterSuggestion(parameter.Name)
+            } else if IsRefLikeParameterType(parameter) {
+                message = StateMachineRefLikeParameterMessage(declaration.Name, parameter.Name, isGenerator, isAsync)
+                suggestion = StateMachineRefLikeParameterSuggestion(parameter.Name)
+            } else {
+                continue
+            }
+
+            span := AnalyzerDiagnosticSpanFacts.GetParameterDiagnosticSpan(parameter, declaration.Line, declaration.Column)
+            diagnosticsValue.Report(ErrorCode.ByRefParameterOnStateMachine, message, span.Line, span.Column, suggestion, span.Length)
+            reported = true
+        }
+
+        return reported
+    }
+
+    // A REF-LIKE PARAMETER (`Span<T>`, `ReadOnlySpan<T>`, any CLR `ref struct`) is a by-reference
+    // parameter in disguise: the value itself points into a frame, so the CLR refuses it as a field of
+    // the machine the body is moved into (a TypeLoadException at run time, not a compile error). C#
+    // reports CS4012 on the same declarations.
+    func IsRefLikeParameterType(parameter: Parameter): bool {
+        if parameter.Type == null {
+            return false
+        }
+
+        return IsRefLikeTypeInfo(typeResolverValue.ResolveDeclaredType(parameter.Type))
+    }
+
+    // A reflected type answers directly; a constructed generic (`ReadOnlySpan<int>`) answers through
+    // its reflected definition, which carries the same IsByRefLike bit.
+    static func IsRefLikeTypeInfo(typeInfo: TypeInfo): bool {
+        reflected := typeInfo as ReflectionTypeInfo
+        if reflected != null {
+            return RuntimeTypeShapeFacts.IsByRefLike(reflected.Type)
+        }
+
+        generic := typeInfo as GenericTypeInfo
+        if generic != null && generic.GenericDefinition != null {
+            return IsRefLikeTypeInfo(generic.GenericDefinition)
+        }
+
+        return false
+    }
+
+    static func StateMachineRefLikeParameterSuggestion(parameterName: string): string {
+        return "Pass '" + parameterName + "' as an array or a `Memory<T>`/`ReadOnlyMemory<T>`, which can live in a field; take the span inside the body where it is used."
+    }
+
+    static func StateMachineRefLikeParameterMessage(functionName: string, parameterName: string, isGenerator: bool, isAsync: bool): string {
+        return StateMachineKindText(isGenerator, isAsync) + " cannot take a ref-like (`Span<T>`, `ReadOnlySpan<T>` or `ref struct`) parameter: '" + parameterName + "' of '" + functionName + "' would outlive the caller's storage it refers to"
+    }
+
+    static func StateMachineKindText(isGenerator: bool, isAsync: bool): string {
+        if isGenerator && isAsync {
+            return "An async iterator (`async func*`)"
+        }
+        if isGenerator {
+            return "An iterator (`func*`)"
+        }
+        return "An async function"
+    }
+
+    static func StateMachineByRefParameterSuggestion(parameterName: string): string {
+        return "Take '" + parameterName + "' by value; if the caller needs a value written back, compute it in an ordinary function and assign it at the call site."
+    }
+
+    static func StateMachineByRefParameterMessage(functionName: string, parameterName: string, isGenerator: bool, isAsync: bool): string {
+        return StateMachineKindText(isGenerator, isAsync) + " cannot take a `ref`, `out`, `in` or `&T` parameter: '" + parameterName + "' of '" + functionName + "' would outlive the caller's storage it refers to"
+    }
+
     func GeneratorReturnTypeSpan(declaration: FunctionDeclaration, returnTypeName: string): DiagnosticSpan {
         returnTypeReference := declaration.ReturnType
         if returnTypeReference == null {
@@ -1275,12 +1348,8 @@ class AnalyzerFunctionBodies {
         return AnalyzerDiagnosticSpanFacts.GetSourceSpanDiagnosticSpan(TypeReferenceFacts.GetStartSpan(returnTypeReference), declaration.Line, declaration.Column, Math.Max(1, returnTypeName.Length))
     }
 
-    // IS THIS TYPE A SEQUENCE A GENERATOR MAY RETURN. A DECLARED generic answers by name, so a
-    // user-written `List` behaves like the BCL one; a REFLECTED type answers by generic-definition
-    // IDENTITY, which is a reference comparison against runtime types and is deliberate — a type
-    // loaded into the analyzer's MetadataLoadContext is a different object from its runtime twin, so
-    // an MLC type answers NO here and falls through to the declared path exactly as it did in
-    // `Analyzer.cs`.
+    // A generator returns the framework sequence interface. A generic shape with a known source
+    // definition cannot stand in for it. A reflected type is checked by its generic definition.
     static func IsGeneratorSequenceReturnType(typeInfo: TypeInfo, isAsyncGenerator: bool): bool {
         if GeneratorSequenceTypeFacts.IsSequenceReturnType(typeInfo, isAsyncGenerator) {
             return true
@@ -1315,40 +1384,19 @@ class AnalyzerFunctionBodies {
         return IsSynchronousSequenceDefinition(definition)
     }
 
-    // THE SIX SYNCHRONOUS SEQUENCE DEFINITIONS, COMPARED ONE AT A TIME BY IDENTITY. The set is
-    // `Analyzer.cs`'s exactly and in its order; nothing is inferred from a name here, because a name
-    // match would also accept a type loaded into the analyzer's MetadataLoadContext, which is a
-    // DIFFERENT object from its runtime twin and which the C# deliberately refused.
+    // THE ONE SYNCHRONOUS SEQUENCE DEFINITION A `func*` MAY RETURN, COMPARED BY IDENTITY. Nothing is
+    // inferred from a name here, because a name match would also accept a type loaded into the
+    // analyzer's MetadataLoadContext, which is a DIFFERENT object from its runtime twin. It is the
+    // same set `GeneratorSequenceTypeFacts` answers for a declared generic, and the set the iterator
+    // lowering realizes.
     static func IsSynchronousSequenceDefinition(definition: Type): bool {
-        listDefinition := SequenceDefinition("System.Collections.Generic.List`1")
-        if definition == listDefinition {
-            return true
-        }
-
-        enumerableDefinition := SequenceDefinition("System.Collections.Generic.IEnumerable`1")
-        if definition == enumerableDefinition {
-            return true
-        }
-
-        collectionDefinition := SequenceDefinition("System.Collections.Generic.ICollection`1")
-        if definition == collectionDefinition {
-            return true
-        }
-
-        listInterfaceDefinition := SequenceDefinition("System.Collections.Generic.IList`1")
-        if definition == listInterfaceDefinition {
-            return true
-        }
-
-        readOnlyCollectionDefinition := SequenceDefinition("System.Collections.Generic.IReadOnlyCollection`1")
-        if definition == readOnlyCollectionDefinition {
-            return true
-        }
-
-        readOnlyListDefinition := SequenceDefinition("System.Collections.Generic.IReadOnlyList`1")
-        return definition == readOnlyListDefinition
+        return definition == SequenceDefinition("System.Collections.Generic.IEnumerable`1")
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-IEnumerable); this spelling waits only
+    // on the pinned seed and can be collapsed to `typeof(IEnumerable)`, `typeof(IEnumerator)`,
+    // `typeof(IAsyncEnumerable<int>)` at the next reseed.
+    //
     // A SEQUENCE TYPE'S RUNTIME IDENTITY BY NAME. The spelling is forced rather than chosen, exactly
     // as `AnalyzerLoopSequence` records: the pinned toolset DECLINES `typeof` on several of these in
     // every spelling tried, so all of them are named through `Type.GetType` — one door for the whole

@@ -67,6 +67,7 @@ class AssignmentState {
     Phase: int
     ResultType: TypeInfo
     TargetType: TypeInfo
+    OriginalTargetNullState: NullState
     ExpressionTypes: Dictionary<object, TypeInfo>?
     SavedExpectedType: TypeInfo?
     SavedSuppressedFlowTypeNode: Expression?
@@ -78,6 +79,7 @@ class AssignmentState {
         Phase = 0
         ResultType = BuiltInTypes.Unknown
         TargetType = BuiltInTypes.Unknown
+        OriginalTargetNullState = NullState.Unknown
         ExpressionTypes = null
         SavedExpectedType = null
         SavedSuppressedFlowTypeNode = null
@@ -335,6 +337,10 @@ class AnalyzerAssignment {
         identifierResolutionValue.SetSuppressedErrorTupleResultUseNode(state.SavedSuppressedErrorTupleResultUseNode)
         nullFlowValue.SetSuppressedFlowTypeNode(state.SavedSuppressedFlowTypeNode)
         state.TargetType = targetType
+        assignment := state.Assignment
+        if assignment != null && assignment.Operator != AssignmentOperator.Assign {
+            state.OriginalTargetNullState = nullFlowValue.GetExpressionNullState(assignment.Target, targetType)
+        }
         state.Phase = 30
     }
 
@@ -462,16 +468,37 @@ class AnalyzerAssignment {
         // 023/1e — the assignment position HAS `assignment.Value`, so it asks the constant-aware form.
         // This is the position `b[0] = 65` reaches: an element store is an assignment whose target is an
         // index expression, and the constant conversion onto the element type is decided here.
-        if !assignabilityValue.IsAssignableWithConstant(targetType, valueType, ConstantOperandFacts.FromExpression(assignment.Value)) {
+        //
+        // A COMPOUND ASSIGNMENT IS JUDGED BY ITS OPERATOR'S RESULT, not by its right-hand side alone:
+        // `label += count` stores a `string` and `total += 1` on a `byte` stores `(byte)(total + 1)`,
+        // although neither right-hand side is assignable to its target on its own (C# §12.21.4).
+        if IsOperatorCompoundAssignment(assignment, targetType) {
+            if ReportInvalidCompoundAssignmentIfNeeded(assignment, targetType, valueType) {
+                state.ResultType = BuiltInTypes.Unknown
+                return
+            }
+        } else if !assignabilityValue.IsAssignableWithConstant(targetType, valueType, ConstantOperandFacts.FromExpression(assignment.Value)) {
             ReportAssignmentTypeMismatch(assignment, targetType, valueType)
-        } else if ReportInvalidCompoundAssignmentIfNeeded(assignment, targetType, valueType) {
-            state.ResultType = BuiltInTypes.Unknown
-            return
         }
 
-        nullFlowValue.UpdateNullStateAfterAssignment(assignment.Target, assignment.Value, targetType, valueType)
+        nullFlowValue.UpdateNullStateAfterAssignment(assignment.Target, assignment.Value, targetType, valueType, assignment.Operator, state.OriginalTargetNullState)
         scopesValue.MarkErrorTupleResultAvailableAfterAssignment(assignment.Target)
-        state.ResultType = targetType
+        state.ResultType = NullCoalesceAssignmentResultType(assignment, targetType, valueType)
+    }
+
+    // THE VALUE OF `x ??= v` IS WHAT `x` ENDS UP HOLDING, and that is never absent when `v` is not:
+    // over a `T?` target with a `T` right-hand side it is the `T` (C# §12.22), so `(count ??= 0) + 1`
+    // is an `int` and `return cache ??= Load()` returns a `string`. Every other assignment's value
+    // has the target's type.
+    func NullCoalesceAssignmentResultType(assignment: AssignmentExpression, targetType: TypeInfo, valueType: TypeInfo): TypeInfo {
+        if assignment.Operator != AssignmentOperator.NullCoalesceAssign {
+            return targetType
+        }
+        nullableTarget := declarationContextValue.ResolveDeclaredAlias(targetType) as NullableTypeInfo
+        if nullableTarget == null || !assignabilityValue.IsAssignableWithConstant(nullableTarget.InnerType, valueType, ConstantOperandFacts.FromExpression(assignment.Value)) {
+            return targetType
+        }
+        return NullabilityMetadataCore.TransferReferencedNullabilityOrigins(targetType, nullableTarget.InnerType)
     }
 
     // THE FRONT DOOR, IN BOTH ITS RENDERINGS, AND THE SENTENCE DOES NOT DEPEND ON WHICH ONE. The rich
@@ -774,6 +801,17 @@ class AnalyzerAssignment {
     // family what it is worth, and refuse when the answer cannot be stored back. An `unknown` on
     // either side declines rather than guesses, and a DELEGATE target skips the rule entirely because
     // `+=` on a delegate is combination and not arithmetic.
+    // `x op= y` FOR AN OPERATOR `op` — every compound form except `??=` — on a target that is not a
+    // delegate (whose `+=`/`-=` is combination, judged as an ordinary assignment of the value).
+    func IsOperatorCompoundAssignment(assignment: AssignmentExpression, targetType: TypeInfo): bool {
+        binaryOperator := BinaryOperator.Add
+        if !OperatorFacts.TryGetCompoundAssignmentBinaryOperator(assignment.Operator, out binaryOperator) {
+            return false
+        }
+        isAddOrSubtract := assignment.Operator == AssignmentOperator.AddAssign || assignment.Operator == AssignmentOperator.SubtractAssign
+        return !(isAddOrSubtract && IsDelegateLikeAssignmentType(targetType))
+    }
+
     func ReportInvalidCompoundAssignmentIfNeeded(assignment: AssignmentExpression, targetType: TypeInfo, valueType: TypeInfo): bool {
         binaryOperator := BinaryOperator.Add
         if !OperatorFacts.TryGetCompoundAssignmentBinaryOperator(assignment.Operator, out binaryOperator) {
@@ -797,6 +835,16 @@ class AnalyzerAssignment {
 
         if assignabilityValue.IsAssignable(targetType, resultType) {
             return false
+        }
+
+        // C#'S SECOND RULE: a PREDEFINED numeric operator whose result converts back to the target
+        // explicitly, when the right-hand side itself converts to the target (or the operator is a
+        // shift, whose count never does). `b += 1` on a `byte` is `b = (byte)(b + 1)`; `b += n` with
+        // an `int` variable `n` is still refused, because `n` does not convert to `byte`.
+        if AnalyzerOperatorExpressions.IsNumericType(declarationContextValue.ResolveDeclaredAlias(targetType)) && AnalyzerOperatorExpressions.IsNumericType(declarationContextValue.ResolveDeclaredAlias(resultType)) {
+            if AnalyzerOperatorExpressions.IsShift(binaryOperator) || assignabilityValue.IsAssignableWithConstant(targetType, valueType, ConstantOperandFacts.FromExpression(assignment.Value)) {
+                return false
+            }
         }
 
         opText := OperatorFacts.GetAssignmentText(assignment.Operator)

@@ -807,6 +807,10 @@ class AnalyzerPassThroughOperands {
         return "await expression needs an awaitable value, but this expression is '" + TypeText(awaitableType) + "'"
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-tostring-on-user-ref); this spelling waits
+    // only on the pinned seed and can be collapsed to `$"{t}"` / `t.ToString()` on a user type at the next
+    // reseed.
+    //
     // A TYPE'S RENDERED TEXT, TAKEN THROUGH `object`. `Analyzer.cs` wrote `$"{type}"`; the columnar
     // backend declines a virtual `ToString` called directly on a `TypeInfo`, so the estate's spelling
     // is to box first. Same helper, same reason, as `AnalyzerAmbientContext.TypeText` and its

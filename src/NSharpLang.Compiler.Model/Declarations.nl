@@ -68,6 +68,7 @@ class FunctionDeclaration: Declaration {
     OperatorKeywordSpan: SourceSpan
     OperatorSymbolSpan: SourceSpan
     ReturnLifetime: string?
+    SignatureRecovered: bool
 
     constructor(Name: string, Parameters: List<Parameter>, ReturnType: TypeReference?, Body: BlockStatement?, ExpressionBody: Expression?, TypeParameters: List<TypeParameter>?, Constraints: List<GenericConstraint>?, Modifiers: Modifiers, Attributes: List<AttributeNode>, IsOperatorOverload: bool, OperatorSymbol: string?, IsConversionOperator: bool, IsImplicitConversion: bool, Line: int, Column: int): base(Line, Column) {
         this.Name = Name

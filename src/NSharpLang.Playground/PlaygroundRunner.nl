@@ -3884,14 +3884,11 @@ internal sealed class PlaygroundRunUnsupportedException: Exception {
     Line: int
     Column: int
     Length: int
-    private messageValue: string
-    Message: string => messageValue
 
-    constructor(code: string, message: string, line: int = 0, column: int = 0, length: int = 0) {
+    constructor(code: string, message: string, line: int = 0, column: int = 0, length: int = 0): base(message) {
         Code = code
         Line = line
         Column = column
         Length = length
-        messageValue = message
     }
 }

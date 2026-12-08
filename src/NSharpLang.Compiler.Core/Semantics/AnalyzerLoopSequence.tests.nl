@@ -642,7 +642,7 @@ test "AN await foreach OVER A SYNCHRONOUS SEQUENCE REPORTS THE ASYNC WORDING" {
     assert LoopTypeText(resolved) == "unknown"
     assert harness.Errors.Count == 1
     assert LoopErrorText(harness, 0) == "await foreach collection must be async enumerable, but this collection is 'int[]'|4:14+6"
-    assert harness.Errors[0].Suggestion == "An await foreach collection must be an IAsyncEnumerable<T>; a synchronous sequence is iterated with plain foreach."
+    assert harness.Errors[0].Suggestion == "An await foreach collection needs an accessible GetAsyncEnumerator() whose result has a readable Current and a MoveNextAsync() that awaits to bool, as IAsyncEnumerable<T> does; a synchronous sequence is iterated with plain foreach."
 }
 
 test "AN await foreach OVER AN ASYNC SEQUENCE ANSWERS THE ELEMENT TYPE" {

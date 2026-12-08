@@ -9,17 +9,17 @@ namespace NSharpLang.Compiler.Performance
 // source position — and its whole contract is the KEY: a `(File, Line, Column)` triple in which the
 // file may legitimately be `null`.
 //
-// WHY THIS ESTATE AND NOT A `tests/native` PROJECT. Every input is a constructed `PerformanceFacts`
-// and every enum member is a dependency-assembly one; both decline at emit from a `tests/native`
-// project (`emit.local.initializer` and `emit.typed-local.initializer` respectively).
+// WHY THIS ESTATE AND NOT A `tests/native` PROJECT. Historically, a constructed `PerformanceFacts`
+// and a dependency-assembly enum member both declined at emit from a `tests/native` project. As
+// re-measured for #468, both now emit there; the contracts stay here because this is where the
+// store's other estate rows live, not because of a compiler wall.
 //
-// TWO MEASURED SPELLING WALLS BOUND HOW THE KEY IS INTERROGATED. `for entry in store.All { … }`
-// emits, but reading a NAMED TUPLE ELEMENT off the walked entry's key (`entry.Key.Line`) declines
-// at `emit.if.condition`; and a tuple LITERAL with a `null` element (`(File: null, Line: 1,
-// Column: 1)`) declines at `emit.expression.unhandled-kind`. So the key is interrogated the way
-// the deleted C# interrogated it — `All.ContainsKey((File: "a.nl", Line: 3, Column: 10))` — and the
-// `null`-file key is reached through `Lookup(null, …)`, which is green and is the entry point
-// production uses anyway.
+// THE KEY IS INTERROGATED THROUGH `ContainsKey` AND `Lookup`, NOT BY WALKING IT. Reading a NAMED
+// TUPLE ELEMENT off a walked entry's key (`entry.Key.Line` inside `for entry in store.All`) still
+// declines at `emit.if.condition` (#468; `entry.Key.Item2` emits). A tuple LITERAL with a `null`
+// element (`(File: null, Line: 1, Column: 1)`) used to decline at `emit.expression.unhandled-kind`
+// and emits since the #468 fixes; the `null`-file key is still reached through `Lookup(null, …)`,
+// which is the entry point production uses. Revisit both spellings at the next seed.
 //
 // THE FOUR THINGS IT IS EASY TO GET WRONG:
 //

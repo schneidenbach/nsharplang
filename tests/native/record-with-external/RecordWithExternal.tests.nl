@@ -93,3 +93,11 @@ test "a with over a generic record from another project copies its constructed v
     assert original.Value == 5
     assert !Object.ReferenceEquals(original, changed)
 }
+
+test "a with written as the argument of another project's static method copies the record" {
+    s := new Status { State: "ok", Gate: "A1" }
+    kept := Desk.Keep(s with { State: "late" }, "n")
+    assert kept.State == "late"
+    assert kept.Gate == "A1"
+    assert s.State == "ok"
+}

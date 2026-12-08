@@ -78,6 +78,10 @@ func DaemonStartupOutputTail(output: DaemonStartupOutputCapture, logPath: string
     }
 }
 
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage C-interlocked-static-field); this spelling waits
+// only on the pinned seed and can be collapsed to `Interlocked.Increment(ref staticField)` at the next
+// reseed.
+//
 // The monotonic request-id source the client stamps on every envelope. It is an object with an
 // instance field rather than a static counter because `Interlocked.Increment(ref <static field>)`
 // declines at emit on this compiler (logged in census-briefs/CLI2-COMPILER-BLOCKERS.md); the
@@ -144,6 +148,10 @@ class DaemonClient {
             }
 
             requestId := requestIds.Next()
+            // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-initializer-nullable-struct); this
+            // spelling waits only on the pinned seed and can be collapsed to `new Req { Id: 1, When: w,
+            // Deadline: null }` with nullable-struct members at the next reseed.
+            //
             // Written as three assignments, not an initializer: `nlc format` rewrites
             // `new T() { … }` to the parenless `new T { … }`, and that shape declines at emit when
             // a value is a nullable struct (census-briefs/CLI2-COMPILER-BLOCKERS.md). An
@@ -176,6 +184,10 @@ class DaemonClient {
             responseJson := Encoding.UTF8.GetString(responseStream.ToArray())
             return JsonSerializer.Deserialize<DaemonResponse>(responseJson)
         } catch ex: Exception {
+            // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-catch-typed-first-clause); this
+            // spelling waits only on the pinned seed and can be collapsed to `catch s: SocketException { }
+            // catch e: Exception { }` at the next reseed.
+            //
             // One `catch` because a clause named `SocketException` declines at emit (logged in
             // census-briefs/CLI2-COMPILER-BLOCKERS.md); the socket test below is first, so the two
             // failures are still told apart in the order the clauses had.
@@ -234,6 +246,10 @@ class DaemonClient {
     // Start the daemon as a background process.
     // Returns true if daemon started successfully.
     static func StartDaemon(projectRoot: string): bool {
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-Process.MainModule-chain); this
+        // spelling waits only on the pinned seed and can be collapsed to
+        // `Process.GetCurrentProcess().MainModule?.FileName` at the next reseed.
+        //
         // `Process.GetCurrentProcess().MainModule?.FileName` declines at emit (logged in
         // census-briefs/CLI2-COMPILER-BLOCKERS.md). `Environment.ProcessPath` is the same string:
         // measured identical under both `dotnet Cli.dll` and the apphost.

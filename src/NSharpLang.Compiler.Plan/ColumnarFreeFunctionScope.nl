@@ -248,8 +248,12 @@ class ColumnarFreeFunctionScope {
             return false
         }
 
+        // A member method is never a free function. A SOURCE EXTENSION is one, but the analyzer stamps
+        // it with the type whose body the call is written in (`n.tag()` inside `class C` carries `C`),
+        // so a receiver-style signature is matched by its declaration site alone — the file, line and
+        // column below, which only one free function can occupy.
         function := selected as FunctionTypeInfo
-        if function == null || function.SourceName == null || function.SourceContainingType != null || function.SourceLine <= 0 || function.SourceColumn <= 0 {
+        if function == null || function.SourceName == null || (function.SourceContainingType != null && !function.SourceHasReceiverParameter) || function.SourceLine <= 0 || function.SourceColumn <= 0 {
             return false
         }
 
@@ -409,6 +413,7 @@ class ColumnarFreeFunctionScope {
         overloadsByFile[sourceFileId] = overloads
         labeledViewsByFile[sourceFileId] = labeled
         viewOwnersByKey[viewKey] = sourceFileId
+        ColumnarSiblingViewProjections.RegisterOverloadGroups(view, overloads)
     }
 
     // The three inputs a file's views are computed from, as one length-prefixed string: the namespace,
@@ -565,10 +570,7 @@ class ColumnarFreeFunctionHolders {
         }
         created := module.DefineType(HolderNameFor(namespaceName), holderAttributes)
         if extensionNamespaces.Contains(namespaceName) {
-            extensionAttributeCtor := typeof(System.Runtime.CompilerServices.ExtensionAttribute).GetConstructor(Type.EmptyTypes)
-            if extensionAttributeCtor != null {
-                created.SetCustomAttribute(extensionAttributeCtor, ColumnarAttributeBlobs.NoArgument())
-            }
+            ColumnarExtensionMetadata.ApplyToType(created)
         }
         buildersByNamespace[namespaceName] = created
         ordered.Add(created)

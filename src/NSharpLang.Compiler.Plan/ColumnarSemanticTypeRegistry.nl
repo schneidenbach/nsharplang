@@ -260,9 +260,13 @@ class ColumnarExactTypeResolver {
                 blocked.Add(pair.Key)
             }
         }
-        narrowedBindings := ColumnarFragmentBindings.CreateTypeResolutionBindings(bindings.Enums, bindings.SourceTypeDefinitions, bindings.SourceUnionDefinitions, owned)
-        narrowedBindings.ExactSourceTypes = exactSourceTypes
-        return new ColumnarExactTypeResolver(program, sourceFileId, narrowedBindings, sourceDefinitionTypes, exactSourceTypes, owned, blocked, enclosingSourceDeclarationName, structuralTypeReferences)
+        return WithTypeParameters(owned, blocked)
+    }
+
+    func WithTypeParameters(parameters: Dictionary<string, Type>, blocked: IEnumerable<string>): ColumnarExactTypeResolver {
+        reboundBindings := ColumnarFragmentBindings.CreateTypeResolutionBindings(bindings.Enums, bindings.SourceTypeDefinitions, bindings.SourceUnionDefinitions, parameters)
+        reboundBindings.ExactSourceTypes = exactSourceTypes
+        return new ColumnarExactTypeResolver(program, sourceFileId, reboundBindings, sourceDefinitionTypes, exactSourceTypes, parameters, blocked, enclosingSourceDeclarationName, structuralTypeReferences)
     }
 
     func ClaimsTypeParameterShape(canonical: string): bool {
@@ -278,10 +282,11 @@ class ColumnarExactTypeResolver {
     }
 
     // Some canonical shapes have syntax-owned meaning before ordinary named-type resolution:
-    // `Func<...>` is parser sugar even when a source declaration is named Func, while a source
-    // declaration/alias claiming a BCL collection head makes that collection spelling terminally
-    // invalid for the retained emitter. Inspect the complete shape so an outer array, nullable,
-    // tuple, union, or generic cannot hide either rule from the exact resolver.
+    // `Func<...>` is parser sugar even when a source declaration is named Func. A source generic
+    // declared at the written arity is an ordinary source construction whatever its name, so
+    // `class Stack<T>` beside `import System.Collections.Generic` makes `Stack<R>` the source type
+    // (C#'s and the analyzer's lookup) and the retained selector assembles it. Inspect the complete
+    // shape so an outer array, nullable, tuple, union, or generic cannot hide a terminal argument.
     func TryClassifySyntaxOwnedShape(canonical: string, out terminalRejection: bool): bool {
         terminalRejection = false
         remaining := canonical
@@ -355,12 +360,6 @@ class ColumnarExactTypeResolver {
                 argumentCount += 1
             }
             sourceResolved := TryResolveSourceDeclarationName(TypeArityNames.Key(head, argumentCount), out exactHeadName, out sourceClaimed)
-            if IsCollectionSyntaxHead(head) {
-                if sourceResolved || sourceClaimed {
-                    terminalRejection = true
-                    return true
-                }
-            }
             // Modeled runtime families must flow through their retained admissibility checks.
             // Exact-only runtime families stay exact, then use the retained support predicate;
             // only an exact source generic may be assembled without either validation path.
@@ -892,10 +891,6 @@ class ColumnarExactTypeResolver {
         return IsTypeParameterRoot(remaining, name)
     }
 
-    static func IsCollectionSyntaxHead(name: string): bool {
-        return name == "List" || name == "Dictionary" || name == "SortedDictionary" || name == "HashSet" || name == "SortedSet" || name == "Stack"
-    }
-
     static func SplitTopLevelPipes(canonical: string): List<string> {
         parts := new List<string>()
         start := 0
@@ -1193,6 +1188,10 @@ class ColumnarSemanticRegistry<TDefinition> {
         selectedResolver := resolver.ForSynthesizedMethod(declaringType)
         return new ColumnarSemanticRegistry<TDefinition>(selectedIndex, selectedResolver)
     }
+
+    func WithResolver(rebound: ColumnarExactTypeResolver): ColumnarSemanticRegistry<TDefinition> {
+        return new ColumnarSemanticRegistry<TDefinition>(index, rebound)
+    }
 }
 
 class ColumnarSemanticTypeResolution {
@@ -1200,6 +1199,14 @@ class ColumnarSemanticTypeResolution {
     Structs: ColumnarSemanticRegistry<ColumnarStructDef>
     Unions: ColumnarSemanticRegistry<ColumnarUnionDef>
     StructuralTypeReferences: ColumnarStructuralTypeReferenceTable
+
+    constructor(previous: ColumnarSemanticTypeResolution, parameters: Dictionary<string, Type>) {
+        resolver := previous.Structs.Resolver.WithTypeParameters(parameters, System.Array.Empty<string>())
+        Enums = previous.Enums.WithResolver(resolver)
+        Structs = previous.Structs.WithResolver(resolver)
+        Unions = previous.Unions.WithResolver(resolver)
+        StructuralTypeReferences = previous.StructuralTypeReferences
+    }
 
     constructor(program: ColumnarProgramInput, sourceFileId: int, enums: Dictionary<string, ColumnarEnumDef>, structs: Dictionary<string, ColumnarStructDef>, unions: Dictionary<string, ColumnarUnionDef>, enumIndex: ColumnarSemanticDefinitionIndex<ColumnarEnumDef>, structIndex: ColumnarSemanticDefinitionIndex<ColumnarStructDef>, unionIndex: ColumnarSemanticDefinitionIndex<ColumnarUnionDef>, sourceDefinitionTypes: List<Type>, exactSourceTypes: Dictionary<string, Type>, suppliedTypeParameters: Dictionary<string, Type>?, enclosingSourceDeclarationName: string?, structuralTypeReferences: ColumnarStructuralTypeReferenceTable) {
         typeParameters := suppliedTypeParameters

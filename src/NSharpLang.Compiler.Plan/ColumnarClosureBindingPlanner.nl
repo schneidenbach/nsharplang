@@ -138,9 +138,10 @@ class ColumnarClosureBindingPlanner {
     // member named `N`. Kind 36's first child is its type root, then its name/value pairs follow; the
     // capture walks skip that root and the odd member-name ordinals. A constructor invocation is its
     // own NewExpression node, whose arguments remain ordinary expressions and are still visited.
+    // A with expression has the same name positions, with a value receiver at child zero.
     static func IsInitializerMemberNameChild(nodes: ColumnarNodeTable, node: int, childOrdinal: int): bool {
         kind := nodes.Kind(node)
-        if kind == ColumnarExpressionNodeKind.ObjectInitializerExpression {
+        if kind == ColumnarExpressionNodeKind.ObjectInitializerExpression || kind == ColumnarExpressionNodeKind.WithExpression {
             return (childOrdinal % 2) == 1
         }
         // AN ANONYMOUS OBJECT HAS NO TYPE ROOT: its children are `[name0, value0, name1, value1, ...]`, so
@@ -324,8 +325,80 @@ class ColumnarClosureBindingPlanner {
         }
     }
 
+    // A CAPTURED VALUE THAT IS CHANGED IN PLACE (#296). A lambda's by-value snapshot of a local is
+    // only right while nothing changes the local after the capture, and a struct changes without a
+    // bare assignment: a method called on it (`p.Inc()`, `e.MoveNext()`) runs on its storage, and a
+    // member write (`p.X = 5`) or a `ref p.X` argument writes into it. C# hoists every captured local
+    // into shared storage; these names need that too, so a call or member write on either side of the
+    // lambda reaches the one variable. Which of them actually is a struct is a TYPE question the
+    // declaration answers (a class local's storage is its reference, and a call on it changes nothing
+    // the snapshot holds), so this only nominates; names `ComputeLiftedCandidates` already took are
+    // left to it.
+    static func ComputeValueMutationLiftCandidates(nodes: ColumnarNodeTable, source: string, bodyRoot: int, ref candidates: HashSet<string>?) {
+        inLambdas := new SortedSet<string>(StringComparer.Ordinal)
+        CollectNamesInsideLambdas(nodes, source, bodyRoot, inLambdas)
+        if inLambdas.Count == 0 {
+            return
+        }
+
+        enumerator := inLambdas.GetEnumerator()
+        try {
+            while enumerator.MoveNext() {
+                name := enumerator.get_Current()
+                single := new SortedSet<string>(StringComparer.Ordinal)
+                single.Add(name)
+                if IsNameCallReceiver(nodes, source, bodyRoot, single) || IsNameStructurallyWritten(nodes, source, bodyRoot, single) {
+                    if candidates == null {
+                        candidates = new HashSet<string>(StringComparer.Ordinal)
+                    }
+                    candidates.Add(name)
+                }
+            }
+        } finally {
+            enumerator.Dispose()
+        }
+    }
+
+    // Whether one of the names is the ROOT RECEIVER of a method call -- `name.M()` or, through value
+    // fields, `name.inner.M()` -- anywhere in the body, lambdas included (a lambda parameter of the
+    // same name shadows it there).
+    static func IsNameCallReceiver(nodes: ColumnarNodeTable, source: string, node: int, names: SortedSet<string>): bool {
+        kind := nodes.Kind(node)
+        if ColumnarLambdaNodeFacts.IsLambda(kind) {
+            remaining := new SortedSet<string>(names, StringComparer.Ordinal)
+            remaining.ExceptWith(BoundParamsOf(nodes, source, node))
+            return remaining.Count > 0 && IsNameCallReceiver(nodes, source, nodes.Child(node, nodes.ChildCount(node) - 1), remaining)
+        }
+        if kind == ColumnarExpressionNodeKind.CallExpression && nodes.ChildCount(node) > 0 {
+            callee := nodes.Child(node, 0)
+            if nodes.Kind(callee) == ColumnarExpressionNodeKind.GenericCallee && nodes.ChildCount(callee) > 0 {
+                callee = nodes.Child(callee, 0)
+            }
+            if nodes.Kind(callee) == ColumnarExpressionNodeKind.MemberAccessExpression && nodes.ChildCount(callee) == 1 {
+                receiver := nodes.Child(callee, 0)
+                while (nodes.Kind(receiver) == ColumnarExpressionNodeKind.MemberAccessExpression || nodes.Kind(receiver) == ColumnarExpressionNodeKind.ParenthesizedExpression) && nodes.ChildCount(receiver) == 1 {
+                    receiver = nodes.Child(receiver, 0)
+                }
+                if nodes.Kind(receiver) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ValueStart(receiver) >= 0 && names.Contains(nodes.Text(source, receiver)) {
+                    return true
+                }
+            }
+        }
+        childOrdinal := 0
+        while childOrdinal < nodes.ChildCount(node) {
+            if IsNameCallReceiver(nodes, source, nodes.Child(node, childOrdinal), names) {
+                return true
+            }
+            childOrdinal = childOrdinal + 1
+        }
+        return false
+    }
+
+    // A SOURCE struct is liftable too: `StrongBox<T>` over a type builder is a constructed generic
+    // whose `Value` field and constructor are rebound with `TypeBuilder.GetField`/`GetConstructor`
+    // (`StrongBoxValueField`, `StrongBoxConstructor`). Only open generic shapes are refused.
     static func IsLiftableValueType(valueType: Type): bool {
-        return ColumnarTypeOfPlanner.IsSupportedType(valueType) && !(valueType.Assembly is AssemblyBuilder) && !valueType.IsGenericParameter && !valueType.ContainsGenericParameters && !RuntimeTypeShapeFacts.ContainsBuilderBoundType(valueType)
+        return ColumnarTypeOfPlanner.IsSupportedType(valueType) && !valueType.IsGenericParameter && !valueType.ContainsGenericParameters
     }
 
     static func StrongBoxValueField(valueType: Type): FieldInfo? {
@@ -365,7 +438,7 @@ class ColumnarClosureBindingPlanner {
 
     static func ContainsCaptureOpaqueKind(nodes: ColumnarNodeTable, node: int): bool {
         kind := nodes.Kind(node)
-        if kind == ColumnarExpressionNodeKind.MatchExpression || kind == ColumnarExpressionNodeKind.GuardedPattern || (kind >= ColumnarExpressionNodeKind.RelationalPattern && kind <= ColumnarExpressionNodeKind.UnionCasePattern && kind != ColumnarExpressionNodeKind.ObjectInitializerExpression) || kind == ColumnarExpressionNodeKind.WithExpression || kind == ColumnarExpressionNodeKind.TypeBindingPattern || (kind >= ColumnarExpressionNodeKind.ListPattern && kind <= ColumnarExpressionNodeKind.PropertyPattern) {
+        if kind == ColumnarExpressionNodeKind.MatchExpression || kind == ColumnarExpressionNodeKind.GuardedPattern || (kind >= ColumnarExpressionNodeKind.RelationalPattern && kind <= ColumnarExpressionNodeKind.UnionCasePattern && kind != ColumnarExpressionNodeKind.ObjectInitializerExpression) || kind == ColumnarExpressionNodeKind.TypeBindingPattern || (kind >= ColumnarExpressionNodeKind.ListPattern && kind <= ColumnarExpressionNodeKind.PropertyPattern) {
             return true
         }
         childOrdinal := 0
@@ -382,13 +455,26 @@ class ColumnarClosureBindingPlanner {
     // closure created in the body copies that iteration's value and no other closure can observe a
     // later one; only an explicit assignment to it (caught by the arm below) makes a snapshot wrong.
     static func IsAnyNameWritten(nodes: ColumnarNodeTable, source: string, node: int, names: SortedSet<string>): bool {
+        return IsAnyNameWritten(nodes, source, node, names, true)
+    }
+
+    // `memberWritesAreWrites` says whether writing THROUGH the name (`x.F = v`, `x[i] = v`) writes the
+    // name's own storage. It does exactly when the name holds a VALUE: a struct's field lives in the
+    // variable, so a closure's snapshot of it would miss the write. A REFERENCE variable still names
+    // the same object afterwards — the write lands in the object every copy of the reference shares —
+    // so for a reference capture only a write to the name itself (`x = v`, `ref x`, a deconstruction
+    // into it) is a write. C# makes the same distinction: capturing `job` and then setting
+    // `job.Output` is an ordinary capture of an unassigned variable.
+    static func IsAnyNameWritten(nodes: ColumnarNodeTable, source: string, node: int, names: SortedSet<string>, memberWritesAreWrites: bool): bool {
         kind := nodes.Kind(node)
         if IsMutationExpression(nodes, source, node) {
             target := nodes.Child(node, 0)
+            throughMember := false
             while (nodes.Kind(target) == ColumnarExpressionNodeKind.MemberAccessExpression || nodes.Kind(target) == ColumnarExpressionNodeKind.IndexAccessExpression) && nodes.ChildCount(target) > 0 {
                 target = nodes.Child(target, 0)
+                throughMember = true
             }
-            if nodes.Kind(target) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ValueStart(target) >= 0 && names.Contains(nodes.Text(source, target)) {
+            if (!throughMember || memberWritesAreWrites) && nodes.Kind(target) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ValueStart(target) >= 0 && names.Contains(nodes.Text(source, target)) {
                 return true
             }
         } else if IsRefOutNameWrite(nodes, source, node, names) {
@@ -406,7 +492,7 @@ class ColumnarClosureBindingPlanner {
 
         childOrdinal := 0
         while childOrdinal < nodes.ChildCount(node) {
-            if IsAnyNameWritten(nodes, source, nodes.Child(node, childOrdinal), names) {
+            if IsAnyNameWritten(nodes, source, nodes.Child(node, childOrdinal), names, memberWritesAreWrites) {
                 return true
             }
             childOrdinal = childOrdinal + 1

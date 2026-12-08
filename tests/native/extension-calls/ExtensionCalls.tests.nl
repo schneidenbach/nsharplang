@@ -491,10 +491,11 @@ func main() {
     )
 }
 
-test "a contextual capture with a member-rooted structural write declines" {
-    compilation := CompileNamedExtensionCallFixture(
-        "StructuralCaptureWriteProject",
-        "exe",
+// A write THROUGH a captured reference (`cell.Value = 99`) changes the object, not the variable, so
+// the lambda still shares that object and reads the later value, as in C#.
+test "a contextual capture of a reference whose member is written afterwards reads the written value" {
+    AssertGenericCallProgram(
+        "ReferenceCaptureMemberWriteProject",
         """
 class Cell {
     Value: int = 1
@@ -506,13 +507,30 @@ func main() {
     cell.Value = 99
     print read()
 }
-"""
+""",
+        "99"
     )
-    try {
-        assert !compilation.Succeeded, compilation.Diagnostics
-    } finally {
-        CleanupExtensionCompilation(compilation)
-    }
+}
+
+// A write through a captured VALUE (`cell.Value = 99`) mutates the variable itself; #296 lifts
+// captured structs that are changed in place into a shared StrongBox<T>, so the lambda reads 99.
+test "a contextual capture with a member-rooted structural write through a value reads the written value" {
+    AssertGenericCallProgram(
+        "StructuralCaptureWriteProject",
+        """
+struct Cell {
+    Value: int
+}
+
+func main() {
+    cell := new Cell()
+    read: Func<int> = () => cell.Value
+    cell.Value = 99
+    print read()
+}
+""",
+        "99"
+    )
 }
 
 // Canonical reference-coercion integration assertions formerly lived in

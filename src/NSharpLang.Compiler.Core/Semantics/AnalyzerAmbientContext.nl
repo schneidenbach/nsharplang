@@ -47,6 +47,9 @@ class AmbientContextFrame {
 
 // ONE NESTED BODY'S RETURN-TYPE INFERENCE, SAVED WHILE ANOTHER ONE RUNS INSIDE IT.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-ctor-13-params); this spelling waits only on the
+// pinned seed and can be collapsed to constructor with 13 parameters at the next reseed.
+//
 // It is its own value rather than two more slots on `AmbientContextFrame` because the STAGE-0
 // compiler that builds this project declines a constructor of more than twelve parameters, and that
 // frame already has twelve. The pair is pushed and popped by the nested-body boundary alone, which a
@@ -308,7 +311,7 @@ class AnalyzerAmbientContext {
     // generator-element walk asks the declaration.
     CurrentFunctionDeclaresAsync: bool => HasModifier(currentFunctionValue, Modifiers.Async)
 
-    // Whether a loop body is currently open. `break` and `continue` are legal only here.
+    // Whether a loop body is currently open. `continue` is legal only here.
     InLoop: bool => inLoopValue
 
     // How many `finally` blocks enclose the walk. Depth, not immediate parent: a `return` inside a
@@ -317,7 +320,7 @@ class AnalyzerAmbientContext {
 
     // The finally depth at which the innermost `break` target — a loop, or a `switch` — was entered.
     // A `break` written deeper than this would have to leave a handler to reach it.
-    BreakTargetFinallyDepth: int => breakTargetFinallyDepthValue
+    BreakTargetFinallyDepth: int => Math.Max(0, breakTargetFinallyDepthValue)
 
     // The same for `continue`, whose target is always a LOOP: a `switch` moves the break target and
     // leaves this one alone.
@@ -472,7 +475,7 @@ class AnalyzerAmbientContext {
         lastInferredReturnTypeValue = null
         returnInferenceStackValue = new List<AmbientReturnInferenceFrame>()
         yieldForbiddenPlacementsValue = new List<string>()
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -515,7 +518,7 @@ class AnalyzerAmbientContext {
         lastInferredReturnTypeValue = null
         returnInferenceStackValue.Clear()
         yieldForbiddenPlacementsValue.Clear()
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -848,7 +851,7 @@ class AnalyzerAmbientContext {
         isAsyncValue = HasModifier(declaration, Modifiers.Async) || asyncBody
         inLoopValue = false
         finallyDepthValue = 0
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -1138,11 +1141,10 @@ class AnalyzerAmbientContext {
         currentExpectedTypeValue = saved
     }
 
-    // `break`: illegal outside a loop, and illegal when it would leave a `finally` to reach one.
-    // The two are exclusive — a `break` with no loop at all is told THAT, not told about handlers.
+    // A depth of -1 means this body has no loop or switch to break out of.
     func ReportBreakIfNeeded(line: int, column: int) {
-        if !inLoopValue {
-            diagnosticsValue.Report(ErrorCode.InvalidSyntax, "'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here", line, column, "Move this `break` inside a loop, or remove it if there is no loop to exit.", 5)
+        if breakTargetFinallyDepthValue < 0 {
+            diagnosticsValue.Report(ErrorCode.InvalidSyntax, "'break' can only be used inside a loop or switch — there's no target to break out of here", line, column, "Move this `break` inside a loop or switch, or remove it.", 5)
             return
         }
 
@@ -1359,15 +1361,17 @@ class AnalyzerAmbientContext {
             // The classification is read from the STATE's oracle, which is the only place this owner
             // can reach one, and handed down rather than looked up again inside the report.
             conversion := state.Assignability.ClassifyUserDefinedConversion(expected, returnedType)
+            errorsBefore := diagnosticsValue.ErrorCount
             ReportReturnValueMismatch(state.Statement, returnedType, expected, conversion)
+            diagnosticsValue.MarkReturnConversionFailuresSince(errorsBefore)
         }
     }
 
     // A BARE `return` IN A FUNCTION THAT OWES A VALUE. Silent for `void`, and silent for an `async`
     // function whose return type is a UNIT task-like (`Task`/`ValueTask`), which owes nothing either.
-    // The span is the `return` keyword — six characters — in both shapes.
+    // A generator's bare return ends the sequence. The diagnostic span is the `return` keyword.
     func ReportMissingReturnValueIfNeeded(statement: ReturnStatement, returnType: TypeInfo) {
-        if BuiltInTypes.Is(returnType, BuiltInTypes.Void) {
+        if CurrentFunctionDeclaresGenerator || BuiltInTypes.Is(returnType, BuiltInTypes.Void) {
             return
         }
 
@@ -1518,6 +1522,10 @@ class AnalyzerAmbientContext {
         return "this function"
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-tostring-on-user-ref); this spelling waits
+    // only on the pinned seed and can be collapsed to `$"{t}"` / `t.ToString()` on a user type at the next
+    // reseed.
+    //
     // A TYPE'S RENDERED TEXT, TAKEN THROUGH `object`. `Analyzer.cs` wrote `$"{type}"` and
     // `type.ToString()`; the columnar backend declines a virtual `ToString` called directly on a
     // `TypeInfo`, so the estate's spelling is to box first. Same helper, same reason, as

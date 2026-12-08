@@ -739,23 +739,41 @@ test "semantic resolver keeps syntax-owned generic shapes ahead of exact source 
     assert !funcClaimed, "Func unclaimed"
     assert funcType == typeof(object), "Func missing runtime"
 
-    listTerminal := false
+    // A SOURCE `List<T>` IS AN ORDINARY SOURCE GENERIC, whatever BCL head it shares a name with: the
+    // file declares `List` at arity one, so `List<int>` names it (C#'s lookup, and the analyzer's).
+    // The exact resolver defers the construction to the retained selector, which closes the source
+    // builder — never a terminal rejection, which is what made `class Stack<T>` beside
+    // `import System.Collections.Generic` pass analysis and then decline at emit.
+    listTerminal := true
     assert resolver.TryClassifySyntaxOwnedShape(
         "List<int>",
         out listTerminal
     ), "List classified"
-    assert listTerminal, "source List terminal"
-    nestedListTerminal := false
+    assert !listTerminal, "source List nonterminal"
+    nestedListTerminal := true
     assert resolver.TryClassifySyntaxOwnedShape(
         "Dictionary<string,(items:List<int>?,fallback:int|string)>[]",
         out nestedListTerminal
     ), "nested List classified"
-    assert nestedListTerminal, "nested source List terminal"
+    assert !nestedListTerminal, "nested source List nonterminal"
     listType := typeof(object)
-    listClaimed := false
-    assert !resolver.TryResolve("List<int>", out listType, out listClaimed), "exact resolver rejects source List"
-    assert listClaimed, "source List claimed"
-    assert listType == typeof(object), "source List missing runtime"
+    listClaimed := true
+    assert !resolver.TryResolve("List<int>", out listType, out listClaimed), "exact resolver defers source List"
+    assert !listClaimed, "source List unclaimed"
+    assert listType == typeof(object), "source List deferred runtime"
+    selectedListType := typeof(object)
+    assert ColumnarCanonicalTypeResolver.TryResolveType(
+        "List<int>",
+        resolution.Enums,
+        resolution.Structs,
+        resolution.Unions,
+        out selectedListType
+    ), "retained selector closes the source List"
+    assert selectedListType.get_IsGenericType()
+    assert ColumnarConstructionPlanner.SameObject(
+        selectedListType.GetGenericTypeDefinition(),
+        listBuilder
+    ), "source List builder selected"
 
     importedTerminal := true
     assert resolver.TryClassifySyntaxOwnedShape(

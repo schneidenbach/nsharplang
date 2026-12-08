@@ -93,7 +93,7 @@ class DocQuery {
             typeIndex.AddAssembly(loaded)
         } catch ex: Exception {
             if !IsAssemblyUnloadable(ex) {
-                throw ex
+                throw
             }
 
             typeIndex.NoteUnloadableAssembly(assemblyName)

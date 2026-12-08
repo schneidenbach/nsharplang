@@ -667,7 +667,7 @@ test "020 s25 analyzer error handling: `break` outside a loop is NL103:InvalidSy
     analysis := EhAnalyze(source)
     assert EhCensus(analysis) == "NL103:InvalidSyntax@2:5+5;"
     assert EhHasErrors(analysis) == "True"
-    assert EhRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert EhRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert EhRow(analysis, 1) == "<no-such-error>"
     assert EhLintCensus(source) == ""
 }

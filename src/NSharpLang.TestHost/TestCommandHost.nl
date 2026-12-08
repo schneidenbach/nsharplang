@@ -93,14 +93,20 @@ static class TestCommandHost {
                 stopwatch
             )
         } catch commandError: Exception {
+            // The command's catch-all, as every other command's: a fatal exception goes on to the
+            // process boundary, and anything else is this command's ordinary failure, with the
+            // exception's whole report under NSHARP_STACK_TRACE=1 (`CompilerFault.CommandFailureText`).
+            if CompilerFault.IsFatal(commandError) {
+                throw
+            }
             if outputMode == 2 {
                 Console.WriteLine(TestCommandKernels.GetFailedElapsedMessage(ProgramCommandKernels.FormatElapsedMilliseconds(stopwatch.ElapsedMilliseconds)))
             }
             if outputMode == 1 {
-                OutputNativeTestJson(projectRoot, false, new NativeTestResult[](0), NativeTestSummary.EmptyFailure, commandError.Message)
+                Console.WriteLine(TestCommandKernels.TestFailureJson(projectRoot, commandError))
                 return 1
             }
-            return CliError.Report(TestCommandKernels.GetFailedMessage(commandError.Message))
+            return CliError.Report(TestCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(commandError)))
         }
     }
 
@@ -149,13 +155,17 @@ static class TestCommandHost {
 
         try {
             buildStarted := stopwatch.ElapsedMilliseconds
+            // The build's diagnostics go to stderr as text either way; JSON output carries them too.
+            buildErrors := new List<CompilerError>()
             outputPath := CliIlBackend.BuildProjectWithIlBackendForCommand(
                 projectRoot,
                 resolvedConfig,
                 TestCommandKernels.GetTestBuildConfiguration(),
                 testOutputDir,
                 true,
-                verbose
+                verbose,
+                false,
+                buildErrors
             )
             buildMilliseconds := stopwatch.ElapsedMilliseconds - buildStarted
 
@@ -163,7 +173,7 @@ static class TestCommandHost {
                 buildFailedMessage := TestCommandKernels.GetBuildFailedMessage()
                 buildFailedTimings := RequestedTimings(timings, buildMilliseconds, 0, stopwatch)
                 if TestCommandKernels.IsJsonOutputMode(outputMode) {
-                    OutputNativeTestJson(projectRoot, false, new NativeTestResult[](0), NativeTestSummary.EmptyFailure, buildFailedMessage, buildFailedTimings)
+                    Console.WriteLine(TestCommandKernels.NativeTestJson(projectRoot, false, new NativeTestResult[](0), buildFailedMessage, NativeTestSummary.EmptyFailure, buildFailedTimings, buildErrors))
                     return TestCommandKernels.GetExitCode(false)
                 }
 
@@ -193,16 +203,19 @@ static class TestCommandHost {
 
             return TestCommandKernels.GetExitCode(summary.Ok)
         } catch runError: Exception {
+            if CompilerFault.IsFatal(runError) {
+                throw
+            }
             if TestCommandKernels.IsTextOutputMode(outputMode) {
                 Console.WriteLine(TestCommandKernels.GetFailedElapsedMessage(ProgramCommandKernels.FormatElapsedMilliseconds(stopwatch.ElapsedMilliseconds)))
             }
 
             if TestCommandKernels.IsJsonOutputMode(outputMode) {
-                OutputNativeTestJson(projectRoot, false, new NativeTestResult[](0), NativeTestSummary.EmptyFailure, runError.Message)
+                Console.WriteLine(TestCommandKernels.TestFailureJson(projectRoot, runError))
                 return TestCommandKernels.GetExitCode(false)
             }
 
-            return CliError.Report(TestCommandKernels.GetFailedMessage(runError.Message))
+            return CliError.Report(TestCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(runError)))
         }
     }
 

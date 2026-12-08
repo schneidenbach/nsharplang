@@ -62,25 +62,40 @@ class ColumnarEntryPointRealization {
                 if programType == null {
                     return false
                 }
-                if paramTypesByFunc[mainIndex].Count != 0 {
+                // The analyzer admits an entry point with no parameters or one `string[]` (NL416), so the
+                // wrapper takes the same list and forwards it; any other list is still refused here.
+                mainParameters := paramTypesByFunc[mainIndex]
+                if mainParameters.Count > 1 {
                     return false
+                }
+                wrapperParameters := new Type[](mainParameters.Count)
+                parameterIndex := 0
+                for parameterType in mainParameters.Values {
+                    if parameterType.FullName != "System.String[]" {
+                        return false
+                    }
+                    wrapperParameters[parameterIndex] = parameterType
+                    parameterIndex = parameterIndex + 1
                 }
 
                 innerReturn := asyncInnerByFunc[mainIndex]
                 wrapperReturn := ColumnarAsyncEntryPointPlanner.WrapperReturnType(innerReturn)
-                noParameters: Type[] = System.Type.EmptyTypes
                 wrapper := programType.DefineMethod(
                     "__NSharpEntryPoint",
                     MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
                     wrapperReturn,
-                    noParameters
+                    wrapperParameters
                 )
+                if wrapperParameters.Length == 1 {
+                    wrapper.DefineParameter(1, ParameterAttributes.None, "args")
+                }
                 plan := ColumnarAsyncEntryPointPlanner.BuildWrapperPlan(
                     selectedMethod,
                     programType,
                     wrappedReturn,
                     innerReturn,
-                    typeResolutionCatalog
+                    typeResolutionCatalog,
+                    wrapperParameters
                 )
                 wrapperIl := wrapper.GetILGenerator()
                 ColumnarCodePlanExecutor.Execute(plan, wrapperIl)

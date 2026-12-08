@@ -183,23 +183,25 @@ test "the reference-assembly writer owns the surface pruning and the Cecil mecha
         }
         publicIndex = publicIndex + 1
     }
-    assert publicOperationCount == 1
+    assert publicOperationCount == 2
     tryWrite := EmitTaskRequiredWriterMethod("TryWrite", 4)
     assert tryWrite.get_IsStatic()
     assert tryWrite.get_ReturnType() == typeof(bool)
+    rescopeImplementation := EmitTaskRequiredWriterMethod("RescopeImplementation", 2)
+    assert rescopeImplementation.get_IsStatic()
+    assert rescopeImplementation.get_ReturnType() == typeof(byte[])
 
     privateMethods := writer.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
-    expected := new string[](10)
+    expected := new string[](9)
     expected[0] = "BuildReferenceTypeOwners"
     expected[1] = "ScanReferenceAssembly"
     expected[2] = "RecordReferenceAssembly"
     expected[3] = "RecordDefinedTypes"
     expected[4] = "GetOrAddAssemblyReference"
-    expected[5] = "RemoveUnusedCoreLibAssemblyReference"
-    expected[6] = "PruneToSurface"
-    expected[7] = "ReplaceBodyWithThrowNull"
-    expected[8] = "ApplyReferenceAssemblyAttribute"
-    expected[9] = "RescopeTypeReferences"
+    expected[5] = "PruneToSurface"
+    expected[6] = "ReplaceBodyWithThrowNull"
+    expected[7] = "ApplyReferenceAssemblyAttribute"
+    expected[8] = "RescopeTypeReferences"
     expectedIndex := 0
     while expectedIndex < expected.Length {
         matches := 0

@@ -176,7 +176,7 @@ class ColumnarBoundIdentifierPlanner {
             return plan.Status
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -202,7 +202,13 @@ class ColumnarBoundIdentifierPlanner {
 
         selection := EmptySelection()
         if !TryResolve(nodes, source, node, bindings, out selection) {
-            return false
+            staticField: FieldInfo? = null
+            if !TryFindBareStaticField(nodes, source, node, bindings, out staticField, out resultType) || staticField == null {
+                return false
+            }
+
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldsfld(), ColumnarSourceStaticMemberPlanner.AddStaticField(plan, staticField, resultType))
+            return true
         }
 
         if selection.Kind == ColumnarBoundIdentifierKind.BoxedCapture {
@@ -454,6 +460,18 @@ class ColumnarBoundIdentifierPlanner {
         return ColumnarSourceStaticMemberPlanner.TryBindStorageStaticField(enclosing, name, out field, out fieldType)
     }
 
+    // This lookup follows lexical/current-instance resolution. Its result can be loaded even when
+    // readonly; callers asking for a writable address still have to check the field's flags.
+    static func TryFindBareStaticField(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, out field: FieldInfo?, out fieldType: Type): bool {
+        field = null
+        fieldType = typeof(int)
+        if nodes.Kind(node) != ColumnarExpressionNodeKind.IdentifierExpression || nodes.ChildCount(node) != 0 || ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(nodes, source, node) {
+            return false
+        }
+
+        return TryFindEnclosingStaticField(bindings, nodes.Text(source, node), out field, out fieldType)
+    }
+
     // Member planning needs the semantic receiver type before it chooses a field/getter and,
     // for source value types, must preserve the original local/argument storage address. Ref/out
     // parameters with typed-ldind elements resolve directly (value reads deref through the table);
@@ -486,7 +504,8 @@ class ColumnarBoundIdentifierPlanner {
 
         name := nodes.Text(source, candidate)
         if name.Length == 0 || !bindings.ParameterOrdinals.ContainsKey(name) || !bindings.ParameterTypes.ContainsKey(name) {
-            return false
+            staticField: FieldInfo? = null
+            return TryFindBareStaticField(nodes, source, candidate, bindings, out staticField, out resultType)
         }
 
         parameterType := bindings.ParameterTypes[name]
@@ -538,6 +557,44 @@ class ColumnarBoundIdentifierPlanner {
     // Append a simple receiver. When preserveValueStorage is true, an ordinary source-struct
     // local/parameter is loaded by managed address (`ldloca`/`ldarga`) and a byref parameter uses
     // its existing address (`ldarg`). Other bindings keep the ordinary value-read lowering.
+    // THE ADDRESS OF A CAPTURED STRUCT'S SHARED STORAGE (#296). A captured local that something
+    // changes in place lives in a `StrongBox<T>`: the box local in the declaring body (`LiftedLocal`)
+    // and a display field holding the same box inside the lambda (`BoxedCapture`). Its storage is the
+    // box's `Value` field, so the address a struct call or member write needs is that field's, via
+    // `ldflda` -- a `ldfld` would hand the call a copy and lose the write.
+    static func TryAppendCapturedValueAddress(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out valueType: Type): bool {
+        valueType = typeof(int)
+        candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
+        if candidate < 0 || nodes.Kind(candidate) != ColumnarExpressionNodeKind.IdentifierExpression {
+            return false
+        }
+
+        selection := EmptySelection()
+        if !TryResolve(nodes, source, candidate, bindings, out selection) || selection.ResultType == null || !selection.ResultType.IsValueType || selection.ResultType.IsGenericParameter {
+            return false
+        }
+
+        if selection.Kind == ColumnarBoundIdentifierKind.BoxedCapture {
+            currentInstanceType := RequiredType(selection.CurrentInstanceType, "Boxed-capture selection has no current-instance type.")
+            plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), GetOrAddArgument(plan, 0, currentInstanceType, selection.CurrentInstanceIsAddress))
+            boxField := RequiredField(selection.FirstField, "Boxed-capture selection has no box field.")
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), plan.AddField(boxField))
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldflda(), plan.AddFieldWithSignature(RequiredField(selection.ValueField, "Boxed-capture selection has no value field."), boxField.FieldType, selection.ResultType, false))
+            valueType = selection.ResultType
+            return true
+        }
+
+        if selection.Kind == ColumnarBoundIdentifierKind.LiftedLocal {
+            boxLocal := RequiredLocal(selection.Local, "Lifted selection has no box local.")
+            plan.AppendAmbientLocalInstruction(ColumnarCodePlanContract.Ldloc(), plan.AddAmbientLocal(boxLocal))
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldflda(), plan.AddFieldWithSignature(RequiredField(selection.ValueField, "Lifted selection has no value field."), boxLocal.LocalType, selection.ResultType, false))
+            valueType = selection.ResultType
+            return true
+        }
+
+        return false
+    }
+
     static func TryAppendReceiver(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, preserveValueStorage: bool, plan: ColumnarCodePlan, out resultType: Type, out isAddress: bool): bool {
         resultType = typeof(int)
         isAddress = false
@@ -758,6 +815,14 @@ class ColumnarBoundIdentifierPlanner {
             memberField := RequiredField(selection.ValueField, "Captured-instance-field by-reference selection has no member field.")
             fieldIndex := plan.AddField(memberField)
             plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldflda(), fieldIndex)
+            elementType = selection.ResultType
+            return true
+        }
+
+        if selection.Kind == ColumnarBoundIdentifierKind.PlanLocal {
+            // A slot the plan declared (a state-machine body's stack local) is storage exactly as an
+            // ambient local is, and its address is `ldloca` on the plan's own pool index.
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), selection.PlanLocalIndex)
             elementType = selection.ResultType
             return true
         }

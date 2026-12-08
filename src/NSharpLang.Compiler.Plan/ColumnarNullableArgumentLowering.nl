@@ -81,8 +81,50 @@ class ColumnarNullableArgumentLowering {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
+    }
+
+    // `default` written AS `targetType`, as one value: the null reference for a reference type, and
+    // the all-zero value (`initobj` over a fresh local) for a struct, a `Nullable<T>` or a type parameter
+    // whose instantiation is not known here.
+    static func AppendDefaultValue(plan: ColumnarCodePlan, targetType: Type): bool {
+        ValidatePlan(plan)
+        ValidateType(targetType, "targetType")
+        if targetType.IsByRef || targetType.IsPointer || ColumnarCodePlanExecutor.IsVoidType(targetType) {
+            return false
+        }
+        if !targetType.IsValueType && !targetType.IsGenericParameter {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ldnull())
+            return true
+        }
+        typeIndex := plan.AddType(targetType)
+        zeroLocal := plan.DeclarePlanLocal(typeIndex)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), zeroLocal)
+        plan.AppendTypeInstruction(ColumnarCodePlanContract.Initobj(), typeIndex)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), zeroLocal)
+        return true
+    }
+
+    // A `null` or bare `default` value at a position of known type, in its own fragment like an
+    // argument: it has no type of its own, so the position's type is the one it is written as.
+    static func TryAppendTypelessValue(plan: ColumnarCodePlan, parentFragment: int, fragmentKind: int, sourceNode: int, targetType: Type): bool {
+        ValidatePlan(plan)
+        ValidateType(targetType, "targetType")
+        if fragmentKind == ColumnarExpressionNodeKind.NullLiteralExpression {
+            return TryAppendNullArgument(plan, parentFragment, fragmentKind, sourceNode, targetType)
+        }
+        if targetType.IsByRef || targetType.IsPointer || ColumnarCodePlanExecutor.IsVoidType(targetType) {
+            return false
+        }
+        checkpoint := plan.CreateCheckpoint()
+        fragment := plan.BeginFragment(parentFragment, fragmentKind, sourceNode)
+        if !AppendDefaultValue(plan, targetType) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+        plan.CompleteFragment(fragment, targetType)
+        return true
     }
 
     // The caller has already appended one value of actualType. Identity T? passes through;
@@ -128,7 +170,7 @@ class ColumnarNullableArgumentLowering {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 

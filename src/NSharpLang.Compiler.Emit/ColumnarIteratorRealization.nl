@@ -551,8 +551,9 @@ class ColumnarIteratorRealization {
         } else {
             table.RegisterIteratorType(fn.SourceFileId, funcOrdinal, shape.TypeName, sm, null)
         }
+        machineResolution := smTypeParamMap == null ? typeResolution : new ColumnarSemanticTypeResolution(typeResolution, smTypeParamMap)
         elementType: Type = null
-        if !TryResolveIteratorCanonical(shape.ElementCanonical, smTypeParamMap, typeResolution, out elementType) {
+        if !TryResolveIteratorCanonical(shape.ElementCanonical, smTypeParamMap, machineResolution, out elementType) {
             return Declined(
                 "emit.iterator.element-type",
                 "iterator element type '" + shape.ElementCanonical + "' could not be resolved for '" + declineLabel + "'",
@@ -562,11 +563,11 @@ class ColumnarIteratorRealization {
 
         enumerableOfT := ColumnarIteratorBodyPlanner.EnumerableInterfaceTypeOf(elementType)
         enumeratorOfT := ColumnarIteratorBodyPlanner.EnumeratorInterfaceTypeOf(elementType)
-        sm.AddInterfaceImplementation(enumerableOfT)
-        sm.AddInterfaceImplementation(enumeratorOfT)
-        sm.AddInterfaceImplementation(typeof(System.Collections.IEnumerable))
-        sm.AddInterfaceImplementation(typeof(System.Collections.IEnumerator))
-        sm.AddInterfaceImplementation(typeof(IDisposable))
+        ColumnarSourceBuilderInterfaces.Add(sm, enumerableOfT)
+        ColumnarSourceBuilderInterfaces.Add(sm, enumeratorOfT)
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(System.Collections.IEnumerable))
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(System.Collections.IEnumerator))
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(IDisposable))
 
         fields := new FieldInfo[](shape.FieldCount)
         fieldBuilders := new FieldBuilder[](shape.FieldCount)
@@ -581,7 +582,7 @@ class ColumnarIteratorRealization {
                 continue
             }
             fieldType: Type = null
-            if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], smTypeParamMap, typeResolution, out fieldType) {
+            if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], smTypeParamMap, machineResolution, out fieldType) {
                 return Declined(
                     "emit.iterator.field-type",
                     "iterator hoisted field type '" + shape.FieldCanonicals[i] + "' could not be resolved for '" + declineLabel + "'",
@@ -808,7 +809,12 @@ class ColumnarIteratorRealization {
         try {
             return TypeBuilder.GetMethod(builderType, definitionMethod)
         } catch ex: Exception {
-            throw new InvalidOperationException("kickoff async builder member rebinding failed: " + ex.Message)
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            // The original exception rides along as the inner one: its type and stack are what an
+            // internal compiler error report needs.
+            throw new InvalidOperationException("kickoff async builder member rebinding failed: " + ex.Message, ex)
         }
     }
 
@@ -1366,7 +1372,7 @@ class ColumnarIteratorRealization {
             builderType = builderDefinition.MakeGenericType([machineResultType])
             kickoffBuilderType = builderDefinition.MakeGenericType([resultType])
         }
-        sm.AddInterfaceImplementation(typeof(System.Runtime.CompilerServices.IAsyncStateMachine))
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(System.Runtime.CompilerServices.IAsyncStateMachine))
         compilerGeneratedCtor := typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute).GetConstructor(System.Type.EmptyTypes)
         if compilerGeneratedCtor == null {
             throw new InvalidOperationException("CompilerGeneratedAttribute's parameterless constructor was not found.")
@@ -1375,6 +1381,7 @@ class ColumnarIteratorRealization {
         fields := new FieldInfo[](shape.FieldCount)
         definitionFields := new FieldInfo[](shape.FieldCount)
         kickoffFields := new FieldInfo[](shape.FieldCount)
+        machineResolution := machineTypeParameterMap.Count == 0 ? typeResolution : new ColumnarSemanticTypeResolution(typeResolution, machineTypeParameterMap)
         i := 0
         while i < shape.FieldCount {
             role := shape.FieldRoles[i]
@@ -1404,7 +1411,7 @@ class ColumnarIteratorRealization {
                 i += 1
                 continue
             } else {
-                if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], machineTypeParameterMap, typeResolution, out fieldType) || !ColumnarTypeOfPlanner.IsSupportedType(fieldType) {
+                if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], machineTypeParameterMap, machineResolution, out fieldType) || !ColumnarTypeOfPlanner.IsSupportedType(fieldType) {
                     return Declined("emit.async.field-type", "async hoisted field type '" + shape.FieldCanonicals[i] + "' could not be resolved for '" + fn.Name + "'", fn.Name)
                 }
                 if role == ColumnarIteratorPlanner.LoopCaptureBoxFieldRole() {
@@ -2077,8 +2084,9 @@ class ColumnarIteratorRealization {
                 g = g + 1
             }
         }
+        machineResolution := smTypeParamMap == null ? typeResolution : new ColumnarSemanticTypeResolution(typeResolution, smTypeParamMap)
         elementType: Type = null
-        if !TryResolveIteratorCanonical(shape.ElementCanonical, smTypeParamMap, typeResolution, out elementType) || !ColumnarTypeOfPlanner.IsSupportedType(elementType) {
+        if !TryResolveIteratorCanonical(shape.ElementCanonical, smTypeParamMap, machineResolution, out elementType) || !ColumnarTypeOfPlanner.IsSupportedType(elementType) {
             return Declined(
                 "emit.iterator.element-type",
                 "iterator element type '" + shape.ElementCanonical + "' could not be resolved for '" + declineLabel + "'",
@@ -2117,9 +2125,9 @@ class ColumnarIteratorRealization {
         }
         asyncEnumerable := ColumnarIteratorBodyPlanner.AsyncEnumerableInterfaceTypeOf(elementType)
         asyncEnumerator := ColumnarIteratorBodyPlanner.AsyncEnumeratorInterfaceTypeOf(elementType)
-        sm.AddInterfaceImplementation(asyncEnumerable)
-        sm.AddInterfaceImplementation(asyncEnumerator)
-        sm.AddInterfaceImplementation(typeof(IAsyncDisposable))
+        ColumnarSourceBuilderInterfaces.Add(sm, asyncEnumerable)
+        ColumnarSourceBuilderInterfaces.Add(sm, asyncEnumerator)
+        ColumnarSourceBuilderInterfaces.Add(sm, typeof(IAsyncDisposable))
 
         fields := new FieldInfo[](shape.FieldCount)
         continuationField: FieldInfo = null
@@ -2145,7 +2153,7 @@ class ColumnarIteratorRealization {
                 // synchronous machine does.
                 i = i + 1
                 continue
-            } else if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], smTypeParamMap, typeResolution, out fieldType) || !ColumnarTypeOfPlanner.IsSupportedType(fieldType) {
+            } else if !TryResolveIteratorCanonical(shape.FieldCanonicals[i], smTypeParamMap, machineResolution, out fieldType) || !ColumnarTypeOfPlanner.IsSupportedType(fieldType) {
                 return Declined(
                     "emit.iterator.field-type",
                     "iterator hoisted field type '" + shape.FieldCanonicals[i] + "' could not be resolved for '" + declineLabel + "'",

@@ -91,6 +91,15 @@ func PrimitiveBinaryExecuteParameters(
     )
 }
 
+test "primitive binary admission distinguishes adjacent nodes across the old depth stride" {
+    literal := ColumnarExpressionNodeKind.IntLiteralExpression
+    binary := ColumnarExpressionNodeKind.BinaryExpression
+    nodes := new ColumnarNodeTable([literal, binary, literal, literal], [0, 1, 0, 2], [1, 1, 1, 1], [0, 0, 0, 0], [0, 2, 0, 0], [2, 3])
+    bindings := ColumnarRangePlannerEmptyBindings()
+    assert !ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, "1+2", 0, 256, bindings)
+    assert ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, "1+2", 1, 0, bindings)
+}
+
 test "primitive binary planner owns and executes every retained primitive addition family" {
     intPlan := PrimitiveBinaryPlan(
         "20 + 22",
@@ -2815,15 +2824,43 @@ test "primitive binary planner owns bitwise and or xor over ONE enum and KEEPS t
         PrimitiveBinaryPairBindings(probe, typeof(int))
     )
 
-    // The ordering, arithmetic and shift families are UNCHANGED: only and/or/xor grew an enum arm.
+    // C# defines no E + E, so two enums never add.
     PrimitiveBinaryDeclines(
         "left + right",
         PrimitiveBinaryParameterBindings(probe)
     )
-    PrimitiveBinaryDeclines(
+
+    // Ordering over ONE enum compares the underlying values and answers bool.
+    lessPlan := PrimitiveBinaryPlan(
         "left < right",
         PrimitiveBinaryParameterBindings(probe)
     )
+    assert lessPlan.ResultType == typeof(bool)
+    assert PrimitiveBinaryExecuteParameters(
+        lessPlan,
+        typeof(bool),
+        probe,
+        probe,
+        ColumnarRangePlannerProbeEnum.One,
+        ColumnarRangePlannerProbeEnum.Four
+    ) == "True"
+
+    // E - E is the distance in the underlying type.
+    distancePlan := PrimitiveBinaryPlan(
+        "left - right",
+        PrimitiveBinaryParameterBindings(probe)
+    )
+    assert distancePlan.ResultType == typeof(int)
+    assert PrimitiveBinaryExecuteParameters(
+        distancePlan,
+        typeof(int),
+        probe,
+        probe,
+        ColumnarRangePlannerProbeEnum.One,
+        ColumnarRangePlannerProbeEnum.Four
+    ) == "-3"
+
+    // Shifts stay integral-only.
     PrimitiveBinaryDeclines(
         "left << right",
         PrimitiveBinaryPairBindings(probe, typeof(int))

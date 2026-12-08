@@ -112,6 +112,67 @@ compound assignment and `++`/`--` on reflected properties and on source explicit
 (`TryEmitPropertyReadModifyWrite`), and `Count += n` / `this.Count += n` on the current instance
 (`TryEmitCurrentInstanceCompound`, which also closed a pre-existing gap for plain fields).
 
+## Mutating struct calls through storage (#295)
+
+A struct method's receiver is passed by ADDRESS whenever it is a variable, the C# rule. Both
+owners agree:
+
+- Plan: `ColumnarDirectCallPlanner.AppendExplicitReceiver` asks
+  `ColumnarInstanceMemberPlanner.TryAppendValueStorageAddress`, which walks a local/param
+  (`ldloca`/`ldarga`), a bare or qualified static (`ldsflda`) -- a static of a CONSTRUCTED source
+  generic class too (`G<int>.shared`, rebound through
+  `ColumnarExternalStaticMemberPlanner.TryFindConstructedSourceGenericStaticField`), an sz-array
+  element (`ldelema`, the `ColumnarCodePlanContract.Ldelema()` row the executor validates against
+  the exact element type; a from-end `System.Index` is resolved first by
+  `ColumnarRangeIndexPlanner.AppendArrayIndexOffset`, the same offset an element read takes) and
+  instance field hops (`ldflda`, or the object reference for a class owner). On failure it rolls
+  back to its checkpoint and the old copy-receiver path runs.
+- A `T[]` element receiver of a type-parameter call (`xs[0].Bump()` with `T : IBump`) is emitted by
+  `ColumnarIlEmitter.TryEmitGenericParameterElementStorageCall` as Roslyn does:
+  `readonly. ldelema !!T` then `constrained. !!T callvirt`.
+- IL emitter: `TryGetAddressableTargetType`/`EmitAddressOfByRefTarget` cover bare statics
+  (`TryFindBareStaticStorageField`), array elements and member chains; `TryResolveMemberWriteChain`
+  accepts a bare static ROOT (`RootElementAddress` on an identifier root means `ldsflda`).
+- Those emitter arms decide addressability BEFORE emitting, from preflight types, and preflight
+  cannot type every index or array expression (`arr[i++]`, `arr[match m { ... }]`,
+  `(t ? a : b)[0]`). For a call receiver `obj[index]` that preflight leaves untyped,
+  `TryEmitBclMethodCall` decides by EMITTING instead (`IsElementReceiverAddressedByEmission`): the
+  indexed value, then `EmitIndexedElement(..., elementAddress: true)` -- the shared element read of
+  the IndexAccess arm -- which leaves `ldelema` for a value-type sz-array element and the element
+  value for anything else (a list, a dictionary, a string). It must never fall back to the copy for
+  an sz-array element: that was the silent miscompile.
+- A call on a readonly value-type field uses a defensive copy. A reference read from a readonly
+  field still points to the original object, including when the reference is nested in a readonly
+  struct. Bare statics follow the same rule as qualified statics. Call results, `List<T>` indexers
+  and properties yield values, so calls on the structs they return also use a copy.
+- Known gap (pre-existing, baseline identical): a bare or `this.`-qualified readonly field of the
+  CURRENT instance in an ordinary method (`s.Bump()` inside the declaring class) is still addressed;
+  the fragment bindings do not know whether the body is a constructor, which is where that address
+  is legal.
+
+Tests: `tests/native/member-write-receivers/MutatingReceivers.tests.nl`,
+`ColumnarCodePlanElementAddress.tests.nl`.
+
+## Captured structs changed in place (#296)
+
+A lambda snapshots a capture by value unless something writes it. A struct is also written by a call
+on it or a member write through it, so `ColumnarClosureBindingPlanner.ComputeValueMutationLiftCandidates`
+nominates captured names that are call receivers (`IsNameCallReceiver`) or structurally written; the
+emitter lifts them into `StrongBox<T>` only when the declared type is an in-place-mutable struct
+(`ShouldLiftCapture` / `IsInPlaceMutableValueType`: not a class, primitive, enum or generic parameter).
+Source structs are liftable (`IsLiftableValueType` no longer refuses type builders), closed source
+generics (`P<string>`, a `TypeBuilderInstantiation`) included: every type question on the lift path
+goes through the builder-safe facts (`RuntimeTypeShapeFacts.IsEnumType`), because `Type.IsEnum`
+throws on an instantiation. A store into a box (`p = ...` on either side of the lambda) takes the
+same value seam a local store does (`TryEmitAssignableValue`), so a fresh `Box<string>`
+instantiation object, a struct into its nullable and an `int` into a `long` box all store. Calls address the
+box's `Value` (`ColumnarBoundIdentifierPlanner.TryAppendCapturedValueAddress`; the emitter's
+`EmitAddressOfByRefTarget`), and member writes take a captured root in `TryResolveMemberWriteChain`.
+An unlifted struct that a call changes still declines at capture rather than snapshot.
+Known decline (pre-existing): a lambda that both captures a lifted local and calls a struct method on
+a field of `this`. Tests: `tests/native/census-closures/MutatedStructCaptures.tests.nl`,
+`ColumnarClosureValueMutation.tests.nl`.
+
 ## Attribute placement
 
 N# has no `[field:]`/`[property:]` prefix, so `[AttributeUsage]` decides

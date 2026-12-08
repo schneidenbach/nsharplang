@@ -491,8 +491,8 @@ test "020 s37 playground diagnostic spans: Check LoopControlOutsideLoop Preserve
     assert PgSummary(response) == "2/0/0"
     assert PgCount(response) == 2
     assert PgCensus(response) == "NL103@4:5+5;NL103@5:5+8;", PgCensus(response)
-    assert PgRow(response, 0) == "NL103|error|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Program.nl|4|5|5"
-    assert PgDetail(response, 0) == "    break|<null>|Move this `break` inside a loop, or remove it if there is no loop to exit.|<null>"
+    assert PgRow(response, 0) == "NL103|error|'break' can only be used inside a loop or switch — there's no target to break out of here|Program.nl|4|5|5"
+    assert PgDetail(response, 0) == "    break|<null>|Move this `break` inside a loop or switch, or remove it.|<null>"
     assert PgRow(response, 1) == "NL103|error|'continue' can only be used inside a loop (for, foreach, while) — there's no loop to continue here|Program.nl|5|5|8"
     assert PgDetail(response, 1) == "    continue|<null>|Move this `continue` inside a loop, or remove it if there is no loop to continue.|<null>"
     assert PgRow(response, 2) == "<no-such-diagnostic>"
@@ -501,7 +501,7 @@ test "020 s37 playground diagnostic spans: Check LoopControlOutsideLoop Preserve
     assert PgFileName(other) == "Program.tests.nl"
     assert PgCount(other) == 2
     assert PgCensus(other) == "NL103@4:5+5;NL103@5:5+8;", PgCensus(other)
-    assert PgRow(other, 0) == "NL103|error|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Program.tests.nl|4|5|5"
+    assert PgRow(other, 0) == "NL103|error|'break' can only be used inside a loop or switch — there's no target to break out of here|Program.tests.nl|4|5|5"
     assert PgRow(other, 1) == "NL103|error|'continue' can only be used inside a loop (for, foreach, while) — there's no loop to continue here|Program.tests.nl|5|5|8"
 }
 

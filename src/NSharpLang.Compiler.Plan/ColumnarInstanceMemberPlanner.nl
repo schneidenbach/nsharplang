@@ -160,7 +160,7 @@ class ColumnarInstanceMemberPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -286,77 +286,184 @@ class ColumnarInstanceMemberPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
-    // Leaves an exact managed address to a value-typed instance field. This is intentionally
-    // narrower than ordinary member reads: properties and non-addressable receiver expressions
-    // cannot preserve mutation semantics and remain with later receiver owners.
-    static func TryAppendAddressableValueReceiver(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, parentFragment: int, expectedType: Type): bool {
-        if nodes == null || source == null || bindings == null || plan == null || expectedType == null || !expectedType.IsValueType || expectedType.IsGenericTypeDefinition {
+    // THE ADDRESS OF A VALUE-TYPE VARIABLE, which is what a call on it passes as `this` (#295).
+    //
+    // A struct method takes `this` as a managed pointer, and C# hands it the RECEIVER'S OWN STORAGE
+    // whenever the receiver is a variable, so a method that assigns one of its own fields changes the
+    // variable it was called on. The variables are exactly the shapes answered here, composed to any
+    // depth the way C#'s own addressable-expression emitter composes them:
+    //
+    //   a LOCAL or PARAMETER (or a field of the current instance)  -> `ldloca` / `ldarga` / `ldarg`
+    //   a CAPTURED local lifted into a `StrongBox<T>`               -> the box, then `ldflda Value`
+    //   a STATIC FIELD (`Holder.shared`)                            -> `ldsflda`
+    //   an ARRAY ELEMENT of a value type (`points[i]`)              -> the array, the index, `ldelema`
+    //   an INSTANCE FIELD of a value type (`h.outer.counter`)       -> the owner, then `ldflda`, where
+    //       the owner is an object REFERENCE when its type is a class and otherwise itself the
+    //       address of a variable, answered by this same function
+    //
+    // Everything else has no storage of its own -- a call result, a property read (an auto-property
+    // included: its backing field is an implementation detail, and a property read is a copy in C#),
+    // a value-typed field of such a result -- and is refused, so the caller takes the copy C# takes.
+    // Every row this appends is rolled back on a refusal.
+    static func TryAppendValueStorageAddress(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, out storageType: Type): bool {
+        storageType = typeof(int)
+        if nodes == null || source == null || bindings == null || plan == null || depth > 200 {
             return false
         }
 
         candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
-        if candidate < 0 || nodes.Kind(candidate) != ColumnarExpressionNodeKind.MemberAccessExpression || nodes.ChildCount(candidate) != 1 {
+        if candidate < 0 {
             return false
         }
 
         checkpoint := plan.CreateCheckpoint()
         try {
-            receiver := nodes.Child(candidate, 0)
-            receiverType := typeof(int)
-            directStorage := false
-            byRefParameter := false
-            if !ColumnarBoundIdentifierPlanner.TryGetReceiverType(nodes, source, receiver, bindings, out receiverType, out directStorage, out byRefParameter) {
-                plan.Rollback(checkpoint)
-                return false
+            if TryAppendValueStorageAddressCore(nodes, source, candidate, bindings, handles, plan, parentFragment, depth, out storageType) {
+                return true
             }
 
-            memberName := RewriteTupleMemberName(nodes, source, receiver, nodes.Text(source, candidate), bindings)
-            selection := EmptySelection()
-            // AN AUTO-PROPERTY'S STORAGE IS NOT AN ADDRESSABLE RECEIVER. This assembly reaches the
-            // member through its backing field, but the member is a property, and a property read is
-            // a copy: `holder.Counter.Bump()` bumps a copy here exactly as it does through the getter
-            // in another assembly, and as it does in C#.
-            if !TrySelect(receiverType, memberName, bindings, out selection) || selection.Kind != ColumnarInstanceMemberKind.Field || ColumnarAutoPropertyEmitter.IsBackingField(selection.Field) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(selection.ResultType, expectedType) {
-                plan.Rollback(checkpoint)
-                return false
-            }
-
-            receiverIsAddress := false
-            if selection.ReceiverIsReference {
-                receiverNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, receiver)
-                if receiverNode < 0 {
-                    plan.Rollback(checkpoint)
-                    return false
-                }
-
-                receiverFragment := plan.BeginFragment(parentFragment, nodes.Kind(receiverNode), receiverNode)
-                if !ColumnarBoundIdentifierPlanner.TryAppendReceiver(nodes, source, receiver, bindings, false, plan, out receiverType, out receiverIsAddress) || receiverIsAddress {
-                    plan.Rollback(checkpoint)
-                    return false
-                }
-
-                plan.CompleteFragment(receiverFragment, receiverType)
-            } else if (!directStorage && !byRefParameter) || !ColumnarBoundIdentifierPlanner.TryAppendReceiver(nodes, source, receiver, bindings, true, plan, out receiverType, out receiverIsAddress) || !receiverIsAddress {
-                plan.Rollback(checkpoint)
-                return false
-            }
-
-            field := selection.Field
-            if field == null {
-                throw new InvalidOperationException("Addressable instance-field selection has no exact handle.")
-            }
-
-            fieldIndex := plan.AddFieldWithSignature(field, selection.DeclaringType, selection.ResultType, false)
-            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldflda(), fieldIndex)
-            return true
+            plan.Rollback(checkpoint)
+            return false
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
+    }
+
+    static func TryAppendValueStorageAddressCore(nodes: ColumnarNodeTable, source: string, candidate: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, out storageType: Type): bool {
+        storageType = typeof(int)
+        kind := nodes.Kind(candidate)
+
+        if kind == ColumnarExpressionNodeKind.IdentifierExpression {
+            bindingType := typeof(int)
+            directStorage := false
+            byRefParameter := false
+            if ColumnarBoundIdentifierPlanner.TryAppendCapturedValueAddress(nodes, source, candidate, bindings, plan, out storageType) {
+                return true
+            }
+            if !ColumnarBoundIdentifierPlanner.TryGetReceiverType(nodes, source, candidate, bindings, out bindingType, out directStorage, out byRefParameter) || !directStorage {
+                return TryAppendEnclosingStaticFieldAddress(nodes, source, candidate, bindings, plan, out storageType)
+            }
+            if !bindingType.IsValueType {
+                return false
+            }
+
+            isAddress := false
+            return ColumnarBoundIdentifierPlanner.TryAppendReceiver(nodes, source, candidate, bindings, true, plan, out storageType, out isAddress) && isAddress
+        }
+
+        if kind == ColumnarExpressionNodeKind.IndexAccessExpression && nodes.ChildCount(candidate) == 2 {
+            arrayType := typeof(int)
+            if !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, nodes.Child(candidate, 0), bindings, handles, plan, parentFragment, depth + 1, out arrayType) || !ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType) {
+                return false
+            }
+
+            elementType := arrayType.GetElementType()
+            if elementType == null || elementType.IsGenericParameter || !elementType.IsValueType {
+                return false
+            }
+
+            // An `int` index is the element's offset as it stands; a from-end `System.Index`
+            // (`points[^1]`) is resolved against the array's length first, as a read resolves it.
+            indexType := typeof(int)
+            if !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, nodes.Child(candidate, 1), bindings, handles, plan, parentFragment, depth + 1, out indexType) {
+                return false
+            }
+            if indexType == typeof(Index) && handles != null {
+                ColumnarRangeIndexPlanner.AppendArrayIndexOffset(plan, handles, arrayType)
+            } else if indexType != typeof(int) {
+                return false
+            }
+
+            plan.AppendTypeInstruction(ColumnarCodePlanContract.Ldelema(), plan.AddType(elementType))
+            storageType = elementType
+            return true
+        }
+
+        if kind != ColumnarExpressionNodeKind.MemberAccessExpression || nodes.ChildCount(candidate) != 1 {
+            return false
+        }
+
+        // A `readonly` static is not a variable outside its initializer, so a call on it runs on a
+        // copy (C#'s defensive copy); only a writable static is addressed.
+        staticField: FieldInfo? = null
+        staticFieldType := typeof(object)
+        if ColumnarSourceStaticMemberPlanner.TryFindQualifiedStaticField(nodes, source, candidate, bindings, out staticField, out staticFieldType) && staticField != null {
+            if staticField.IsInitOnly || !staticFieldType.IsValueType || staticFieldType.IsGenericParameter {
+                return false
+            }
+
+            return ColumnarSourceStaticMemberPlanner.TryAppendStaticFieldAddress(nodes, source, candidate, bindings, plan, out storageType)
+        }
+        if ColumnarExternalStaticMemberPlanner.TryFindConstructedSourceGenericStaticField(nodes, source, candidate, bindings, out staticField, out staticFieldType) && staticField != null {
+            if staticField.IsInitOnly || staticField.IsLiteral || !staticFieldType.IsValueType || staticFieldType.IsGenericParameter {
+                return false
+            }
+
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldsflda(), ColumnarSourceStaticMemberPlanner.AddStaticField(plan, staticField, staticFieldType))
+            storageType = staticFieldType
+            return true
+        }
+
+        // The owner first: the address of a value-type variable when it is one, and otherwise its
+        // value, which must then be an object reference -- the field of a value with no storage of
+        // its own is a copy, not a variable.
+        owner := nodes.Child(candidate, 0)
+        ownerType := typeof(int)
+        ownerIsAddress := TryAppendValueStorageAddress(nodes, source, owner, bindings, handles, plan, parentFragment, depth + 1, out ownerType)
+        if !ownerIsAddress && !ColumnarRangeIndexPlanner.TryAppendPlannableValue(nodes, source, owner, bindings, handles, plan, parentFragment, depth + 1, out ownerType) {
+            return false
+        }
+
+        memberName := RewriteTupleMemberName(nodes, source, owner, nodes.Text(source, candidate), bindings)
+        selection := EmptySelection()
+        if !TrySelect(ownerType, memberName, bindings, out selection) || selection.Kind != ColumnarInstanceMemberKind.Field || ColumnarAutoPropertyEmitter.IsBackingField(selection.Field) || !selection.ResultType.IsValueType || selection.ResultType.IsGenericParameter || selection.ReceiverIsReference == ownerIsAddress {
+            return false
+        }
+
+        field := selection.Field
+        if field == null {
+            throw new InvalidOperationException("Addressable instance-field selection has no exact handle.")
+        }
+
+        // A `readonly` instance field is not a variable outside its constructor either, wherever its
+        // owner lives (a local, an array element, a static): a call on it runs on C#'s defensive
+        // copy, which the caller takes once this refuses.
+        if field.IsInitOnly {
+            return false
+        }
+
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldflda(), plan.AddFieldWithSignature(field, selection.DeclaringType, selection.ResultType, false))
+        storageType = selection.ResultType
+        return true
+    }
+
+    // A value-type STATIC FIELD of the enclosing type named bare (`shared.Bump()` inside the type that
+    // declares `static shared`). Every lexical binding shadows it, exactly as it does for a read.
+    static func TryAppendEnclosingStaticFieldAddress(nodes: ColumnarNodeTable, source: string, candidate: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out storageType: Type): bool {
+        storageType = typeof(int)
+        if nodes.ChildCount(candidate) != 0 || ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(nodes, source, candidate) {
+            return false
+        }
+
+        name := nodes.Text(source, candidate)
+        if name.Length == 0 || bindings.Locals.ContainsKey(name) || bindings.PlanLocals.ContainsKey(name) || bindings.ParameterOrdinals.ContainsKey(name) || bindings.LiftedLocals.ContainsKey(name) || (bindings.BoxedCaptures != null && bindings.BoxedCaptures.ContainsKey(name)) {
+            return false
+        }
+
+        field: FieldInfo? = null
+        fieldType := typeof(object)
+        if !ColumnarBoundIdentifierPlanner.TryFindEnclosingStaticField(bindings, name, out field, out fieldType) || field == null || field.IsInitOnly || !fieldType.IsValueType || fieldType.IsGenericParameter {
+            return false
+        }
+
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldsflda(), ColumnarSourceStaticMemberPlanner.AddStaticField(plan, field, fieldType))
+        storageType = fieldType
+        return true
     }
 
     static func TryGetComposedReceiverType(nodes: ColumnarNodeTable, source: string, receiver: int, bindings: ColumnarFragmentBindings, out receiverType: Type): bool {
@@ -464,14 +571,20 @@ class ColumnarInstanceMemberPlanner {
     // It is asked ONLY after the four named arms decline, so no receiver that has an owner today
     // changes owners — in particular a static member read still belongs to the external-static owner
     // rather than to the dispatcher's enum arm.
+    //
+    // An AWAITED receiver (`(await t).Length` in an async body) is the same kind of value: the
+    // dispatcher's await arm runs the suspension through the state machine and leaves the result on
+    // an otherwise empty stack, exactly where the member read wants its receiver.
     static func TryAppendChainedReceiver(nodes: ColumnarNodeTable, source: string, receiverNode: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, parentFragment: int, allowPrimitiveBinary: bool, out receiverType: Type): bool {
         receiverType = typeof(int)
         if nodes == null || source == null || bindings == null || plan == null || receiverNode < 0 || receiverNode >= nodes.Kinds.Length {
             return false
         }
 
+        // A BRANCH-MERGE RECEIVER (`(name ?? "").Length`, `(ok ? a : b).Count`) is one value the
+        // conditional owner plans in every position, so it chains exactly like a call result does.
         kind := nodes.Kind(receiverNode)
-        if kind != ColumnarExpressionNodeKind.MemberAccessExpression && kind != ColumnarExpressionNodeKind.CallExpression {
+        if kind != ColumnarExpressionNodeKind.MemberAccessExpression && kind != ColumnarExpressionNodeKind.CallExpression && kind != ColumnarExpressionNodeKind.AwaitExpression && !ColumnarConditionalPlanner.IsBranchMergeValue(nodes, source, receiverNode) {
             return false
         }
 
@@ -1088,6 +1201,17 @@ class ColumnarInstanceMemberPlanner {
             }
         }
 
+        indexedNames := bindings.IndexedTupleNames
+        if names == null && indexedNames != null && nodes.Kind(candidate) == ColumnarExpressionNodeKind.IndexAccessExpression && nodes.ChildCount(candidate) == 2 {
+            collection := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(candidate, 0))
+            if collection >= 0 && nodes.Kind(collection) == ColumnarExpressionNodeKind.IdentifierExpression {
+                local: LocalBuilder? = null
+                if bindings.Locals.TryGetValue(nodes.Text(source, collection), out local) && local != null {
+                    indexedNames.TryGetValue(local, out names)
+                }
+            }
+        }
+
         if names == null {
             return memberName
         }
@@ -1259,6 +1383,10 @@ class ColumnarInstanceMemberPlanner {
 
     // Which of a generic type DEFINITION's type-argument positions its indexer answers, or -1.
     static func IndexerResultArgumentPosition(definition: Type): int {
+        if definition is TypeBuilder {
+            return -1
+        }
+
         parameters := definition.GetGenericArguments()
         for property in definition.GetProperties(BindingFlags.Public | BindingFlags.Instance) {
             if property.GetIndexParameters().Length == 0 {

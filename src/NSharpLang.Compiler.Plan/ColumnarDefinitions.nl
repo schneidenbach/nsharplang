@@ -111,6 +111,9 @@ class ColumnarInstanceMethodDef {
     DoesNotReturn: bool
     // The `[DoesNotReturnIf(bool)]` each parameter carries, in declaration order — see DoesNotReturn.
     ParameterDoesNotReturnIf: int[]
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-method-returning-named-tuple-member); this
+    // spelling waits only on the pinned seed and can be collapsed to `T.Pair().Min` at the next reseed.
+    //
     // The return type AS WRITTEN, tuple element labels and all, or null. A `ValueTuple` erases the
     // labels at the IL level, so a caller that writes `pair.Min` needs the declaration's spelling to
     // rewrite the access onto `Item1`. Free functions have carried this since named tuples landed; a
@@ -263,6 +266,9 @@ class ColumnarSiblingViewProjections {
     SiblingCount: int
     CallFacts: Dictionary<string, ColumnarSiblingCallFacts>?
     Overloads: Dictionary<string, List<ColumnarSiblingMethodDefinition>>?
+    // The view's real overload groups, as `ColumnarFreeFunctionScope` built them beside it. Null for
+    // a view no scope registered (a hand-built test view), whose names then have one declaration.
+    OverloadGroups: Dictionary<string, List<ColumnarSiblingMethodDefinition>>?
     Names: HashSet<string>?
 
     private static readonly byView: ConditionalWeakTable<object, ColumnarSiblingViewProjections> = new ConditionalWeakTable<object, ColumnarSiblingViewProjections>()
@@ -271,7 +277,15 @@ class ColumnarSiblingViewProjections {
         SiblingCount = siblingCount
         CallFacts = null
         Overloads = null
+        OverloadGroups = null
         Names = null
+    }
+
+    // Recorded once by the scope that built the view, before any body reads it.
+    static func RegisterOverloadGroups(siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>, groups: Dictionary<string, List<ColumnarSiblingMethodDefinition>>) {
+        projections := ColumnarSiblingViewProjections.For(siblings)
+        projections.OverloadGroups = groups
+        projections.CallFacts = null
     }
 
     static func For(siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>): ColumnarSiblingViewProjections {
@@ -296,23 +310,77 @@ class ColumnarSiblingViewProjections {
 
         facts := new Dictionary<string, ColumnarSiblingCallFacts>(StringComparer.Ordinal)
         for entry in siblings {
-            sibling := entry.Value
-            facts[entry.Key] = new ColumnarSiblingCallFacts(
-                sibling.Method,
-                sibling.ParamTypes,
-                sibling.ParamModifierKinds,
-                sibling.ReturnType,
-                sibling.TypeParams.Length,
-                sibling.ParamNames,
-                sibling.ParamDefaultKinds,
-                sibling.ParamDefaultTexts,
-                sibling.SpecialConstraints,
-                sibling.BaseConstraints,
-                sibling.InterfaceConstraints
-            )
+            facts[entry.Key] = ColumnarSiblingCallFacts.For(entry.Value)
         }
+        AttachOverloads(facts, projections.OverloadGroups)
         projections.CallFacts = facts
         return facts
+    }
+
+    // A name with more than one visible declaration carries all of them on its primary facts. The
+    // group's first entry IS the primary declaration (the view and the group are built together), so
+    // the primary facts object leads the list and the others follow in declaration order.
+    static func AttachOverloads(facts: Dictionary<string, ColumnarSiblingCallFacts>, groups: Dictionary<string, List<ColumnarSiblingMethodDefinition>>?) {
+        if groups == null {
+            return
+        }
+        for entry in groups {
+            group := entry.Value
+            primary: ColumnarSiblingCallFacts? = null
+            if group == null || group.Count < 2 || !facts.TryGetValue(entry.Key, out primary) || primary == null {
+                continue
+            }
+            primary.Overloads = BuildOverloadList(primary, group)
+        }
+    }
+
+    static func BuildOverloadList(primary: ColumnarSiblingCallFacts, group: List<ColumnarSiblingMethodDefinition>): List<ColumnarSiblingCallFacts> {
+        overloads := new List<ColumnarSiblingCallFacts>()
+        for definition in group {
+            if Object.ReferenceEquals(definition.Method, primary.Method) {
+                overloads.Add(primary)
+            } else {
+                overloads.Add(ColumnarSiblingCallFacts.For(definition))
+            }
+        }
+        return overloads
+    }
+
+    // AN OVERLOADED NAME HAS NO FACTS OF ITS OWN. The view keeps one PRIMARY declaration per name
+    // (the first one declared), and a planner that read the primary's facts for `w(1)` planned a call
+    // to `w(long)` whenever `w(long)` was declared before `w(int)` -- declaration order deciding an
+    // overload, which the language forbids. The analyzer has already chosen the best member for every
+    // call site (`AnalyzerSyntheticCallWalk.BindNSharpCall`), so an overloaded name's facts carry a
+    // selector that reads THAT choice back for the call being planned, while keeping the full
+    // `Overloads` list for paths without a semantic selection.
+    static func WithOverloadSelection(facts: Dictionary<string, ColumnarSiblingCallFacts>, context: ColumnarEmitContext?): Dictionary<string, ColumnarSiblingCallFacts> {
+        if context == null {
+            return facts
+        }
+
+        selected: Dictionary<string, ColumnarSiblingCallFacts>? = null
+        for entry in context.SiblingOverloads {
+            group := entry.Value
+            primary: ColumnarSiblingCallFacts? = null
+            if group == null || group.Count < 2 || !facts.TryGetValue(entry.Key, out primary) || primary == null {
+                continue
+            }
+
+            if selected == null {
+                selected = new Dictionary<string, ColumnarSiblingCallFacts>(facts, StringComparer.Ordinal)
+            }
+
+            overloaded := ColumnarSiblingCallFacts.For(group[0])
+            overloaded.OverloadSelector = new ColumnarSiblingOverloadSelector(context, entry.Key)
+            overloaded.Overloads = primary.Overloads ?? BuildOverloadList(overloaded, group)
+            selected[entry.Key] = overloaded
+        }
+
+        if selected == null {
+            return facts
+        }
+
+        return selected
     }
 
     // The view's names as an ordinal set, so a planner's "is this name a callable sibling" is a lookup
@@ -351,8 +419,47 @@ class ColumnarSiblingViewProjections {
     }
 }
 
+// THE ANALYZER'S CHOICE AMONG A FREE FUNCTION'S OVERLOADS, READ BACK FOR ONE CALL SITE.
+//
+// The semantic model records the declaration the analyzer bound at the callee's position, and
+// `ColumnarEmitContext.TryGetBoundSibling` maps that declaration to its builder. A call site the
+// analyzer recorded nothing for has no selection, and the planner then has no facts to plan it with.
+class ColumnarSiblingOverloadSelector {
+    context: ColumnarEmitContext
+    name: string
+    selected: Dictionary<object, ColumnarSiblingCallFacts>
+
+    constructor(emitContext: ColumnarEmitContext, overloadedName: string) {
+        context = emitContext
+        name = overloadedName
+        selected = new Dictionary<object, ColumnarSiblingCallFacts>()
+    }
+
+    func TrySelect(calleeOffset: int, out facts: ColumnarSiblingCallFacts?): bool {
+        facts = null
+        sibling: ColumnarSiblingMethodDefinition? = null
+        if calleeOffset < 0 || !context.TryGetBoundSibling(calleeOffset, out sibling) || sibling == null || sibling.Method.Name != name {
+            return false
+        }
+
+        cached: ColumnarSiblingCallFacts? = null
+        if selected.TryGetValue(sibling, out cached) && cached != null {
+            facts = cached
+            return true
+        }
+
+        created := ColumnarSiblingCallFacts.For(sibling)
+        selected[sibling] = created
+        facts = created
+        return true
+    }
+}
+
 class ColumnarSiblingCallFacts {
     Method: MethodInfo
+    // Non-null when the name has more than one declaration: these facts are then only the primary's,
+    // and a call site must ask the selector which declaration it actually calls.
+    OverloadSelector: ColumnarSiblingOverloadSelector?
     ParameterTypes: Type[]
     ParameterModifierKinds: int[]
     ReturnType: Type
@@ -366,6 +473,12 @@ class ColumnarSiblingCallFacts {
     ParameterNames: string[]
     ParameterDefaultKinds: int[]
     ParameterDefaultTexts: string[]
+    // EVERY FREE FUNCTION THE CALLER'S FILE SEES UNDER THIS NAME, this one first and the rest in
+    // declaration order, when there is more than one. Null for a name with a single declaration. A
+    // call spelled as a member of its receiver (`"s".Add("t")` against `Add(this o: string, ...)`)
+    // chooses among these by its arguments, exactly as a bare overloaded call does; a planner that
+    // read only the first declaration would bind whichever overload happened to be written first.
+    Overloads: List<ColumnarSiblingCallFacts>?
 
     constructor(method: MethodInfo, parameterTypes: Type[], parameterModifierKinds: int[], returnType: Type, typeParameterCount: int, parameterNames: string[]? = null, parameterDefaultKinds: int[]? = null, parameterDefaultTexts: string[]? = null, typeParameterSpecialConstraints: int[]? = null, typeParameterBaseConstraints: Type?[]? = null, typeParameterInterfaceConstraints: Type[][]? = null) {
         if method == null || parameterTypes == null || parameterModifierKinds == null || returnType == null {
@@ -383,6 +496,24 @@ class ColumnarSiblingCallFacts {
         ParameterNames = parameterNames ?? new string[](0)
         ParameterDefaultKinds = parameterDefaultKinds ?? new int[](0)
         ParameterDefaultTexts = parameterDefaultTexts ?? new string[](0)
+        OverloadSelector = null
+        Overloads = null
+    }
+
+    static func For(sibling: ColumnarSiblingMethodDefinition): ColumnarSiblingCallFacts {
+        return new ColumnarSiblingCallFacts(
+            sibling.Method,
+            sibling.ParamTypes,
+            sibling.ParamModifierKinds,
+            sibling.ReturnType,
+            sibling.TypeParams.Length,
+            sibling.ParamNames,
+            sibling.ParamDefaultKinds,
+            sibling.ParamDefaultTexts,
+            sibling.SpecialConstraints,
+            sibling.BaseConstraints,
+            sibling.InterfaceConstraints
+        )
     }
 }
 
@@ -393,6 +524,7 @@ class ColumnarPropertyDef {
     Getter: MethodBuilder
     Setter: MethodBuilder?
     PropertyType: Type
+    IndexParameterTypes: Type[]
     SourceFilePath: string?
     SourceLine: int
     SourceColumn: int
@@ -406,7 +538,7 @@ class ColumnarPropertyDef {
     // emitting a reference the JIT will not resolve.
     IsInitOnly: bool
 
-    constructor(getter: MethodBuilder, setter: MethodBuilder?, propertyType: Type, token: ColumnarPropertyDefinitionToken, isInitOnly: bool = false) {
+    constructor(getter: MethodBuilder, setter: MethodBuilder?, propertyType: Type, token: ColumnarPropertyDefinitionToken, isInitOnly: bool = false, indexParameterTypes: Type[]? = null) {
         if getter == null || propertyType == null || token == null {
             throw new InvalidOperationException("Source property definition facts cannot be null.")
         }
@@ -417,14 +549,14 @@ class ColumnarPropertyDef {
         SourceFilePath = null
         SourceLine = 0
         SourceColumn = 0
-        GetterParameterCount = 0
-        SetterParameterCount = setter == null ? 0 : 1
+        IndexParameterTypes = indexParameterTypes ?? Type.EmptyTypes
+        GetterParameterCount = IndexParameterTypes.Length
+        SetterParameterCount = setter == null ? 0 : GetterParameterCount + 1
         IsInitOnly = isInitOnly
     }
 
     // Define the accessors and their signature fact atomically. A ColumnarPropertyDef cannot
-    // wrap an arbitrary MethodBuilder: the only construction route creates a zero-parameter
-    // getter and, when present, a one-parameter setter itself.
+    // wrap arbitrary MethodBuilders. The setter takes the getter's indices followed by value.
     static func Define(owner: TypeBuilder, getterName: string, getterAttributes: MethodAttributes, propertyType: Type, setterName: string?, setterAttributes: MethodAttributes): ColumnarPropertyDef {
         return Define(owner, getterName, getterAttributes, propertyType, setterName, setterAttributes, null)
     }
@@ -433,6 +565,10 @@ class ColumnarPropertyDef {
     // null for an ordinary `set`. It goes on the setter's RETURN type — the CLR's own place for the
     // marker, and the one every other language reads to tell `set` from `init`.
     static func Define(owner: TypeBuilder, getterName: string, getterAttributes: MethodAttributes, propertyType: Type, setterName: string?, setterAttributes: MethodAttributes, setterReturnRequiredModifiers: Type[]?): ColumnarPropertyDef {
+        return Define(owner, getterName, getterAttributes, propertyType, setterName, setterAttributes, setterReturnRequiredModifiers, Type.EmptyTypes)
+    }
+
+    static func Define(owner: TypeBuilder, getterName: string, getterAttributes: MethodAttributes, propertyType: Type, setterName: string?, setterAttributes: MethodAttributes, setterReturnRequiredModifiers: Type[]?, indexParameterTypes: Type[]): ColumnarPropertyDef {
         if owner == null || getterName == null || propertyType == null {
             throw new InvalidOperationException("Source property definition inputs cannot be null.")
         }
@@ -444,7 +580,7 @@ class ColumnarPropertyDef {
         // ECMA-335 MethodAttributes.SpecialName is the stable 0x0800 metadata bit.
         specialNameFlag := 0x0800
         exactGetterAttributes := (MethodAttributes)((int)getterAttributes | specialNameFlag)
-        getterParameters := new Type[](0)
+        getterParameters := indexParameterTypes
         getter := owner.DefineMethod(getterName, exactGetterAttributes, propertyType, getterParameters)
 
         setter: MethodBuilder? = null
@@ -454,8 +590,9 @@ class ColumnarPropertyDef {
                 throw new InvalidOperationException("System.Void runtime type was not found.")
             }
 
-            setterParameters := new Type[](1)
-            setterParameters[0] = propertyType
+            setterParameters := new Type[](getterParameters.Length + 1)
+            Array.Copy(getterParameters, setterParameters, getterParameters.Length)
+            setterParameters[getterParameters.Length] = propertyType
             exactSetterAttributes := (MethodAttributes)((int)setterAttributes | specialNameFlag)
             if setterReturnRequiredModifiers == null {
                 setter = owner.DefineMethod(setterName, exactSetterAttributes, voidType, setterParameters)
@@ -464,7 +601,7 @@ class ColumnarPropertyDef {
             }
         }
 
-        return new ColumnarPropertyDef(getter, setter, propertyType, new ColumnarPropertyDefinitionToken(), setterReturnRequiredModifiers != null)
+        return new ColumnarPropertyDef(getter, setter, propertyType, new ColumnarPropertyDefinitionToken(), setterReturnRequiredModifiers != null, getterParameters)
     }
 }
 
@@ -604,9 +741,11 @@ class ColumnarConstructorDefaultBinder {
             sourceParameter: ColumnarEnumDef? = null
             enumRegistry.TryGetValue(ownerName, out sourceOwner)
             enumRegistry.TryGetValue(parameterCanonicals[index], out sourceParameter)
+            parameterType := parameterTypes[index]
+            enumType := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(parameterType) ?? parameterType
             sourceCanonical := ""
             sourceClaimed := false
-            if TryCanonicalizeSourceEnumMember(parameterTypes[index], defaultText, sourceOwner, sourceParameter, out sourceCanonical, out sourceClaimed) {
+            if TryCanonicalizeSourceEnumMember(enumType, defaultText, sourceOwner, sourceParameter, out sourceCanonical, out sourceClaimed) {
                 canonicalDefaultTexts[index] = sourceCanonical
                 index += 1
                 continue
@@ -617,7 +756,7 @@ class ColumnarConstructorDefaultBinder {
 
             runtimeEnum := typeof(object)
             runtimeClaimed := false
-            if !enumRegistry.Resolver.TryResolve(ownerName, out runtimeEnum, out runtimeClaimed) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(runtimeEnum, parameterTypes[index]) || runtimeEnum is TypeBuilder || runtimeEnum is EnumBuilder || !runtimeEnum.IsEnum || Enum.GetUnderlyingType(runtimeEnum).FullName != "System.Int32" || !Enum.IsDefined(runtimeEnum, memberName) {
+            if !enumRegistry.Resolver.TryResolve(ownerName, out runtimeEnum, out runtimeClaimed) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(runtimeEnum, enumType) || ColumnarAttributeBlobWriter.IsUnbakedBuilderType(runtimeEnum) || !TypeInfoIdentityFacts.HasRuntimeEnumMember(runtimeEnum, memberName) {
                 return false
             }
             fullName := runtimeEnum.FullName
@@ -636,6 +775,9 @@ class ColumnarConstructorDefaultBinder {
 class ColumnarStructDef {
     Builder: TypeBuilder
     DeclaredTypeName: string
+    // THE TYPE'S NAME AS THE SOURCE WRITES IT (`Pair`, never the metadata name `App.Pair`1`), for a
+    // diagnostic that names the type or one of its constructors; null on a type no source declared.
+    SourceName: string?
     FieldOrder: string[]
     Fields: Dictionary<string, FieldBuilder>
     NullableFields: HashSet<string>
@@ -691,7 +833,6 @@ class ColumnarStructDef {
     StaticIntConstants: Dictionary<string, int>
     StaticProperties: Dictionary<string, ColumnarPropertyDef>
     Constructors: List<ColumnarConstructorDef>
-    InstanceInitializerFields: HashSet<string>
     // The N#-owned placement plan for this type's synthesized instance field initializers, and the
     // synthesized initializer constructor whose body those ordinals index. Left null for a type with no
     // instance field initializers. ColumnarFieldInitPlanner produces the plan; the emitter consumes its
@@ -699,6 +840,7 @@ class ColumnarStructDef {
     // constructor call.
     InstanceInitializerPlan: ColumnarFieldInitPlan?
     InstanceInitializerCtor: ColumnarConstructorInput?
+    Indexer: ColumnarPropertyDef?
     Properties: Dictionary<string, ColumnarPropertyDef>
     // The events this type DECLARES, keyed by the event's own name. `on`/`off` read it because a type
     // still under construction answers no reflection question — `TypeBuilder.GetEvent` throws — so the
@@ -770,13 +912,23 @@ class ColumnarStructDef {
         StaticIntConstants = new Dictionary<string, int>(StringComparer.Ordinal)
         StaticProperties = new Dictionary<string, ColumnarPropertyDef>(StringComparer.Ordinal)
         Constructors = new List<ColumnarConstructorDef>()
-        InstanceInitializerFields = new HashSet<string>(StringComparer.Ordinal)
         Properties = new Dictionary<string, ColumnarPropertyDef>(StringComparer.Ordinal)
         Events = new Dictionary<string, ColumnarEventDef>(StringComparer.Ordinal)
         MemberLabeledCanonicals = new Dictionary<string, string>(StringComparer.Ordinal)
         AutoPropertyBackingFields = new HashSet<string>(StringComparer.Ordinal)
         SettableAutoProperties = new Dictionary<string, ColumnarPropertyDef>(StringComparer.Ordinal)
         ExactBaseType = null
+        SourceName = null
+    }
+
+    // The name a diagnostic gives this type and its constructors: the source spelling when a source
+    // declared it, the metadata name otherwise.
+    func DiagnosticName(): string {
+        sourceName := SourceName
+        if sourceName != null && sourceName.Length > 0 {
+            return sourceName
+        }
+        return DeclaredTypeName
     }
 
     // Record the resolved base of this source type. A source base supplies the sibling definition;

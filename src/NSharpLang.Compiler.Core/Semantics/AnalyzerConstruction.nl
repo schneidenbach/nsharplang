@@ -591,6 +591,7 @@ class AnalyzerConstruction {
             state.ConstructedType = typeResolverValue.ResolveDeclaredType(node.Type)
             ReportBareGenericConstructionIfNeeded(state, node)
             ReportAbstractInstantiationIfNeeded(state, node)
+            ReportTypeParameterConstructionIfNeeded(state, node)
             ReportConstructionConstraintViolationsIfNeeded(state, node)
             ResolveUnionCaseConstruction(state, node)
         }
@@ -717,6 +718,11 @@ class AnalyzerConstruction {
             return
         }
 
+        if IsDelegateCreation(state.ConstructedType) {
+            ValidateDelegateCreation(state, node)
+            return
+        }
+
         // An earlier expression diagnostic owns an unknown argument. Every overload remains
         // provisionally applicable to it, so asking the ordinary binder to choose would manufacture
         // NL414 from missing evidence. Keep the constructor unset: required-member checking then
@@ -793,6 +799,24 @@ class AnalyzerConstruction {
             }
             reflectedIndex = reflectedIndex + 1
         }
+    }
+
+    func ValidateDelegateCreation(state: ConstructionState, node: NewExpression) {
+        target := state.ConstructedType
+        if state.ConstructorArgumentTypes.Count != 1 {
+            span := CreationTypeNameDiagnosticSpan(node)
+            diagnosticsValue.Report(ErrorCode.ConstructorError, "Creating a '" + TypeText(target) + "' delegate takes one argument", span.Line, span.Column, "Supply a lambda or method group that matches the delegate's signature.", span.Length)
+            return
+        }
+
+        actual := state.ConstructorArgumentTypes[0]
+        if BuiltInTypes.IsUnknown(actual) || assignabilityValue.IsAssignable(target, actual) {
+            return
+        }
+
+        argument := node.ConstructorArguments[0].Value
+        span := spansValue.GetExpressionDiagnosticSpan(argument)
+        diagnosticsValue.Report(ErrorCode.TypeMismatch, "Cannot create a '" + TypeText(target) + "' delegate from '" + TypeText(actual) + "'", span.Line, span.Column, "Supply a lambda or method group that matches the delegate's signature.", span.Length)
     }
 
     static func ReflectionConstructorTypeOverrides(constructedType: TypeInfo, reflectedOwner: Type): Dictionary<Type, TypeInfo>? {
@@ -966,6 +990,15 @@ class AnalyzerConstruction {
         }
 
         argumentCount := node.ConstructorArguments.Count
+
+        // A DELEGATE CREATION EXPRESSION CONVERTS ITS ONE ARGUMENT TO THE DELEGATE BEING CREATED
+        // (ECMA-334 §12.8.17.6). `new Predicate<int>(x => x < 0)` and `new Func<int>(MakeInt)` have no
+        // constructor to read a position from — a delegate's metadata constructor is the runtime's
+        // `(object, IntPtr)` pair — so the constructed delegate type itself is the argument's target.
+        if argumentCount == 1 && index == 0 && IsDelegateCreation(state.ConstructedType) {
+            return state.ConstructedType
+        }
+
         agreed: TypeInfo? = null
         found := false
 
@@ -1053,6 +1086,14 @@ class AnalyzerConstruction {
         }
 
         return agreed
+    }
+
+    static func IsDelegateCreation(constructedType: TypeInfo?): bool {
+        if constructedType == null || AnalyzerCallableReferenceFacts.IsMethodGroupReferenceType(constructedType) {
+            return false
+        }
+
+        return AnalyzerCallableReferenceFacts.IsInvocableMemberType(constructedType)
     }
 
     // THE INSTANTIATION'S VOCABULARY FOR A SOURCE GENERIC. `Box<T>`'s constructors are written in
@@ -1291,6 +1332,31 @@ class AnalyzerConstruction {
         }
 
         diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot create an instance of " + kind + " '" + writtenName + "'", line, column, UninstantiableSuggestion(kind, writtenName), length)
+    }
+
+    // `new T()` OVER A TYPE PARAMETER. Only a `new()` or `struct` constraint promises `T` a public
+    // parameterless constructor, so any other `T` cannot be constructed (C# CS0304); and that promise
+    // covers exactly the parameterless constructor, so no arguments may be written (C# CS0417).
+    func ReportTypeParameterConstructionIfNeeded(state: ConstructionState, node: NewExpression) {
+        if node.ArrayLengthExpression != null {
+            return
+        }
+
+        simpleReference := node.Type as SimpleTypeReference
+        typeParameter := state.ConstructedType as SimpleTypeInfo
+        if simpleReference == null || typeParameter == null || typeParameter.Name != simpleReference.Name || !scopesValue.IsTypeParameterInScope(simpleReference.Name) {
+            return
+        }
+
+        name := simpleReference.Name
+        if !scopesValue.IsConstructibleTypeParameter(name) {
+            diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot create an instance of type parameter '" + name + "' because it does not have the `new()` constraint", simpleReference.Line, simpleReference.Column, "Add `where " + name + " : new()` to the declaration that introduces '" + name + "'", MaxSpanLength(name))
+            return
+        }
+
+        if node.ConstructorArguments != null && node.ConstructorArguments.Count > 0 {
+            diagnosticsValue.Report(ErrorCode.AbstractInstantiation, "Cannot pass arguments when creating an instance of type parameter '" + name + "': the `new()` constraint promises only a parameterless constructor", simpleReference.Line, simpleReference.Column, "Write `new " + name + "()` and set the value afterwards, or take a factory such as `Func<" + name + ">`", MaxSpanLength(name))
+        }
     }
 
     // WHICH UNINSTANTIABLE SHAPE THIS IS, or "" for every type that may have a direct instance.

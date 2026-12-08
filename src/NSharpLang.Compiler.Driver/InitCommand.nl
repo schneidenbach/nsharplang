@@ -2,6 +2,7 @@ namespace NSharpLang.Cli.Commands
 
 import System
 import System.IO
+import NSharpLang.Compiler
 
 class InitCommand {
     static func Execute(args: string[]): int {
@@ -49,7 +50,10 @@ class InitCommand {
 
             return 0
         } catch ex: Exception {
-            return CommandOutputKernels.Error(InitCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CommandOutputKernels.Error(InitCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 }

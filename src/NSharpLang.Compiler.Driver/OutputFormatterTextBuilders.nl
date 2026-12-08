@@ -3,6 +3,7 @@ namespace NSharpLang.Compiler.CodeIntelligence
 import System
 import System.Collections.Generic
 import System.Text
+import NSharpLang.Compiler
 
 class OutputFormatterTextBuilders {
     static func DiagnosticsToText(results: List<DiagnosticResult>): string {
@@ -397,6 +398,11 @@ class OutputFormatterTextBuilders {
     }
 
     static func FormatSingleDiagnosticText(diagnostic: DiagnosticResult): string {
+        return FormatSingleDiagnosticText(diagnostic, CompilerFault.StackTraceRequested())
+    }
+
+    // The same, with the `NSHARP_STACK_TRACE` switch's value supplied by the caller.
+    static func FormatSingleDiagnosticText(diagnostic: DiagnosticResult, includeStackTrace: bool): string {
         builder := new StringBuilder()
 
         title := OutputFormatterDiagnosticKernels.GetDiagnosticTitle(diagnostic.Code, diagnostic.Severity)
@@ -441,6 +447,14 @@ class OutputFormatterTextBuilders {
         if !String.IsNullOrWhiteSpace(suggestion) {
             builder.AppendLine()
             builder.AppendLine(OutputFormatterDiagnosticKernels.GetSuggestionText(suggestion))
+        }
+
+        // An internal compiler error's stack trace, behind the same switch `nlc build` honours.
+        internalError := diagnostic.InternalError
+        if internalError != null && includeStackTrace {
+            builder.AppendLine()
+            builder.AppendLine("Stack trace:")
+            builder.AppendLine(internalError.Trace.TrimEnd())
         }
 
         docsUrl := diagnostic.DocsUrl ?? ""

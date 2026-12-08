@@ -160,7 +160,10 @@ class FixCommand {
 
             return FixCommandKernels.GetExitCode(dryRun, filesModified)
         } catch ex: Exception {
-            return EmitError(useText, FixCommandKernels.GetFailedMessage(ex.Message), projectDir)
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return EmitError(useText, FixCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)), projectDir)
         }
     }
 

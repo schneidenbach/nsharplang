@@ -32,6 +32,10 @@ import System.Threading
 //     tree by incremental input validation. An up-to-date build must keep this at zero.
 //   * ProcessesSpawned: one child process this process started.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage C-interlocked-static-field); this spelling waits
+// only on the pinned seed and can be collapsed to `Interlocked.Increment(ref staticField)` at the next
+// reseed.
+//
 // The fields are INSTANCE fields of one shared object, not static fields, because
 // `Interlocked.Increment(ref <static field>)` is not what the stage-0 seed compiles; the daemon's
 // `DaemonRequestIds` uses the same shape for the same reason.

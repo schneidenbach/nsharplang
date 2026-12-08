@@ -47,9 +47,11 @@ static class SymbolDisplayFacts {
     //
     // COMPILER: the arm would read `_ => null` and the function would return `string?`, which says
     // "absent" rather than overloading a value. A `null` literal as a `match` arm result declines at
-    // `emit.expression.unhandled-kind` (node kind 5) — measured at the TIP compiler, not only under
-    // the pinned seed, so this is a backend gap and not a reseed away. It is not one of the audit's
-    // D1-D10 language gaps.
+    // `emit.expression.unhandled-kind` (node kind 5) under the pinned seed. It is not one of the
+    // audit's D1-D10 language gaps.
+    //
+    // #468: fixed on the tip (3a699b89c, triage M-match-null-arm); this spelling waits only on the
+    // pinned seed and can be collapsed to `_ => null` returning `string?` at the next reseed.
     static func SymbolKindPascalText(kind: SymbolKind): string {
         return match kind {
             SymbolKind.Function => "Function",

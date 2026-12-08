@@ -118,7 +118,7 @@ class ColumnarInterfaceRealization {
             while duckEnumerator.MoveNext() {
                 implemented := duckEnumerator.get_Current()
                 if implementedBuilders.Add(implemented.Builder) {
-                    definition.Builder.AddInterfaceImplementation(implemented.Builder)
+                    ColumnarSourceBuilderInterfaces.Add(definition.Builder, implemented.Builder)
                 }
             }
         } finally {

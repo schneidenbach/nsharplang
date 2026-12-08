@@ -4,12 +4,17 @@ import System
 import System.Collections.Generic
 import System.Threading.Tasks
 
-// The existing iterator binding controls inspect the T-only VAR/MVAR map. This paired runtime
-// control proves two actual closed generic machines enumerate independently. The matching T[]
-// capture is an emitted baseline decline below: its field type cannot be resolved in a generic
-// iterator machine, so this file does not pretend its array element/body surface is admitted.
+// The binding controls inspect the VAR/MVAR map. These runtime controls also read both scalar
+// and array captures from closed iterator machines after suspension.
 func* IteratorRealizationGenericValue<T>(value: T): IEnumerable<T> {
     yield value
+}
+
+func* IteratorRealizationGenericArray<T>(value: T, tail: T[]): IEnumerable<T> {
+    yield value
+    for item in tail {
+        yield item
+    }
 }
 
 // The two async shapes differ only after the shared first awaited yield. The completed twin proves
@@ -53,7 +58,7 @@ async func IteratorRealizationConsumeFault(progress: IteratorRealizationProgress
     return progress.Value
 }
 
-test "a generic iterator realizes T while the paired T array capture reaches its exact emitter decline" {
+test "a generic iterator realizes scalar and array captures over the machine's type parameter" {
     intSequence := IteratorRealizationGenericValue(1)
     intPattern := 0
     for value in intSequence {
@@ -68,9 +73,28 @@ test "a generic iterator realizes T while the paired T array capture reaches its
     }
     assert joined == "|alpha"
 
-    genericArraySource := "import System.Collections.Generic\n\nfunc* IteratorRealizationUnsupportedTArray<T>(value: T, _tail: T[]): IEnumerable<T> {\n    yield value\n}\n"
-    outcome := IteratorBindingEmitOutcome(genericArraySource)
-    assert outcome == "emit.iterator.field-type|iterator hoisted field type 'T[]' could not be resolved for 'IteratorRealizationUnsupportedTArray'|IteratorRealizationUnsupportedTArray"
+    ints := new List<int>(IteratorRealizationGenericArray(1, [2, 3]))
+    assert ints.Count == 3
+    assert ints[0] == 1
+    assert ints[1] == 2
+    assert ints[2] == 3
+
+    words := new List<string>(IteratorRealizationGenericArray("alpha", ["beta"]))
+    assert words.Count == 2
+    assert words[0] == "alpha"
+    assert words[1] == "beta"
+
+    arrayPattern := 0
+    for number in IteratorRealizationGenericArray(1, [2, 3]) {
+        arrayPattern = arrayPattern * 10 + number
+    }
+    assert arrayPattern == 123
+
+    joinedArray := ""
+    for word in IteratorRealizationGenericArray("one", ["two", "three"]) {
+        joinedArray = joinedArray + "|" + word
+    }
+    assert joinedArray == "|one|two|three"
 }
 
 test "an async iterator preserves earlier yielded progress before a post-await fault" {

@@ -1,5 +1,6 @@
 namespace NSharpLang.RecordWith.Tests
 
+import System
 import System.Collections.Generic
 
 // A reference record. A `with` expression clones through the synthesized public `<Clone>$` method (a
@@ -23,6 +24,22 @@ record struct Rgb {
 
 // A positional value record: the same value-copy `with` path over primary-constructor members.
 record struct Meters(value: int) {
+}
+
+// Nullable value-type members. A `with` replacement of the underlying type (`Guid` into `Guid?`) lifts
+// exactly as an assignment does (#257); `null` clears the member.
+record Stamp {
+    Id: Guid?
+    Count: int?
+    At: DateTime?
+    Name: string
+}
+
+// A value record with a nullable external-struct member, so the lift is also proved through the
+// value-copy `with` path.
+record struct StampValue {
+    Id: Guid?
+    Name: string
 }
 
 // Records the order in which `with` replacement values are evaluated. Each Tag call appends its ordinal

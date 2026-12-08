@@ -18,7 +18,7 @@ opt a function into the hot path, the compiler holds you to that contract and te
 in plain language — the moment the cost model is violated.
 
 > **Status:** Systems N# is an enforced, tested lane today (the full `NSYS###` effect
-> family, `Result<T,E>`, `ref struct`/lifetime checks, `stackalloc`, `[trusted]`
+> family, `Result<T,E>`, `ref struct`/lifetime checks, `[trusted]`
 > governance, and SIMD auto-vectorization all ship and are covered by tests). A few items
 > are analysis-only or deferred — they are called out explicitly below. Current source,
 > recent commits, and tests are authoritative for implementation work.
@@ -181,26 +181,20 @@ free and allocation-free; a CLR exception is only ever paid if you choose to con
 
 ## Explicit allocation: `alloc` and `stackalloc`
 
-In systems code, heap allocation is something you say out loud. The `alloc` keyword marks
-an allocation site so it's greppable and reviewable, and `stackalloc` gives you a stack
-buffer as a `Span<T>` **without** an `unsafe` block.
+In systems code, the `alloc` keyword makes a heap allocation explicit.
 
 ```n#
-// alloc marks the heap allocation explicitly
 input := alloc new byte[7]
-
-// stackalloc gives a Span<byte> on the stack — no unsafe needed
-scratch := stackalloc byte[64]
 ```
 
-`stackalloc` length is bounded by `language.systems.stackBudgetBytes` (default 4096); going
-over budget is `NSYS080`. The length itself must be an `int` (smaller integer types like
-`byte`, `short`, or `char` widen implicitly; `long`, `string`, and friends are an `NL202`
-type error — cast explicitly with `(int)` if the value is known to fit), and a constant
-negative length is rejected. These are ordinary semantic checks, so they apply in every
-policy — including `[boundary]` functions and audit mode, where `NSYS080` downgrades to a
-warning. A stack span has `local` lifetime and cannot escape its frame —
-returning one is a compile error, not a dangling pointer.
+The analyzer recognizes `stackalloc T[length]` as a stack-backed `Span<T>`. The IL backend
+currently reports [NL103](./errors/NL103.md) for this expression.
+
+The systems policy requires a statically bounded length within
+`language.systems.stackBudgetBytes` (4096 by default). A length that cannot be bounded or
+exceeds the budget reports NSYS080. The length must be an `int` or widen to `int`, and a
+negative constant length is rejected. Returning the local initialized directly by
+`stackalloc` also reports NSYS080.
 
 ---
 
@@ -349,6 +343,13 @@ body size, and callers, so trusted code is auditable across the codebase.
 
 ### What a `[LibraryImport]` signature may spell
 
+Declare a native import with a bodyless static method or a top-level static function. Both
+`[LibraryImport]` and `[DllImport]` may be combined with ordinary method attributes. Use
+`EntryPoint` to name a different native symbol and `SetLastError = true` to preserve the native
+error for `Marshal.GetLastPInvokeError()`. `[LibraryImport]` accepts UTF-8 and UTF-16
+`StringMarshalling` options. `[DllImport]` exposes the CLR's `CallingConvention`, `CharSet`,
+and other import flags.
+
 A native import is not a method N# emits a body for — it is a P/Invoke stub, and the **CLR's
 interop marshaller** decides what its signature may contain. A generic type can never appear
 there, so `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `List<T>` and tuples are rejected at
@@ -367,6 +368,12 @@ generic type, and the CLR's interop marshaller refuses generic types in a native
 signature
   Declare it as 'byte[]' — an array marshals as a pinned pointer.
 ```
+
+Validation also checks array elements, by-reference parameters and fields inside value types. A
+position in the signature that resolves to a generic CLR type, such as `(int, int)[]` or `int?`,
+reports `NL405` on the affected parameter or return type. Nullable reference annotations such as
+`string?` do not change the CLR signature. Native imports also have to be declared outside generic
+types and cannot declare type parameters of their own.
 
 A blittable element does **not** rescue a span: the refusal is about the type being generic.
 C# gets away with `[LibraryImport]` over a span only because a *source generator* rewrites the
@@ -586,7 +593,8 @@ nativeaot`, the analyzer reports per-symbol `aotSafe`/`trimSafe` facts and flags
 |------|--------|
 | `[hot]`/`[boundary]` effect model + full `NSYS###` family | **Enforced** |
 | `Result<T,E>` (allocation-free, must-use) | **Shipped + measured** |
-| `alloc` / `stackalloc` (Span, no `unsafe`) | **Shipped** |
+| `alloc` | **Shipped** |
+| `stackalloc` | **Analysis-only** |
 | `ref struct`, `&T`, `scoped`, `returns 'a` lifetime checks | **Shipped** (v1 escape shapes; not a borrow checker) |
 | `unsafe` + `[trusted]` governance + `nlc query trusted` | **Shipped** (narrow: no arbitrary pointer arithmetic) |
 | Pool rent/return balance | **Shipped** (lexical/conservative) |

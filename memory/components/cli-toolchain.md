@@ -22,8 +22,53 @@ compiler-service kernels. New kernel shapes must compile under the pinned stage-
 A command normally exits `0` on success or `1` for a diagnostic, invalid request, or command failure.
 An unexpected exception escaping command dispatch exits **`2`** and prints **NL924** to stderr.
 The N# `InternalErrorBoundary` preserves the exception's invariant sentence and concrete type, explains
-that the failure is a bug in N#, and links to the reporting instructions. It does not print a stack
-trace or invent a source span. A known file may prefix the diagnostic; the process entry point has
+that the failure is a bug in N#, and links to the reporting instructions. It prints the exception's
+full report (`CompilerFault.ExceptionReport`, stack included) only when `NSHARP_STACK_TRACE=1`, and
+never invents a source span. `InternalErrorBoundary.Execute(action, writer, includeStackTrace)` takes
+the report writer and the switch as inputs (the one-argument form reads `Console.Error` and the
+environment), so estate rows never rewrite process-global state; the switch's end-to-end behaviour is
+driven in child processes by `tests/native/cli-command-contracts/InternalErrorBoundary.tests.nl`.
+
+**Stage fault boundaries (#464).** An exception inside a compilation stage does not reach the process
+boundary: the columnar parse (`ColumnarProgramInputBuilder.TryBuildFile`, with a per-declaration scope
+so the fault names the declaration the way the emitter's member scope does: a function by its name, a
+generator by the name after `func*`, a local function as `<enclosing>.<local>`, a constructor by the
+type's source name (`ColumnarStructDef.DiagnosticName()`, never the metadata name `App.Pair`2`), a
+property accessor by its property (`ColumnarFunctionInput.DiagnosticName()`, never `get_Level`), a test
+block as `test <description>`), the body front door
+(`ColumnarIlEmitter.EmitBody`), the bodies that bypass it (the `TryEmit*StateMachine` /
+`TryEmitMemberIterator` wrappers around `ColumnarIteratorRealization` for generators and async
+functions, methods and local functions, and the inlined instance initializers; `RecordMemberFault`,
+called from a `catch` at the emission driver's call site, beside the `finally` that closes the member
+scope, so the scope is still open — the `TryEmit*` entries themselves keep their host contract and let
+an exception propagate at its original phase, which `IteratorOverrideOrdering.tests.nl` pins) and the emission thread
+(`MultiFileCompiler.RunColumnarEmissionOnCurrentThread`) record it as a `CompilerFault`
+(`ColumnarDeclineTrace.RecordFault`), and the driver reports it as an NL924 diagnostic
+(`ColumnarEmissionDiagnostics.InternalCompilerError`) ahead of every ordinary decline — never as an
+NL103 with "Port the rejected source shape" advice. The stage is `parse` at the parse boundary and,
+at the emission boundaries, `plan` or `emit` by the innermost planner/emitter frame of the exception's
+own stack (`CompilerFault.StageFromStack`). `CompilerError.InternalFault` carries the fault;
+`DiagnosticResult.InternalError` carries it into `--json` as `internalError` (stage, member,
+exceptionType, exceptionMessage, stackTrace — always present on NL924, absent otherwise); text output
+prints it under `NSHARP_STACK_TRACE=1`; the decline/debug log line always carries it.
+`CompilerFault.IsNotConverted` (cancellation, plus `IsFatal`: OOM, stack overflow, thread
+abort/interrupt, access violation) is never converted at a stage boundary: the boundaries rethrow with
+bare `throw`, and the emission thread carries such an exception to the calling thread with
+`ExceptionDispatchInfo`. The per-command catch-alls (`build`, `run`, `publish`, `new`, `pack`,
+`check`, `lint`, `fix`, `doc`, `format`, `query`, `init`, `clean`, `audit`, `restore`, `update`,
+`tree`, `test`, the daemon request handlers) keep their documented `... failed: <message>` line and exit `1`
+(a malformed `project.yml` is an exception too), rethrow only `IsFatal` exceptions, and append the
+full exception report under `NSHARP_STACK_TRACE=1` (`CompilerFault.CommandFailureText`). A failed
+`nlc test` build adds a `diagnostics` array (the `check --json` shape, `internalError` included) to the
+`--json` envelope (`TestCommandKernels.NativeTestJson`, fed by `CliIlBackend`'s `collectedErrors`). A
+cancellation is therefore the command's ordinary failure (`Build failed: The operation was
+canceled.`, exit 1); one that does reach `InternalErrorBoundary` prints `error: The operation was
+canceled: <message>` and exits 1, never NL924. NL924 diagnostics form their own `check` cluster
+category (`internal-compiler-error`, recipe `report:compiler-bug`), and `IncrementalBuildStamp`
+serializes `CompilerError.InternalFault` (format 7). Rethrows that used to restart the stack (`throw ex` after a plan
+rollback, `throw failure` for a worker's exception) are bare `throw` / `ExceptionDispatchInfo` now.
+Tests arm faults through `CompilerFaultInjection` (estate code only, no switch):
+`src/NSharpLang.Compiler.Driver/CompilerFaultBoundary.tests.nl`. A known file may prefix the diagnostic; the process entry point has
 only arguments and supplies no file.
 
 This process-level failure uses the same plain stderr diagnostic for text and JSON requests. It
@@ -1071,7 +1116,10 @@ nlc build --emit-reference-assembly # write the public surface for a downstream 
 - `--release` selects the Release configuration and native output layout (`bin/Release/<tfm>` unless `--output` is provided); it is not a separate IL optimizer today
 - `--verbose` enables detailed native resolver/build output
 - Set `NSHARP_COLUMNAR_DECLINE_LOG=1` while debugging an `NL103` columnar-emission decline to print every decline trace
-  record to stderr. `NSHARP_DEBUG_LOG=1` also mirrors the trace into `compile-debug.log`.
+  record to stderr. `NSHARP_DEBUG_LOG=1` also mirrors the trace into `compile-debug.log`. An internal compiler
+  error's record (`site=internal-error.<stage>`) is followed by its full stack trace in both.
+- Set `NSHARP_STACK_TRACE=1` to print an NL924 internal compiler error's stack trace in text output (`--json` always
+  carries it as `internalError.stackTrace`).
 - In-project parallelism: a large project's semantic analysis and the IL back end's per-file parse fan
   its files out to several workers (`CompilerParallelism`: one worker per ~500,000 characters of
   source, at most `min(cores, 4)`; smaller projects stay serial). The output is identical to a serial build -- same diagnostics in the same

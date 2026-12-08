@@ -158,6 +158,67 @@ NEITHER operand takes the surrounding target, so a suffixless literal on the lef
 reports a type mismatch rather than silently truncating. Write the suffix — `1UL << 40` — when the
 shift is meant to run in 64 bits.
 
+### Compound assignment, `++` and `--`
+
+Every binary operator above has a compound form: `+= -= *= /= %= &= |= ^= <<= >>=`, plus `??=`.
+`x op= y` computes `x op y` with the ordinary promotion rules and stores the result back, following
+C#'s two rules:
+
+- if the result converts implicitly to `x`'s type, it is stored as is (`total += 1` on a `long`,
+  `ratio += count` on a `double` with an `int` count);
+- otherwise, for a built-in numeric operator, the result is converted back explicitly when `y`
+  itself converts to `x`'s type — or when the operator is a shift. `b += 1` on a `byte` is
+  `b = (byte)(b + 1)` and wraps at 255; `b += n` with an `int` variable `n` is still refused,
+  because `n` does not convert to `byte`.
+
+`++` and `--` work on every numeric type (the integral types, `char`, `float`, `double` and
+`decimal`) and on enums, and wrap in the operand's own type: `b++` on a `byte` holding 255 gives 0.
+Both forms, and `??=`, work on any assignable location — a local, a parameter (including `ref`), a
+field or property (instance or static, including a referenced assembly's, such as
+`Environment.ExitCode += 1`), an array element and an indexer. The receiver and the index are
+evaluated once:
+
+```n#
+import System
+import System.Collections.Generic
+
+func Bump(counts: int[], hits: Dictionary<string, int>, key: string, slot: Func<int>) {
+    counts[slot()]++            // slot() runs once
+    hits[key] += 2
+    counts[0] <<= 3
+}
+```
+
+`+=` and `-=` on a delegate combine and remove handlers, and `+=` on a `string` appends any value,
+exactly as `+` does: `label += count` is `label = label + count`.
+
+`x ??= y` stores `y` only when `x` is null, and as an expression its value is the non-null result:
+for a `string?` target and a `string` value it is a `string`.
+
+### Numeric casts
+
+A written cast `(T)value` between numeric types converts exactly as the same C# cast does. The
+source's own signedness counts, not only the target's: a `uint` widens to `long` by zero extension,
+a `uint` or `ulong` becomes a `float` or `double` as an unsigned value, and a `double` converts to
+`ulong` as an unsigned magnitude.
+
+```n#
+u: uint = 4294967295
+print (long)u                 // 4294967295
+print (double)u               // 4294967295
+big: ulong = 18446744073709551615
+print (double)big             // 1.8446744073709552E+19
+print (ulong)9.3e18           // 9300000000000000000
+```
+
+The same holds wherever the cast is written, an interpolation hole included: `$"{(double)u}"`
+prints `4294967295`.
+
+Outside `checked`, a narrowing cast keeps the low bits (`(int)4000000000u` is `-294967296`), as in
+C#. Inside `checked(...)`, a cast whose target cannot hold the value throws `OverflowException`
+instead — `checked((int)4000000000u)`, `checked((uint)-1)` and `checked((int)1e10)` all throw —
+while a cast that always fits (`checked((long)u)`) never does.
+
 ## Arrays
 
 An array is written `T[]`, indexed from zero, and sized by `.Length`. A literal `[a, b, c]` builds
@@ -522,7 +583,15 @@ What changes when a member is a slot:
 - **An abstract member has no storage**, so it takes no initializer, and only an abstract class may
   declare one. A concrete class that inherits it must override it ([NL324](./errors/NL324.md)).
 - **`override` needs a base property with a setter.** A bare member overrides both accessors, so a
-  get-only base (`Exception.Message`) cannot be overridden this way.
+  get-only base (`Exception.Message`) cannot be overridden this way. Override its getter with a
+  computed member instead — `override Message: string => "…"` — and every reader that sees the value
+  as an `Exception` (a `catch`, a logger, `ToString()`) gets the override.
+- **An override keeps the property's type.** `override Name: int => 3` over `virtual Name: string`
+  is a type mismatch ([NL202](./errors/NL202.md), C#'s CS1715): the CLR would bind it as a separate
+  property, and every read through the base type would still return the base value. Only a nullable
+  reference annotation (`string` over `string?`) may differ.
+- **A getter-only override of an `abstract` get/set property is refused** ([NL324](./errors/NL324.md)):
+  the abstract setter would have no body. Override both accessors, or keep the class abstract.
 - **An `override` with no accessibility word takes the slot's**, as a method override does: a
   `protected virtual` member's override is `protected`.
 - **A `record` may declare `virtual` members.** No N# type derives from a record, but its CLR type is
@@ -689,6 +758,12 @@ class Dog : Animal {
     }
 }
 ```
+
+`override` is what replaces the inherited slot. A method with the same name and parameters but no
+`override` — most often `func ToString(): string` or `func Equals(other: object?): bool` — declares a
+**second** method beside the inherited one: string interpolation, a `Dictionary` key and any call
+through the base type or `object` still reach the original. N# warns about that with
+[NL354](./errors/NL354.md).
 
 ### A base from a referenced assembly
 
@@ -1012,7 +1087,8 @@ of the declaring type are all [NL328](./errors/NL328.md). Assign such a field in
 instead, or make what it needs `static`.
 
 A `readonly` field with an initializer is `initonly` in metadata and assignable only from its
-initializer or a constructor.
+initializer or a constructor. A write to a member of a struct stored in a `readonly` field follows
+the same rule. If the field holds a reference, the referenced object's members can still be changed.
 
 **A struct's instance field initializers need a constructor.** A `struct` value can be produced
 without running one — `default(Point)`, an array element, an uninitialized field — so the
@@ -1080,7 +1156,8 @@ distance := p1.distanceFrom(p2)  // 5.0
 ### A struct method may write its own fields
 
 A struct's method receives `this` as a pointer to the RECEIVER'S OWN storage whenever the receiver
-has storage — a local, a parameter, or a field of either — so a field it assigns is the caller's:
+has storage — a local, a parameter, an array element, a static field, or a field of any of those,
+however deep the chain — so a field it assigns is the caller's:
 
 ```n#
 struct Counter {
@@ -1096,11 +1173,41 @@ counter := new Counter()
 counter.Bump()
 counter.Bump()
 print counter.value       // 2 — the caller's own variable moved
+
+counters := [new Counter(), new Counter()]
+counters[0].Bump()
+print counters[0].value   // 1 — the array's own element moved
+i := 0
+counters[i++].Bump()      // the index is evaluated once, then the element is called
+print counters[0].value   // 2
+
+class Scoreboard {
+    static home: Counter
+    away: Counter
+}
+Scoreboard.home.Bump()
+print Scoreboard.home.value   // 1 — the static field moved
+board := new Scoreboard()
+board.away.Bump()
+print board.away.value        // 1 — the instance's field moved
 ```
 
-A receiver with no storage of its own — the result of a call, a literal, a property read — is a
-temporary, and mutating it changes only that temporary. That is the same rule C# applies, and it is
-the reason to bind such a value to a name before calling a method that mutates it.
+A receiver with no storage of its own — the result of a call, a literal, a property read, a
+`List<T>` indexer — is a temporary, and mutating it changes only that temporary. A `readonly` field
+(static or instance) is not a variable outside its initializer, so a method called on it runs on a
+copy too. That is the same rule C# applies, and it is the reason to bind such a value to a name before
+calling a method that mutates it:
+
+```n#
+counterList := new List<Counter>()
+counterList.Add(new Counter())
+counterList[0].Bump()
+print counterList[0].value   // 0 — the indexer returned a copy
+
+first := counterList[0]
+first.Bump()
+counterList[0] = first       // write the changed copy back
+```
 
 Value semantics still apply everywhere else: passing a struct copies it, so a method that bumps a
 struct PARAMETER moves that frame's copy and not the caller's variable.
@@ -1181,6 +1288,39 @@ person := new Person {
 // With expressions (create modified copy)
 older := person with { Age: 31 }
 ```
+
+Records compare by value. `==` and `!=` call the record's `Equals`, so two records with the same
+member values are equal even when they are different objects, and `null` compares equal only to
+`null`. A record and an instance of a record derived from it are never `==`, in either order, even
+when every member they share is equal. A record prints its type name and its public members, in
+declaration order, the way C# does:
+
+```n#
+alice := new Person { FirstName: "Alice", LastName: "Smith", Age: 30 }
+twin := new Person { FirstName: "Alice", LastName: "Smith", Age: 30 }
+print alice == twin   // True
+print alice           // Person { FirstName = Alice, LastName = Smith, Age = 30 }
+```
+
+The printed members are the public fields and readable properties, the base record's first.
+Declaring your own parameterless `ToString()`, `==` or `!=` replaces the generated one. A record that declares its
+own `Equals(other: R?)` is compared by that method: `==` and `!=` call it, and so does
+`Equals(object)`, which is what `List.Contains` and dictionary keys use.
+
+```n#
+record Version {
+    Major: int
+    Label: string
+
+    func Equals(other: Version?): bool => other != null && other.Major == Major
+    override func GetHashCode(): int => Major
+}
+
+print new Version { Major: 1, Label: "a" } == new Version { Major: 1, Label: "b" }   // True
+```
+
+A generic record class does not yet get a member-wise `Equals`, so its `==` compares references,
+just as its `Equals` does.
 
 A `with` member is written like an object-initializer member, so `null`, a plain value for a `T?`
 member, `a ?? b` over nullable values and `flag ? v : null` are all valid replacements. `with` also
@@ -1740,7 +1880,20 @@ no null check. `HasFlag`, `CompareTo`, `GetTypeCode` and `Equals` are inherited 
 enum value satisfies a parameter typed `System.Enum`, `System.ValueType` or `object`.
 
 The bitwise operators work over two values of one enum type and keep that type — `flags & flag`,
-`flags | flag`, `flags ^ flag` — so `(flags & flag) == flag` is the operator spelling of `HasFlag`.
+`flags | flag`, `flags ^ flag`, and `~flag` — so `(flags & flag) == flag` is the operator spelling of
+`HasFlag` and `flags & ~flag` clears a flag.
+
+The rest of C#'s enum operators work too, each computed in the enum's underlying type:
+
+| Expression | Result |
+|---|---|
+| `a < b`, `a > b`, `a <= b`, `a >= b` (one enum type) | `bool`, ordered by the underlying values (unsigned for a `uint`- or `ulong`-backed enum) |
+| `e + n`, `n + e`, `e - n` (`n` converts implicitly to the underlying type) | the enum type: `Color.Green + 1` is `Color.Blue` |
+| `a - b` (one enum type) | the underlying type: the distance between two members |
+
+`e + e` and `n - e` are not operators, exactly as in C#. Arithmetic on an enum backed by a narrower
+type wraps at that width (a `byte`-backed value 255 plus 1 is 0) and throws `OverflowException`
+inside `checked(...)`. All of these lift over a nullable enum: `maybe + 1` is absent when `maybe` is.
 
 `(int)value` converts an enum to its underlying value, and `(Priority)underlying` converts back — `as`
 is the null-propagating reference test, not a numeric conversion, so it is not the operator for this.
@@ -2023,6 +2176,10 @@ class Factory<T> where T : new() {
 }
 ```
 
+`new T()` needs a `new()` (or `struct`) constraint on `T` and takes no arguments; without the
+constraint, or with arguments, it is [NL803](./errors/NL803.md). A class argument runs its
+parameterless constructor and a struct argument is its zero value.
+
 ### Multiple Constraints
 
 ```n#
@@ -2124,8 +2281,8 @@ func Elapsed(start: DateTime, finish: DateTime): TimeSpan {
 
 `+ - * / % & | ^ << >>`, the comparisons `== != < <= > >=`, and the unary `- + ! ~` all resolve to the
 type's own `op_*` declarations, with C#'s overload rules — including the more-specific rule that
-decides between two applicable operators. Compound assignment (`+=`, `-=`, `*=`, `/=`) uses the same
-operators, on a local, a field, an array element or a collection indexer:
+decides between two applicable operators. Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`,
+`^=`, `<<=`, `>>=`) uses the same operators, on a local, a field, an array element or a collection indexer:
 
 ```n#
 func SumBlocks(values: int[], lanes: int): int {
@@ -2392,6 +2549,10 @@ comparison, `a < b && c > d` and `x < y.Z` included. Two shapes sit on the bound
 do in C#: `a < b > (c)` is read as the generic call `a<b>(c)`, and `a < (b) > (c)` is a comparison,
 because a one-element parenthesised group is not a tuple type.
 
+Names written in a tuple selector flow through subsequent sequence operations. For example, after
+`rows := items.Select(x => (Name: x.Label, Count: x.Count)).ToList()`, `rows[0].Name` reads the
+element the selector named `Name`.
+
 The rest of the rules are the ones C# states, and they are the same rules your own generic methods
 follow:
 
@@ -2452,7 +2613,7 @@ struct Outcome<TOk, TErr>: IEquatable<Outcome<TOk, TErr>> {
         return EqualityComparer<TOk>.Default.Equals(ok, other.ok)
     }
 
-    func GetHashCode(): int {
+    override func GetHashCode(): int {
         return HashCode.Combine(state, ok)
     }
 }
@@ -2493,7 +2654,7 @@ struct Plain: IEquatable<Plain> {
     tag: string
 
     func Equals(other: Plain): bool => value == other.value
-    func GetHashCode(): int => value
+    override func GetHashCode(): int => value
 }
 
 class Item: IComparable<Item> {
@@ -2626,16 +2787,17 @@ Two rules the compiler enforces about the type-argument list itself:
 ### Current limits
 
 - An **array of a constructed external value-type generic** (`Vector<int>[]`) does not emit yet.
-  Arrays of your own types, of reference types, of the primitive types and of **tuples**
+  Arrays of your own types, of reference types, of the primitive types, of closed non-generic
+  external structs (`decimal[]`, `DateTime[]`, `TimeSpan[]`, `Guid[]`) and of **tuples**
   (`(Item: string, Count: int)[]`) are unaffected. The same limit applies to an array of an external
   generic closed over your own type parameter (`List<T>[]`); `T[]` itself is unaffected.
-- **Implementing `IEnumerable<T>` on your own class** compiles, but the emitted type cannot be
-  loaded: `IEnumerable<T>` inherits the non-generic `IEnumerable.GetEnumerator()`, which differs from
-  the generic one only by return type, and N# has no explicit interface implementation to spell it.
-  This is not specific to your own type argument — `class Bag: IEnumerable<int>` has the same
-  problem. You do not need the interface to be iterable: a `for x in bag` loop binds an accessible
-  parameterless `GetEnumerator()` directly, so declaring one is enough. Return `IEnumerable<T>` from
-  a method when a caller needs the interface itself.
+- **Direct LINQ calls on a generic source collection** such as `Bag<T>: IEnumerable<T>`
+  may fail to bind. Declare an `IEnumerable<T>` local to call LINQ through the interface.
+  The same workaround applies to a class that reaches `IEnumerable<T>` through a source
+  interface. A non-generic class implementing `IEnumerable<string>` directly supports calls
+  such as `bag.Count()` and `bag.Where(...)`.
+- **Classes nested in generic classes** currently decline during IL emission. A nested class in
+  a non-generic owner compiles.
 - A **generic method an `interface` declares** — `interface IHas { func Get<T>(): T }` — is not
   compiled yet. A generic method on a `class`, `struct` or `record` is unaffected.
 - A **generic method declared on your own type** and called with a lambda — `holder.Match(v => ...)`
@@ -2729,14 +2891,6 @@ Two rules the compiler enforces about the type-argument list itself:
   `this.GetType()`, `other.GetType()` on a parameter or a local, and `(this as object).GetType()` all
   work, on a `class` and on a `record`. Inside a **`struct`**'s own method the `this.` spelling is not
   available for an inherited member either — take the value through a parameter or a local first.
-- **Tuple element NAMES survive an `IGrouping.Key` hop only when something WRITTEN named them.**
-  Grouping a `List<(Code: string, Line: int)>` by its whole element — `rows.GroupBy(r => r)` — keeps
-  the names, so `group.Key.Code` reads the element; the loop variable remembers the written type its
-  values came out of and the key is the tuple that type named. A key whose names exist only in a
-  LAMBDA's own tuple literal (`xs.GroupBy(x => (Code: x.Code, Line: x.Line))`) does not: nothing
-  written names those elements, so `group.Key.Item1` reads them and `group.Key.Code` does not.
-  Annotate the sequence (or hand the keys to a function that declares
-  `List<(Code: string, Line: int)>`) to get the names back.
 - Overloaded **free functions** are not emitted: two `func Accept(...)` declarations at file scope
   with different parameter types stop the columnar backend at its declaration scan. Declare the
   overload set on a type instead. Two same-named free functions in DIFFERENT namespaces are not an
@@ -2864,6 +3018,7 @@ the result `T` (`int? ?? 0`); otherwise a right value convertible to `T?` keeps 
 right side's type (`int? ?? long` is `long`, and `int? ?? long?` is `long?`). A `null` right side
 keeps the left side nullable. Reference operands use the corresponding conversions with reference
 nullability erased for the present value (`Base? ?? Derived` is `Base`, `Derived? ?? Base` is `Base`).
+A nullable reference fallback keeps the result nullable, as in `StringBuilder? ?? StringBuilder?`.
 Integer constants use value-sensitive conversion: `byte? ?? 1` is `byte` when the value fits, while
 `byte? ?? 256` is `int`.
 Lifted `decimal` conversion cases are outside this backend path's verified conversion matrix.

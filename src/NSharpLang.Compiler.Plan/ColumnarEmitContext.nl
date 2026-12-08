@@ -138,10 +138,16 @@ sealed class ColumnarEmitContext {
 
     // A SIBLING VIEW WITHOUT A HOLDER. A member body calls its file's free functions but is not
     // placed on that file's `Program` holder.
-    func WithSiblings(siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>, returnLabeledCanonicals: IReadOnlyDictionary<string, string>?): ColumnarEmitContext {
+    // A body that can see a free function's whole overload group passes it, so its calls bind the
+    // analyzer's selected declaration rather than the view's primary one.
+    func WithSiblings(siblings: IReadOnlyDictionary<string, ColumnarSiblingMethodDefinition>, returnLabeledCanonicals: IReadOnlyDictionary<string, string>?, overloads: IReadOnlyDictionary<string, List<ColumnarSiblingMethodDefinition>>? = null): ColumnarEmitContext {
         clone := Copy()
         clone.Siblings = siblings
-        clone.SiblingOverloads = ColumnarSiblingViewProjections.SingleOverloadsFor(siblings)
+        if overloads != null {
+            clone.SiblingOverloads = overloads
+        } else {
+            clone.SiblingOverloads = ColumnarSiblingViewProjections.SingleOverloadsFor(siblings)
+        }
         clone.SiblingReturnLabeledCanonicals = returnLabeledCanonicals
         return clone
     }

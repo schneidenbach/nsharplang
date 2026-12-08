@@ -5,6 +5,7 @@ import System.Collections.Generic
 import System.Globalization
 import System.Reflection
 import System.Reflection.Emit
+import System.Text
 import NSharpLang.Compiler
 
 // ONE NAMED ARGUMENT, RESOLVED. The blob writes a named argument as a member KIND, the member's own
@@ -128,7 +129,19 @@ class ColumnarAttributeBlobWriter {
                 return false
             }
 
-            return TryWritePrimitiveValue(bytes, node, underlying)
+            naturalType: Type = underlying
+            if !TryGetNaturalType(node, out naturalType) {
+                return false
+            }
+            if naturalType.FullName != targetType.FullName && naturalType.FullName != underlying.FullName {
+                return false
+            }
+            bits := 0L
+            if !TryEvaluateInteger(node, out bits) {
+                return false
+            }
+            WriteIntegerBytes(bytes, bits, IntegerWidth(underlying.FullName ?? ""))
+            return true
         }
 
         if IsUnbakedBuilderType(targetType) {
@@ -153,7 +166,7 @@ class ColumnarAttributeBlobWriter {
         }
 
         naturalType: Type = typeof(object)
-        if !TryGetNaturalType(node, out naturalType) {
+        if !TryGetNaturalType(node, out naturalType) || IsObjectType(naturalType) {
             return false
         }
 
@@ -172,13 +185,8 @@ class ColumnarAttributeBlobWriter {
 
         elementType: Type = elementCandidate
         if node.Kind == ColumnarAttributeArgumentKind.NullLiteral {
-            // A NULL ARRAY is the sentinel length 0xFFFFFFFF, which is the one length that is not a
-            // count. Four 0xFF bytes rather than `WriteUInt32(-1)`, because the writer's arithmetic
-            // form takes a non-negative count.
-            ColumnarAttributeBlobs.Append(bytes, 255)
-            ColumnarAttributeBlobs.Append(bytes, 255)
-            ColumnarAttributeBlobs.Append(bytes, 255)
-            ColumnarAttributeBlobs.Append(bytes, 255)
+            // A null array is encoded with the sentinel length 0xFFFFFFFF.
+            ColumnarAttributeBlobs.WriteUInt32(bytes, -1)
             return true
         }
 
@@ -236,9 +244,9 @@ class ColumnarAttributeBlobWriter {
         }
 
         constantValue: object? = null
-        if node.Kind == ColumnarAttributeArgumentKind.MemberPath && TryResolveConstantMember(node.Text, out constantValue) {
+        if TryReadConstant(node, out constantValue) {
             text := constantValue as string
-            if text != null {
+            if text != null || constantValue == null {
                 ColumnarAttributeBlobs.WriteSerString(bytes, text)
                 return true
             }
@@ -263,7 +271,15 @@ class ColumnarAttributeBlobWriter {
             return true
         }
 
+        naturalType: Type = targetType
+        if !TryGetNaturalType(node, out naturalType) {
+            return false
+        }
+        naturalName := naturalType.FullName
         if fullName == "System.Single" {
+            if naturalName != fullName && !AnalyzerAttributeValidator.IsIntegralClrType(naturalType) {
+                return false
+            }
             single := 0.0
             if !TryEvaluateFloating(node, out single) {
                 return false
@@ -274,6 +290,9 @@ class ColumnarAttributeBlobWriter {
         }
 
         if fullName == "System.Double" {
+            if naturalName != fullName && naturalName != "System.Single" && !AnalyzerAttributeValidator.IsIntegralClrType(naturalType) {
+                return false
+            }
             value := 0.0
             if !TryEvaluateFloating(node, out value) {
                 return false
@@ -284,12 +303,18 @@ class ColumnarAttributeBlobWriter {
         }
 
         width := IntegerWidth(fullName)
-        if width == 0 {
+        if width == 0 || !AnalyzerAttributeValidator.IsIntegralClrType(naturalType) {
             return false
         }
 
         bits := 0L
         if !TryEvaluateInteger(node, out bits) {
+            return false
+        }
+
+        negative := bits < 0L && naturalName != "System.UInt64"
+        magnitude := negative ? 0UL - (ulong)bits : (ulong)bits
+        if !AnalyzerAttributeValidator.ConstantFitsNumericType(targetType, magnitude, negative) {
             return false
         }
 
@@ -447,15 +472,10 @@ class ColumnarAttributeBlobWriter {
             return true
         }
 
-        if node.Kind == ColumnarAttributeArgumentKind.MemberPath {
-            constantValue: object? = null
-            if TryResolveConstantMember(node.Text, out constantValue) && constantValue != null {
-                boxedBool := constantValue as object
-                if typeof(bool).IsInstanceOfType(boxedBool) {
-                    value = Convert.ToBoolean(boxedBool)
-                    return true
-                }
-            }
+        constantValue: object? = null
+        if TryReadConstant(node, out constantValue) && constantValue != null && typeof(bool).IsInstanceOfType(constantValue) {
+            value = Convert.ToBoolean(constantValue)
+            return true
         }
 
         return false
@@ -473,32 +493,31 @@ class ColumnarAttributeBlobWriter {
                 return false
             }
 
-            value = 0.0 - operand
+            value = -operand
             return true
         }
 
-        if node.Kind == ColumnarAttributeArgumentKind.IntLiteral {
-            bits := 0L
-            if !TryEvaluateInteger(node, out bits) {
-                return false
+        constantValue: object? = null
+        if TryReadConstant(node, out constantValue) && constantValue != null {
+            if typeof(double).IsInstanceOfType(constantValue) || typeof(float).IsInstanceOfType(constantValue) {
+                value = Convert.ToDouble(constantValue)
+                return true
             }
+        }
 
+        naturalType: Type = typeof(object)
+        bits := 0L
+        if !TryGetNaturalType(node, out naturalType) || !TryEvaluateInteger(node, out bits) {
+            return false
+        }
+
+        if naturalType.FullName == "System.UInt64" {
+            unsignedValue := (ulong)bits
+            value = Convert.ToDouble(unsignedValue)
+        } else {
             value = (double)bits
-            return true
         }
-
-        if node.Kind == ColumnarAttributeArgumentKind.MemberPath {
-            constantValue: object? = null
-            if TryResolveConstantMember(node.Text, out constantValue) && constantValue != null {
-                boxedValue := constantValue as object
-                if typeof(double).IsInstanceOfType(boxedValue) || typeof(float).IsInstanceOfType(boxedValue) {
-                    value = Convert.ToDouble(boxedValue)
-                    return true
-                }
-            }
-        }
-
-        return false
+        return true
     }
 
     // `f`/`F`/`d`/`D` suffixes and digit separators are the literal's spelling, not its value. `m` is
@@ -520,6 +539,14 @@ class ColumnarAttributeBlobWriter {
         }
 
         body = body.Replace("_", "")
+        if last == 'f' || last == 'F' {
+            singleValue: float = 0.0f
+            if !Single.TryParse(body, CultureInfo.InvariantCulture, out singleValue) {
+                return false
+            }
+            value = (double)singleValue
+            return true
+        }
         return Double.TryParse(body, CultureInfo.InvariantCulture, out value)
     }
 
@@ -594,12 +621,8 @@ class ColumnarAttributeBlobWriter {
             return true
         }
 
-        if node.Kind == ColumnarAttributeArgumentKind.MemberPath {
-            constantValue: object? = null
-            if !TryResolveConstantMember(node.Text, out constantValue) || constantValue == null {
-                return false
-            }
-
+        constantValue: object? = null
+        if TryReadConstant(node, out constantValue) && constantValue != null {
             return TryConstantToBits(constantValue, out bits)
         }
 
@@ -622,11 +645,6 @@ class ColumnarAttributeBlobWriter {
         bits = 0L
         if typeof(ulong).IsInstanceOfType(constantValue) {
             bits = UnsignedToBits(Convert.ToUInt64(constantValue))
-            return true
-        }
-
-        if typeof(bool).IsInstanceOfType(constantValue) {
-            bits = Convert.ToBoolean(constantValue) ? 1L : 0L
             return true
         }
 
@@ -664,7 +682,11 @@ class ColumnarAttributeBlobWriter {
         }
 
         if node.Kind == ColumnarAttributeArgumentKind.FloatLiteral {
-            naturalType = typeof(double)
+            floatType := NumericLiteralFacts.GetFloatLiteralTypeInfo(node.Text)
+            if BuiltInTypes.Is(floatType, BuiltInTypes.Decimal) {
+                return false
+            }
+            naturalType = BuiltInTypes.Is(floatType, BuiltInTypes.Float) ? typeof(float) : typeof(double)
             return true
         }
 
@@ -680,11 +702,32 @@ class ColumnarAttributeBlobWriter {
                 return false
             }
 
-            naturalType = IntegerLiteralType(literalKind)
+            naturalType = IntegerLiteralType(literalKind, magnitude)
             return true
         }
 
-        if node.Kind == ColumnarAttributeArgumentKind.Negate || node.Kind == ColumnarAttributeArgumentKind.BitwiseNot {
+        if node.Kind == ColumnarAttributeArgumentKind.Negate {
+            operand := node.Children[0]
+            if operand.Kind == ColumnarAttributeArgumentKind.IntLiteral {
+                if NumericLiteralFacts.IsNegatedIntMinimumLiteral(operand.Text) {
+                    naturalType = typeof(int)
+                    return true
+                }
+                if NumericLiteralFacts.IsNegatedLongMinimumLiteral(operand.Text) {
+                    naturalType = typeof(long)
+                    return true
+                }
+            }
+            if !TryGetNaturalType(operand, out naturalType) {
+                return false
+            }
+            if naturalType.FullName == "System.UInt32" {
+                naturalType = typeof(long)
+            }
+            return naturalType.FullName != "System.UInt64"
+        }
+
+        if node.Kind == ColumnarAttributeArgumentKind.BitwiseNot {
             return TryGetNaturalType(node.Children[0], out naturalType)
         }
 
@@ -692,8 +735,14 @@ class ColumnarAttributeBlobWriter {
             return TryGetNaturalType(node.Children[0], out naturalType)
         }
 
+        if node.Kind == ColumnarAttributeArgumentKind.MetadataConstant && node.ConstantType != null {
+            naturalType = must node.ConstantType
+            return true
+        }
+
         if node.Kind == ColumnarAttributeArgumentKind.MemberPath {
-            return TryGetConstantMemberType(node.Text, out naturalType)
+            constantValue: object? = null
+            return TryResolveConstantMember(node.Text, out constantValue, out naturalType)
         }
 
         // AN ARRAY LITERAL IN AN `object` POSITION takes its element type from its FIRST element, which
@@ -712,73 +761,36 @@ class ColumnarAttributeBlobWriter {
         return false
     }
 
-    static func IntegerLiteralType(literalKind: int): Type {
-        if literalKind == 1 {
-            return typeof(long)
-        }
-
-        if literalKind == 2 {
+    static func IntegerLiteralType(literalKind: int, magnitude: ulong): Type {
+        if literalKind == 2 || magnitude > 9223372036854775807UL {
             return typeof(ulong)
         }
-
-        if literalKind == 3 {
+        if literalKind == 1 || magnitude > 4294967295UL {
+            return typeof(long)
+        }
+        if literalKind == 3 || magnitude > 2147483647UL {
             return typeof(uint)
         }
-
         return typeof(int)
     }
 
-    // ------------------------------------------------------------------------------------------
-    // NAME RESOLUTION. A dotted path in an attribute argument names a STATIC CONSTANT — an enum
-    // member or a `const` field — and it is resolved through the same canonical type resolver every
-    // other type name in the emitter goes through. There is no table of known containers.
-    // ------------------------------------------------------------------------------------------
-
-    func TryResolveConstantMember(path: string, out constantValue: object?): bool {
-        constantValue = null
-        separator := path.LastIndexOf(".", StringComparison.Ordinal)
-        if separator <= 0 || separator + 1 >= path.Length {
-            return false
-        }
-
-        containerSpelling := path.Substring(0, separator)
-        memberName := path.Substring(separator + 1)
-        sourceEnumValue := 0
-        if TryGetSourceEnumMemberValue(containerSpelling, memberName, out sourceEnumValue) {
-            constantValue = sourceEnumValue
+    func TryReadConstant(node: ColumnarAttributeArgumentNode, out constantValue: object?): bool {
+        constantValue = node.ConstantValue
+        if node.Kind == ColumnarAttributeArgumentKind.MetadataConstant {
             return true
         }
-
-        containerType: Type = typeof(object)
-        if !TryResolveWrittenType(containerSpelling, out containerType) || IsUnbakedBuilderType(containerType) {
+        if node.Kind != ColumnarAttributeArgumentKind.MemberPath {
             return false
         }
 
-        field := containerType.GetField(memberName, BindingFlags.Public | BindingFlags.Static)
-        if field == null || !field.IsLiteral {
-            return false
-        }
-
-        constantValue = field.GetRawConstantValue()
-        return constantValue != null
+        memberType: Type = typeof(object)
+        return TryResolveConstantMember(node.Text, out constantValue, out memberType)
     }
 
-    // A SOURCE ENUM'S MEMBERS ARE DECLARATION FACTS, NOT METADATA. `EnumBuilder.CreateType()` on the
-    // persisted builder answers a type that is still a BUILDER — `GetField` on it throws
-    // `NotSupportedException` rather than returning the literal — so the member's value is read from
-    // the definition the emitter already keeps for the enum. A STRING-backed enum is not an enum in
-    // metadata at all and is not answered here.
-    func TryGetSourceEnumMemberValue(containerSpelling: string, memberName: string, out value: int): bool {
-        value = 0
-        definition: ColumnarEnumDef = null
-        if !resolution.Enums.TryGetValue(containerSpelling, out definition) || definition == null || definition.IsStringBacked {
-            return false
-        }
-
-        return definition.Constants.TryGetValue(memberName, out value)
-    }
-
-    func TryGetConstantMemberType(path: string, out memberType: Type): bool {
+    // Source definitions retain constants during emission because their builders cannot be read by
+    // reflection. Referenced assemblies expose the same value and type through their literal field.
+    func TryResolveConstantMember(path: string, out constantValue: object?, out memberType: Type): bool {
+        constantValue = null
         memberType = typeof(object)
         separator := path.LastIndexOf(".", StringComparison.Ordinal)
         if separator <= 0 || separator + 1 >= path.Length {
@@ -787,34 +799,53 @@ class ColumnarAttributeBlobWriter {
 
         containerSpelling := path.Substring(0, separator)
         memberName := path.Substring(separator + 1)
-        containerType: Type = typeof(object)
-        if !TryResolveWrittenType(containerSpelling, out containerType) {
-            return false
-        }
-
-        // A SOURCE ENUM MEMBER'S TYPE IS THE ENUM, and the enum is a builder that answers no field
-        // question — the registry says whether the member exists and the container type is the answer.
-        sourceEnumValue := 0
-        if TryGetSourceEnumMemberValue(containerSpelling, memberName, out sourceEnumValue) {
-            memberType = containerType
+        definition: ColumnarStructDef = null
+        value := 0
+        if resolution.Structs.TryGetValue(containerSpelling, out definition) && definition != null && definition.StaticIntConstants.TryGetValue(memberName, out value) {
+            constantValue = value
+            memberType = typeof(int)
             return true
         }
 
-        if IsUnbakedBuilderType(containerType) {
+        enumDefinition: ColumnarEnumDef = null
+        if resolution.Enums.TryGetValue(containerSpelling, out enumDefinition) && enumDefinition != null && !enumDefinition.IsStringBacked && enumDefinition.Constants.TryGetValue(memberName, out value) {
+            constantValue = value
+            memberType = enumDefinition.EnumType
+            return true
+        }
+
+        containerType: Type = typeof(object)
+        if !TryResolveWrittenType(containerSpelling, out containerType) || IsUnbakedBuilderType(containerType) {
             return false
         }
 
-        field := containerType.GetField(memberName, BindingFlags.Public | BindingFlags.Static)
+        field := containerType.GetField(memberName, BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
         if field == null || !field.IsLiteral {
             return false
         }
 
+        constantValue = field.GetRawConstantValue()
         memberType = field.FieldType
         return true
     }
 
     func TryResolveWrittenType(spelling: string, out resolvedType: Type): bool {
         resolvedType = typeof(object)
+        // `[Mark(typeof(Dictionary<,>))]` carries the generic DEFINITION, exactly as the same `typeof`
+        // in a body does; its metadata name is the definition's own (``Dictionary`2``). The structural
+        // walk below closes every generic it builds, so the unbound spelling goes to the explicit-type
+        // resolver that reads it.
+        unbound := UnboundGenericSpelling(spelling)
+        if unbound.Length > 0 {
+            definition := typeof(object)
+            definitionClaimed := false
+            if !resolution.Structs.Resolver.TryResolveExactExplicitType(unbound, out definition, out definitionClaimed) || definition == null || !definition.IsGenericTypeDefinition {
+                return false
+            }
+            resolvedType = definition
+            return true
+        }
+
         candidate: Type = null
         if !ColumnarCanonicalTypeResolver.TryResolveType(spelling.Trim(), resolution.Enums, resolution.Structs, resolution.Unions, out candidate) || candidate == null {
             return false
@@ -822,6 +853,37 @@ class ColumnarAttributeBlobWriter {
 
         resolvedType = candidate
         return true
+    }
+
+    // The written operand with its whitespace removed when it is an unbound generic name — a dotted
+    // name, `<`, nothing but commas, `>` — and the empty string otherwise.
+    static func UnboundGenericSpelling(spelling: string): string {
+        compact := new StringBuilder()
+        for c in spelling {
+            if !char.IsWhiteSpace(c) {
+                compact.Append(c)
+            }
+        }
+        text := compact.ToString()
+        angle := text.IndexOf("<", StringComparison.Ordinal)
+        if angle <= 0 || text[text.Length - 1] != '>' {
+            return ""
+        }
+        i := angle + 1
+        while i < text.Length - 1 {
+            if text[i] != ',' {
+                return ""
+            }
+            i += 1
+        }
+        i = 0
+        while i < angle {
+            if !char.IsLetterOrDigit(text[i]) && text[i] != '_' && text[i] != '.' {
+                return ""
+            }
+            i += 1
+        }
+        return text
     }
 
     // THE NAME A `Type` ARGUMENT OR AN ENUM'S TYPE CODE CARRIES. A type still being built answers its
@@ -897,12 +959,12 @@ class ColumnarAttributeBlobWriter {
             return false
         }
 
-        field := enumType.GetField("value__", BindingFlags.Public | BindingFlags.Instance | BindingFlags.NonPublic)
-        if field == null {
+        storage := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(enumType)
+        if storage == null {
             return false
         }
 
-        underlyingType = field.FieldType
+        underlyingType = storage
         return true
     }
 

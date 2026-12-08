@@ -102,6 +102,47 @@ test "A PARENTHESIS IS TRANSPARENT AND A ! SWAPS THE TWO LISTS" {
     assert NarrowingNames(negatedTree, true).Count == 0
 }
 
+test "x is T PROVES x AND ITS TYPE FACT IN THE TRUE BRANCH, AND A BINDING FORM PROVES NOTHING ABOUT x" {
+    builder := new ColumnarRangePlannerNodeBuilder()
+    tested := builder.AddLeaf(ColumnarExpressionNodeKind.IdentifierExpression, "value")
+    builder.AddToken("is")
+    typeName := builder.AddLeaf(ColumnarExpressionNodeKind.IdentifierExpression, "string")
+    bare := builder.AddNode(ColumnarExpressionNodeKind.IsExpression, -1, 0, 0, builder.Source.Length, ColumnarRangePlannerChildren2(tested, typeName))
+    bangStart := builder.AddToken("!")
+    negation := builder.AddNode(ColumnarExpressionNodeKind.UnaryExpression, bangStart, 1, 0, builder.Source.Length, ColumnarRangePlannerChildren1(bare))
+    bindStart := builder.AddToken("text")
+    bound := builder.AddNode(ColumnarExpressionNodeKind.IsExpression, bindStart, 4, 0, builder.Source.Length, ColumnarRangePlannerChildren2(tested, typeName))
+
+    bareTree := builder.Build(bare)
+    factKey := ColumnarFlowNarrowingFacts.TypeFactKey("value", bare)
+
+    assert NarrowingProves(bareTree, true, "value")
+    assert NarrowingProves(bareTree, true, factKey)
+    assert NarrowingNames(bareTree, false).Count == 0
+
+    let readName: string = ""
+    let readNode: int = -1
+    assert ColumnarFlowNarrowingFacts.TryReadTypeFact(factKey, out readName, out readNode)
+    assert readName == "value"
+    assert readNode == bare
+    assert !ColumnarFlowNarrowingFacts.TryReadTypeFact("value", out readName, out readNode)
+    assert !ColumnarFlowNarrowingFacts.TryReadTypeFact("value.Text", out readName, out readNode)
+
+    // A write to the name ends its type fact exactly as it ends a presence fact.
+    assert ColumnarFlowNarrowingFacts.IsInvalidatedBy(factKey, "value")
+    assert !ColumnarFlowNarrowingFacts.IsInvalidatedBy(factKey, "other")
+
+    negatedTree := builder.Build(negation)
+
+    assert NarrowingProves(negatedTree, false, factKey)
+    assert NarrowingNames(negatedTree, true).Count == 0
+
+    boundTree := builder.Build(bound)
+
+    assert NarrowingNames(boundTree, true).Count == 0
+    assert NarrowingNames(boundTree, false).Count == 0
+}
+
 test "AN && PROVES BOTH SIDES IN THE TRUE BRANCH AND NOTHING IN THE FALSE ONE" {
     builder := new ColumnarRangePlannerNodeBuilder()
     leftName := builder.AddLeaf(ColumnarExpressionNodeKind.IdentifierExpression, "left")

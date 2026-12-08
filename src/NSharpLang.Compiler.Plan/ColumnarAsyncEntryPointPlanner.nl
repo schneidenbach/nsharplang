@@ -14,13 +14,12 @@ import System.Reflection
 // "locals as IL locals" look like a missing mode. This body has no state machine and nothing to hoist
 // onto: its awaiter is an ORDINARY IL LOCAL, declared by the plan through `DeclarePlanLocal` and
 // materialised by the executor's `ILGenerator.DeclareLocal`, addressed through `PlanLocalOperand`
-// rows. It is also STATIC and parameterless, so it needs no argument row at all — which is what makes
-// it plannable at this tip, where the emitter's modeled `OpCodes` surface has no short-form `ldarg.0`
-// and therefore cannot reproduce a `this`-bearing body byte-for-byte.
+// rows. It is also STATIC, so it has no `this` to load: an async `main(args: string[])` gives the
+// wrapper the same one parameter, forwarded with a plain argument row.
 //
 // The shape is total by construction: the wrapper is SYNTHESIZED rather than parsed, so there is no
-// user syntax to decline and the planner claims the whole body or nothing. A parameterised async main
-// is refused UPSTREAM (the emitter declines the assembly), so this planner never sees one.
+// user syntax to decline and the planner claims the whole body or nothing. The analyzer admits only
+// the CLR's entry-point parameter lists (none, or one `string[]`), so those are all this sees.
 class ColumnarAsyncEntryPointPlanner {
 
     // The wrapper's own return type. An async main whose inner result is an exit CODE forwards it;
@@ -47,6 +46,19 @@ class ColumnarAsyncEntryPointPlanner {
         innerReturnType: Type,
         typeResolutionCatalog: ColumnarSemanticTypeResolutionCatalog
     ): ColumnarCodePlan {
+        noParameters := new Type[](0)
+        return BuildWrapperPlan(entryPoint, entryPointDeclaringType, wrappedReturnType, innerReturnType, typeResolutionCatalog, noParameters)
+    }
+
+    // The same body for an entry point that takes parameters: each is loaded in order and handed on.
+    static func BuildWrapperPlan(
+        entryPoint: MethodInfo,
+        entryPointDeclaringType: Type,
+        wrappedReturnType: Type,
+        innerReturnType: Type,
+        typeResolutionCatalog: ColumnarSemanticTypeResolutionCatalog,
+        parameterTypes: Type[]
+    ): ColumnarCodePlan {
         if entryPoint == null || entryPointDeclaringType == null || wrappedReturnType == null || innerReturnType == null {
             throw new InvalidOperationException("An async entry-point wrapper plan needs its entry point and both return types.")
         }
@@ -57,10 +69,16 @@ class ColumnarAsyncEntryPointPlanner {
 
         plan := new ColumnarCodePlan()
         plan.PrepareMethodBody()
-        noParameters := new Type[](0)
-        entryPointPool := plan.AddMethodWithSignature(entryPoint, entryPointDeclaringType, noParameters, wrappedReturnType, true, false)
+        entryPointPool := plan.AddMethodWithSignature(entryPoint, entryPointDeclaringType, parameterTypes, wrappedReturnType, true, false)
         table := typeResolutionCatalog.StructuralTypeReferences
         awaiterLocal := plan.DeclarePlanLocal(plan.AddType(table.SelectRuntimeType(awaiterType), table))
+
+        ordinal := 0
+        while ordinal < parameterTypes.Length {
+            argument := plan.AddArgument(ordinal, plan.AddType(table.SelectRuntimeType(parameterTypes[ordinal]), table))
+            plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), argument)
+            ordinal = ordinal + 1
+        }
 
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), entryPointPool)
         // A virtual GetAwaiter is dispatched virtually; Task/ValueTask expose it non-virtually and take

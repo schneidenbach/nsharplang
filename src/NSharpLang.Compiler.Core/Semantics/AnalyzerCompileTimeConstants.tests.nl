@@ -611,3 +611,15 @@ test "BUT A default THAT IS NOT THE PENDING ARGUMENT OR ONE OF ITS ARMS IS STILL
     assert harness.Errors[0].Code == ErrorCode.CannotInferType
     assert harness.Errors[0].Column == 17
 }
+
+test "default cannot supply a non-nullable reference value" {
+    harness := ConstantDefault()
+    harness.Ambient.EnterExpectedType(BuiltInTypes.String)
+    state := harness.Constants.Begin(ConstantDefaultAt(4, 17), null)
+    assert ConstantTypeText(harness.Constants.Result(state)) == "unknown"
+    assert harness.Errors.Count == 1
+    assert harness.Errors[0].Code == ErrorCode.TypeMismatch
+    assert harness.Errors[0].Line == 4
+    assert harness.Errors[0].Column == 17
+    assert harness.Errors[0].Length == 7
+}

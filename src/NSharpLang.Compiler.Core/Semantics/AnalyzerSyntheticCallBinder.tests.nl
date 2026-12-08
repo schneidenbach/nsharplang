@@ -580,6 +580,41 @@ test "THE PARAMS TAIL IS COSTED THROUGH ITS ELEMENT, once per element argument" 
     ) == 3
 }
 
+test "the RECEIVER of a receiver-style call is costed when its `this` parameter is a bare type parameter" {
+    // `func tag<T>(this x: T)` called as `receiver.f()`: no written argument, but the receiver bound
+    // `T`, so the generic candidate costs one and `tag(this x: int)` (costing nothing) beats it.
+    generic := SyntheticPlain(1)
+    generic.SourceHasReceiverParameter = true
+    generic.TypeParameters = SyntheticTypeParameters("T")
+    genericSources := new List<TypeReference>()
+    genericSources.Add(new SimpleTypeReference("T", 0, 0))
+    generic.SourceParameterTypes = genericSources
+
+    plain := SyntheticPlain(1)
+    plain.SourceHasReceiverParameter = true
+    plainSources := new List<TypeReference>()
+    plainSources.Add(new SimpleTypeReference("int", 0, 0))
+    plain.SourceParameterTypes = plainSources
+
+    call := SyntheticMemberCall(SyntheticArgs())
+    noArguments := new List<TypeInfo>()
+    assert AnalyzerSyntheticCallFacts.GetGenericParameterCost(generic, call, noArguments) == 1
+    assert AnalyzerSyntheticCallFacts.GetGenericParameterCost(plain, call, noArguments) == 0
+
+    // Called by name, `tag(1)` places the argument at the same parameter: still one, not two.
+    arguments := SyntheticArgs()
+    arguments.Add(SyntheticPositional("a"))
+    assert AnalyzerSyntheticCallFacts.GetGenericParameterCost(generic, SyntheticCall(arguments), SyntheticTypeList(BuiltInTypes.Int)) == 1
+
+    // The written-signature list carries the receiver in its last slot, and leaves it empty by name.
+    openTypes := AnalyzerSyntheticCallFacts.GetSourceOpenParameterTypesByArgument(generic, call, 0)
+    assert openTypes.Length == 1
+    assert openTypes[0] != null
+    byName := AnalyzerSyntheticCallFacts.GetSourceOpenParameterTypesByArgument(generic, SyntheticCall(arguments), 1)
+    assert byName.Length == 2
+    assert byName[1] == null
+}
+
 test "a call whose arguments do not even place has no cost" {
     signature := SyntheticPlain(1)
     signature.TypeParameters = SyntheticTypeParameters("T")

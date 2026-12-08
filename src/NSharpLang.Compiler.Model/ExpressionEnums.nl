@@ -50,7 +50,13 @@ enum AssignmentOperator {
     SubtractAssign,
     MultiplyAssign,
     DivideAssign,
-    NullCoalesceAssign
+    NullCoalesceAssign,
+    ModuloAssign,
+    BitwiseAndAssign,
+    BitwiseOrAssign,
+    BitwiseXorAssign,
+    LeftShiftAssign,
+    RightShiftAssign
 }
 
 enum CastKind {

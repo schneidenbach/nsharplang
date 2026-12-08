@@ -3,6 +3,7 @@ namespace NSharpLang.Cli
 import System
 import System.Collections.Generic
 import System.IO
+import System.Runtime.ExceptionServices
 import System.Text.Json
 import System.Threading
 import NSharpLang.Compiler
@@ -483,7 +484,7 @@ class ResolutionContext {
     private readonly resolutionGateValue: SemaphoreSlim
     packageAssetsValue: Dictionary<string, NuGetPackageAssets>?
     projectOutputsValue: Dictionary<string, ResolvedProjectReference>?
-    projectFailuresValue: Dictionary<string, string>?
+    projectFailuresValue: Dictionary<string, ExceptionDispatchInfo>?
     activeProjectRootsValue: Stack<string>?
     cacheProjectFailuresValue: bool
     compilesConcurrentlyValue: bool
@@ -549,10 +550,10 @@ class ResolutionContext {
         }
     }
 
-    ProjectFailures: Dictionary<string, string> {
+    ProjectFailures: Dictionary<string, ExceptionDispatchInfo> {
         get {
             if projectFailuresValue == null {
-                projectFailuresValue = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                projectFailuresValue = new Dictionary<string, ExceptionDispatchInfo>(StringComparer.OrdinalIgnoreCase)
             }
 
             return projectFailuresValue

@@ -1149,6 +1149,10 @@ class AnalyzerResourceStatements {
 
     // ── THE TWO RUNTIME IDENTITIES THIS FAMILY COMPARES AGAINST ────────────────────────────────
     //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-void); this spelling waits only on the
+    // pinned seed and can be collapsed to `typeof(void)`, `typeof(IDisposable)` (S-typeof-IDisposable) at the
+    // next reseed.
+    //
     // Both are named through `Type.GetType` rather than `typeof`, the door `AnalyzerLoopSequence`
     // already opens for the non-generic sequence interfaces: the pinned toolset's `typeof` surface
     // does not carry `void`, and naming both roots the same way keeps the two lookups on one

@@ -1,5 +1,6 @@
 namespace NSharpLang.Compiler
 
+import System
 import System.Collections.Generic
 import System.Reflection
 import NSharpLang.Compiler.Ast
@@ -55,6 +56,14 @@ class AnalyzerNullabilityPostconditions {
     func AddArgumentFacts(facts: List<NullabilityPostcondition>, argument: Argument, parameterType: TypeInfo, isByRefParameter: bool, flowFacts: int) {
         path := AnalyzerDiagnosticSpanFacts.TryGetStableNullPath(argument.Value)
         if path == null {
+            return
+        }
+
+        // An instantiated value-type parameter cannot become null even if the
+        // generic signature carries MaybeNull or MaybeNullWhen.
+        resolvedParameter := declarationContextValue.ResolveDeclaredAlias(parameterType)
+        if isByRefParameter && CannotContainNull(resolvedParameter) {
+            facts.Add(new NullabilityPostcondition(path, 0, NullState.NotNull, true, parameterType))
             return
         }
 
@@ -122,6 +131,19 @@ class AnalyzerNullabilityPostconditions {
         if !falseSpoken {
             facts.Add(new NullabilityPostcondition(path, 2, declaredState, isAssigned, originType))
         }
+    }
+
+    static func CannotContainNull(candidate: TypeInfo): bool {
+        if (candidate as TupleTypeInfo) != null || AnalyzerConversionFacts.IsDefinitelyNonNullableValueType(candidate) {
+            return true
+        }
+        generic := candidate as GenericTypeInfo
+        if generic != null {
+            definition := generic.GenericDefinition
+            return definition != null && CannotContainNull(definition)
+        }
+        reflected := candidate as ReflectionTypeInfo
+        return reflected != null && reflected.Type.IsValueType && Nullable.GetUnderlyingType(reflected.Type) == null
     }
 
     // WHAT A PARAMETER'S DECLARED TYPE SAYS ITS VALUE WILL BE — the SAME question a dereference is
@@ -214,6 +236,27 @@ class AnalyzerNullabilityPostconditions {
         }
 
         if branchFacts != null {
+            trueAssignments := new Dictionary<string, NullState>(StringComparer.Ordinal)
+            falseAssignments := new Dictionary<string, NullState>(StringComparer.Ordinal)
+            for branchFact in branchFacts {
+                if branchFact.Assigned {
+                    if branchFact.Condition == 1 {
+                        trueAssignments[branchFact.Path] = branchFact.State
+                    } else {
+                        falseAssignments[branchFact.Path] = branchFact.State
+                    }
+                }
+            }
+            for assignment in trueAssignments {
+                whenFalse := NullState.Unknown
+                falseAssignments.TryGetValue(assignment.Key, out whenFalse)
+                scopesValue.SetNullStateInCurrentScope(assignment.Key, AnalyzerConditionalJoin.Meet(assignment.Value, whenFalse))
+            }
+            for assignment in falseAssignments {
+                if !trueAssignments.ContainsKey(assignment.Key) {
+                    scopesValue.SetNullStateInCurrentScope(assignment.Key, NullState.Unknown)
+                }
+            }
             branchFactsByCall[call] = branchFacts
         } else {
             branchFactsByCall.Remove(call)

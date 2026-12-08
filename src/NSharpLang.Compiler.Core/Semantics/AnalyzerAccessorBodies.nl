@@ -639,7 +639,11 @@ class AnalyzerAccessorBodies {
             return null
         }
 
-        request := new AccessorBodyRequest(7, BuiltInTypes.Unknown)
+        returnType: TypeInfo = BuiltInTypes.Void
+        if state.Accessor == 0 {
+            returnType = state.MemberType
+        }
+        request := new AccessorBodyRequest(7, returnType)
         request.Body = body
         return request
     }

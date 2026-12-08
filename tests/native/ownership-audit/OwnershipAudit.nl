@@ -1502,7 +1502,7 @@ class OwnershipAudit {
             // The class comes from the observed file, never from what a row claims, so a
             // mislabelled row can never move a code file out of the ratchet.
             isDelivery := OwnershipPolicy.IsDeliveryLanguage(observedFile.Language)
-            if !hasEntry {
+            if !hasEntry || entry == null {
                 if isDelivery {
                     result.Add("OWN003", observedFile.Path, "new delivery file with no reviewed row; a config, MSBuild, shell or binary file is admitted only by adding its row in a reviewed repin, never implicitly")
                 } else {

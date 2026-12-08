@@ -634,16 +634,23 @@ test "a COMPOUND assignment asks the operator family what the binary form is wor
     harness := AssignmentDefault()
     AssignmentRun(harness, AssignmentSimple(AssignmentOperator.AddAssign), AssignmentAnswers(BuiltInTypes.Byte, BuiltInTypes.Byte))
 
-    // `byte + byte` is an `int` — binary numeric promotion — which cannot be stored back into a `byte`.
+    // `byte + byte` is an `int` — binary numeric promotion — but C#'s second compound rule stores it
+    // back as `(byte)(a + b)`: the operator is predefined and the right-hand side is itself a `byte`.
+    assert harness.Errors.Count == 0
+    assert harness.LastResult == "byte"
+
+    // `byte += int` with a non-constant `int` fails both rules: the `int` result does not convert to
+    // `byte`, and neither does the right-hand side, so the sentence names the operator's result.
+    AssignmentRun(harness, AssignmentSimple(AssignmentOperator.AddAssign), AssignmentAnswers(BuiltInTypes.Byte, BuiltInTypes.Int))
     assert harness.Errors.Count == 1
     assert harness.Errors[0].Message == "The '+=' assignment produces 'int', which can't be stored in 'byte'"
     assert AssignmentCodes(harness.Errors) == "202"
     assert harness.LastResult == "unknown"
 
-    // `byte += int` never reaches the rule at all: the front door refuses it first, and says so.
-    AssignmentRun(harness, AssignmentSimple(AssignmentOperator.AddAssign), AssignmentAnswers(BuiltInTypes.Byte, BuiltInTypes.Int))
-    assert harness.Errors.Count == 2
-    assert harness.Errors[1].Message == "Type mismatch in assignment — expected 'byte' but got 'int'"
+    // `string += int` is concatenation: the result is a `string`, so it stores.
+    AssignmentRun(harness, AssignmentSimple(AssignmentOperator.AddAssign), AssignmentAnswers(BuiltInTypes.String, BuiltInTypes.Int))
+    assert harness.Errors.Count == 1
+    assert harness.LastResult == "string"
 }
 
 test "a compound form whose result FITS is silent, and a plain '=' never asks at all" {

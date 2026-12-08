@@ -18,6 +18,8 @@ struct SignatureFields {
 }
 
 class Signatures {
+    static func AfterNullableValue(value: Dictionary<int?, string?>?): bool => value != null
+
     Label: string?
     Plain: string
     Count: int

@@ -2,6 +2,7 @@ namespace NSharpLang.Compiler.Columnar
 
 import System
 import System.Collections.Generic
+import System.IO
 import System.Reflection
 import System.Reflection.Emit
 import System.Text.Json
@@ -416,60 +417,79 @@ test "parameter-default emitter gives source string and numeric definitions prec
     )
     assert text == ""
 
-    number := -1
+    number: object? = null
     assert ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(DayOfWeek),
         "DayOfWeek.Friday",
         registry,
         out number
     )
-    assert number == 91
-    number = -1
+    assert Convert.ToInt32(number) == 91
     assert !ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(DayOfWeek),
         "DayOfWeek.Missing",
         registry,
         out number
     )
-    assert number == 0
+    assert number == null
 }
 
-test "parameter-default emitter admits only int-backed external enums by short or full name" {
+test "parameter-default emitter reads external enum constants by short or full name at their stored width" {
     registry := ParameterDefaultEmptyRegistry()
-    shortValue := -1
+    shortValue: object? = null
     assert ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(DayOfWeek),
         "DayOfWeek.Friday",
         registry,
         out shortValue
     )
-    assert shortValue == 5
-    fullValue := -1
+    assert shortValue is int
+    assert Convert.ToInt32(shortValue) == 5
+    qualifiedValue: object? = null
     assert ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(DayOfWeek),
         "System.DayOfWeek.Friday",
         registry,
-        out fullValue
+        out qualifiedValue
     )
-    assert fullValue == 5
+    assert Convert.ToInt32(qualifiedValue) == 5
 
-    assert Enum.GetUnderlyingType(typeof(JsonValueKind)) == typeof(byte)
-    ineligible := -1
-    assert !ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
+    jsonValue: object? = null
+    assert ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(JsonValueKind),
         "JsonValueKind.True",
         registry,
-        out ineligible
+        out jsonValue
     )
-    assert ineligible == 0
-    malformed := -1
+    assert jsonValue is byte
+    assert Convert.ToByte(jsonValue) == (byte)JsonValueKind.True
+    invalidValue: object? = null
     assert !ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(
         typeof(DayOfWeek),
         "System.DayOfWeek.",
         registry,
-        out malformed
+        out invalidValue
     )
-    assert malformed == 0
+    assert invalidValue == null
+}
+
+test "parameter-default emitter reads byte-backed enum constants from MetadataLoadContext" {
+    enumAssembly := typeof(JsonValueKind).Assembly.Location
+    runtime := must Path.GetDirectoryName(enumAssembly)
+    paths := Directory.GetFiles(runtime, "*.dll")
+    resolver := new PathAssemblyResolver(paths)
+    context := new MetadataLoadContext(resolver, "System.Private.CoreLib")
+    try {
+        reference := context.LoadFromAssemblyPath(enumAssembly)
+        enumType := must reference.GetType("System.Text.Json.JsonValueKind")
+        value: object? = null
+        registry := ParameterDefaultEmptyRegistry()
+        assert ColumnarParameterDefaultEmitter.TryResolveEnumParameterDefault(enumType, "JsonValueKind.True", registry, out value)
+        assert value is byte
+        assert Convert.ToByte(value) == (byte)JsonValueKind.True
+    } finally {
+        context.Dispose()
+    }
 }
 
 test "parameter-default emitter checks constructor default eligibility at the exact bounded type rules" {

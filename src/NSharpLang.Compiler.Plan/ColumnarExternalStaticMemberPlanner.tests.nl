@@ -1551,3 +1551,20 @@ test "the metadata and live readings agree on every literal shape the planner re
     assert Convert.ToInt32(enumField.GetRawConstantValue()) == Convert.ToInt32(enumField.GetValue(null))
     assert Convert.ToInt32(enumField.GetRawConstantValue()) == 1
 }
+
+test "a referenced enum constant uses the width of its metadata value" {
+    scan := ExternalAssemblyScan.OpenWithReferences(null)
+    try {
+        field := ExternalMetadataFieldOrNull(scan, "System.DayOfWeek", "Monday")
+        assert field != null
+        plan := new ColumnarCodePlan()
+        plan.PrepareV3()
+        fragment := plan.BeginFragment(-1, ColumnarExpressionNodeKind.MemberAccessExpression, 0)
+        assert ColumnarExternalStaticMemberPlanner.TryAppendExternalConstantField(plan, field, field.FieldType)
+        plan.CompleteFragment(fragment, field.FieldType)
+        assert plan.Int32Count == 1
+        assert plan.Int32Values[0] == 1
+    } finally {
+        scan.Dispose()
+    }
+}

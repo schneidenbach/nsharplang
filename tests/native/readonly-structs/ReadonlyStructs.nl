@@ -192,3 +192,16 @@ readonly struct ResultShape<T, E> {
         return state.ToString().Length + state
     }
 }
+
+// A STRUCT WITH NO INSTANCE FIELD (#468). The CLR gives an empty value type a size of one; the
+// program builder used to refuse the declaration at `parse.struct`.
+struct EmptyTag {
+}
+
+struct StaticOnly {
+    static Uses: int = 0
+
+    func Greet(): string {
+        return "hi"
+    }
+}

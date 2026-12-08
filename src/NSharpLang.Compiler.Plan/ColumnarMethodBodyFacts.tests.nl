@@ -3898,8 +3898,6 @@ test "A CONDITION THAT IS NOT THE CONSTANT `true` IS NOT ENDLESS" {
     assert !ColumnarMethodBodyPlanner.AlwaysReturns(MethodBodyFactsEndlessLoop(6, 20), "true", 0)
 }
 
-test "A VALUE-BEARING return IS WHAT A CONSTRUCTOR FORBIDS, NOT A BARE ONE" {
-    assert !ColumnarMethodBodyPlanner.ContainsValueReturnStatement(MethodBodyFactsBareReturnBody(), 0)
+test "the return-statement search includes a bare return" {
     assert ColumnarMethodBodyPlanner.ContainsReturnStatement(MethodBodyFactsBareReturnBody(), 0)
-    assert ColumnarMethodBodyPlanner.ContainsValueReturnStatement(MethodBodyFactsLiteralBody(0, "1"), 0)
 }

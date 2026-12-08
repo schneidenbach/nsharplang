@@ -361,7 +361,7 @@ test "THE STEP COUNT IS THE FORM'S SHAPE — A BINARY TWO, A PLAIN UNARY ONE, AN
 
 // ── the four walks ──────────────────────────────────────────────────────
 
-test "THE LEFT SIDE OF ?? IS THE ONLY OPERAND WALKED WITH THE NULLABILITY FLOW TYPE PRESERVED" {
+test "coalescing preserves the left operand type and walks the right conditionally" {
     harness := OperatorDefault()
     state := harness.Operators.Begin(OperatorSimpleBinary(BinaryOperator.NullCoalesce))
 
@@ -369,19 +369,19 @@ test "THE LEFT SIDE OF ?? IS THE ONLY OPERAND WALKED WITH THE NULLABILITY FLOW T
 
     assert steps[0].Kind == 2
     assert steps[0].NodeName == "a"
-    assert steps[1].Kind == 1
+    assert steps[1].Kind == 3
     assert steps[1].NodeName == "b"
 }
 
-test "A SHORT-CIRCUIT RIGHT OPERAND IS THE NARROWED WALK ONLY WHEN THE LEFT PROVED SOMETHING" {
+test "short-circuit right operands use conditional flow with or without a narrowing" {
     harness := OperatorDefault()
 
-    // A left side that proves nothing: two plain names.
+    // No narrowing is needed for two plain names.
     plain := harness.Operators.Begin(OperatorSimpleBinary(BinaryOperator.And))
     plainSteps := OperatorRun(harness, plain, OperatorAnswers(BuiltInTypes.Bool, BuiltInTypes.Bool))
 
-    assert plainSteps[1].Kind == 1
-    assert plainSteps[1].Narrowings == -1
+    assert plainSteps[1].Kind == 3
+    assert plainSteps[1].Narrowings == 0
 
     // `x != null` proves `x` is not null in the branch it guards.
     nullCompare := OperatorBinary(OperatorIdentifier("x", 2, 5), BinaryOperator.NotEqual, new NullLiteralExpression(2, 10))
@@ -413,8 +413,8 @@ test "&& TAKES THE THEN FACTS AND || TAKES THE ELSE FACTS" {
     disjunctionSteps := OperatorRun(harness, disjunction, OperatorAnswers(BuiltInTypes.Bool, BuiltInTypes.Bool))
 
     // The same left operand proves NOTHING for a disjunction's right side.
-    assert disjunctionSteps[1].Kind == 1
-    assert disjunctionSteps[1].Narrowings == -1
+    assert disjunctionSteps[1].Kind == 3
+    assert disjunctionSteps[1].Narrowings == 0
 }
 
 // THE CAPTURE BRACKET IS OBSERVED WHERE IT LIVES — in the ambient slot, AT the step — which is
@@ -1029,7 +1029,7 @@ test "&& AND || OVER A bool? ARE REFUSED, WITH THE == true FIX IN THE SUGGESTION
     assert harness.Errors[0].Suggestion == "Say what an absent value means first: 'x == true' is true only when the value is present and true, 'x != false' also accepts an absent one, and 'x ?? false' supplies a default. The non-short-circuiting '&' does work on 'bool?' and answers the three-valued result."
 }
 
-test "A LIFTED COMPARISON PROVES NOTHING, SO ITS RIGHT-HAND SIDE TAKES THE PLAIN WALK" {
+test "a lifted comparison supplies no narrowing to the conditional right operand" {
     harness := OperatorDefault()
 
     // `x < 5` on an `int?` is TRUE only when `x` is present -- and the analyzer still narrows
@@ -1040,8 +1040,8 @@ test "A LIFTED COMPARISON PROVES NOTHING, SO ITS RIGHT-HAND SIDE TAKES THE PLAIN
     state := harness.Operators.Begin(OperatorBinary(comparison, BinaryOperator.And, OperatorIdentifier("b", 2, 15)))
     steps := OperatorRun(harness, state, OperatorAnswers(BuiltInTypes.Bool, BuiltInTypes.Bool))
 
-    assert steps[1].Kind == 1
-    assert steps[1].Narrowings == -1
+    assert steps[1].Kind == 3
+    assert steps[1].Narrowings == 0
 }
 
 test "THE NON-SHORT-CIRCUITING & AND | DO WORK OVER A bool?" {
@@ -1268,11 +1268,23 @@ test "++ AND -- ANSWER THE OPERAND'S OWN TYPE RATHER THAN A PROMOTION OF IT" {
 
     assert OperatorTypeText(harness.Operators.Result(enumState)) == "Access"
 
+    // C#'s predefined `++` covers the floating types and `decimal` too.
     floating := harness.Operators.Begin(OperatorSimpleUnary(UnaryOperator.PreIncrement))
     OperatorRun(harness, floating, OperatorIncrementAnswers(BuiltInTypes.Double))
 
-    assert OperatorTypeText(harness.Operators.Result(floating)) == "unknown"
-    assert harness.Errors[0].Message == "The '++' operator doesn't work with 'double' — the operand needs an integral numeric value"
+    assert OperatorTypeText(harness.Operators.Result(floating)) == "double"
+
+    money := harness.Operators.Begin(OperatorSimpleUnary(UnaryOperator.PostDecrement))
+    OperatorRun(harness, money, OperatorIncrementAnswers(BuiltInTypes.Decimal))
+
+    assert OperatorTypeText(harness.Operators.Result(money)) == "decimal"
+    assert harness.Errors.Count == 0
+
+    text := harness.Operators.Begin(OperatorSimpleUnary(UnaryOperator.PreIncrement))
+    OperatorRun(harness, text, OperatorIncrementAnswers(BuiltInTypes.String))
+
+    assert OperatorTypeText(harness.Operators.Result(text)) == "unknown"
+    assert harness.Errors[0].Message == "The '++' operator doesn't work with 'string' — the operand needs a numeric value"
 }
 
 test "^n MEASURES ITS COUNT BY ASSIGNABILITY TO int RATHER THAN BY THE NUMERIC PREDICATE" {
@@ -1376,7 +1388,7 @@ test "A DISCARD IS NOT AN ASSIGNABLE TARGET AND A PARENTHESISED NAME IS" {
 
 // ── the family's own boundaries ─────────────────────────────────────────
 
-test "THE COMPOUND-ASSIGNMENT DOOR IS THE ARITHMETIC RULE AND ONLY FOR FOUR OPERATORS" {
+test "THE COMPOUND-ASSIGNMENT DOOR IS THE BINARY RULE FOR EVERY COMPOUND OPERATOR" {
     harness := OperatorDefault()
     synthetic := new BinaryExpression(OperatorIdentifier("a", 2, 5), BinaryOperator.Add, OperatorIdentifier("b", 2, 10), 2, 5)
 
@@ -1384,11 +1396,24 @@ test "THE COMPOUND-ASSIGNMENT DOOR IS THE ARITHMETIC RULE AND ONLY FOR FOUR OPER
 
     assert OperatorTypeText(added) == "long"
 
-    // `%` has no compound form in the language, so the door answers `unknown` rather than reaching
-    // the arithmetic rule at all — and raises nothing on the way.
+    // `%=`, `&=`, `|=`, `^=`, `<<=` and `>>=` answer exactly what their binary operator answers: the
+    // shift is worth its LEFT operand's promotion, whatever the count's type.
     modulo := harness.Operators.CompoundAssignmentOperatorResult(BinaryOperator.Modulo, BuiltInTypes.Int, BuiltInTypes.Long, synthetic)
 
-    assert OperatorTypeText(modulo) == "unknown"
+    assert OperatorTypeText(modulo) == "long"
+
+    masked := harness.Operators.CompoundAssignmentOperatorResult(BinaryOperator.BitwiseAnd, BuiltInTypes.Int, BuiltInTypes.Long, synthetic)
+
+    assert OperatorTypeText(masked) == "long"
+
+    shifted := harness.Operators.CompoundAssignmentOperatorResult(BinaryOperator.LeftShift, BuiltInTypes.Byte, BuiltInTypes.Int, synthetic)
+
+    assert OperatorTypeText(shifted) == "int"
+
+    // An operator with no compound form — a comparison — answers `unknown` and raises nothing.
+    compared := harness.Operators.CompoundAssignmentOperatorResult(BinaryOperator.Less, BuiltInTypes.Int, BuiltInTypes.Int, synthetic)
+
+    assert OperatorTypeText(compared) == "unknown"
     assert harness.Errors.Count == 0
 }
 

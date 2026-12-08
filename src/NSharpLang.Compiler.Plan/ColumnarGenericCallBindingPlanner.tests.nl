@@ -510,3 +510,23 @@ test "generic sibling return substitution recloses source and admitted BCL colle
     assert impossibleOutcome.Error == null
     assert impossibleOutcome.Substituted == null
 }
+
+test "a plain value at a nullable position binds the underlying type parameter only when lifting is asked for" {
+    parameters := GenericCallBindingParameters("NullableLift", 1)
+    nullableDefinition := typeof(Nullable<int>).GetGenericTypeDefinition()
+    declared := GenericCallBindingClose1(nullableDefinition, parameters[0])
+
+    strictBinding := new Type[](1)
+    assert !ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgument(parameters, strictBinding, declared, typeof(int))
+    assert strictBinding[0] == null
+
+    liftedBinding := new Type[](1)
+    assert ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(parameters, liftedBinding, declared, typeof(int))
+    assert liftedBinding[0] == typeof(int)
+    assert ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(parameters, liftedBinding, declared, typeof(Nullable<int>))
+    assert !ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(parameters, liftedBinding, declared, typeof(long))
+
+    referenceBinding := new Type[](1)
+    assert !ColumnarGenericCallBindingPlanner.TryUnifyGenericCallArgumentLiftingToNullable(parameters, referenceBinding, declared, typeof(string))
+    assert referenceBinding[0] == null
+}

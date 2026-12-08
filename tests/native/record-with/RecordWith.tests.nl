@@ -36,6 +36,44 @@ test "a positional value-record with replaces the primary-constructor member and
     assert m1.value == 5
 }
 
+// --- Nullable value-type members (#257) ------------------------------------------------------------
+
+func StampWithId(source: Stamp, id: Guid): Stamp {
+    return source with { Id: id }
+}
+
+test "a with lifts a Guid into a Guid? member and leaves the source member absent" {
+    id := Guid.Parse("11111111-2222-3333-4444-555555555555")
+    source := new Stamp { Id: null, Count: null, At: null, Name: "x" }
+    stamped := source with { Id: id }
+    assert stamped.Id == id
+    assert (must stamped.Id).ToString() == "11111111-2222-3333-4444-555555555555"
+    assert stamped.Name == "x"
+    assert source.Id == null
+    assert StampWithId(source, id).Id == id
+}
+
+test "a with lifts several underlying values at once, including a member read, and null clears one" {
+    id := Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    holder := new Stamp { Id: id, Count: null, At: null, Name: "holder" }
+    source := new Stamp { Id: null, Count: null, At: null, Name: "x" }
+    filled := source with { Id: must holder.Id, Count: 7, At: new DateTime(2020, 1, 2) }
+    assert filled.Id == id
+    assert filled.Count == 7
+    assert (must filled.At).Year == 2020
+    cleared := filled with { Id: null }
+    assert cleared.Id == null
+    assert cleared.Count == 7
+}
+
+test "a value-record with lifts a Guid into its Guid? member without touching the source copy" {
+    id := Guid.Parse("01234567-89ab-cdef-0123-456789abcdef")
+    source := new StampValue { Id: null, Name: "v" }
+    stamped := source with { Id: id }
+    assert stamped.Id == id
+    assert source.Id == null
+}
+
 // --- Multiple updates ------------------------------------------------------------------------------
 
 test "a value-record with applies multiple replacements in one expression and preserves untouched members" {

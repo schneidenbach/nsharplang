@@ -523,6 +523,12 @@ class OutputFormatterDiagnosticClusterKernels {
     }
 
     static func ClassifyDiagnosticCategory(code: string, message: string): int {
+        // An internal compiler error is a bug in the compiler, not a source shape to triage: its own
+        // category, whatever its message says.
+        if code == "NL924" {
+            return 8
+        }
+
         if code == "NL102" {
             if ContainsChar(message, ';') || ContainsIgnoreCase(message, "semicolon") {
                 return 0

@@ -101,9 +101,7 @@ func ConstructorDeclarationControlsAssignmentTree(
     return builder.Build(root)
 }
 
-// The central node-text owner recognizes a one-character spanless binary operator as `=`.  The
-// declaration validator consumes that shared fact, so retain the source-less shape alongside the
-// ordinary parser-shaped assignment above.
+// The central node-text owner recognizes a one-character spanless assignment as `=`.
 func ConstructorDeclarationControlsSpanlessEqualsTree(
     targetName: string
 ): ColumnarRangePlannerTestTree {
@@ -278,16 +276,6 @@ func ConstructorDeclarationControlsOneText(value: string): string[] {
     return values
 }
 
-func ConstructorDeclarationControlsTwoTexts(
-    first: string,
-    second: string
-): string[] {
-    values := new string[](2)
-    values[0] = first
-    values[1] = second
-    return values
-}
-
 func ConstructorDeclarationControlsDefineUserConstructor(
     definition: ColumnarStructDef,
     parameterTypes: Type[]
@@ -430,7 +418,6 @@ test "constructor declaration owner retains source-order user jobs and depth-ord
     depths[3] = 1
     program := ConstructorDeclarationControlsProgram(initializerTree.Source, inputs)
     result := ColumnarConstructorDeclarationPlanner.Declare(
-        program,
         inputs,
         definitions,
         ConstructorDeclarationControlsResolutions(program, definitions),
@@ -459,7 +446,8 @@ test "constructor declaration owner retains source-order user jobs and depth-ord
     assert initialized.InstanceInitializerPlan != null
     assert initialized.InstanceInitializerPlan.InlineOrdinals.Length == 1
     assert initialized.InstanceInitializerPlan.InlineOrdinals[0] == 0
-    assert initialized.InstanceInitializerFields.Contains("Value")
+    store := initializerTree.Nodes.Child(initializerTree.Root, initialized.InstanceInitializerPlan.InlineOrdinals[0])
+    assert FieldInitPlannerStoreTarget(initializerTree.Nodes, initializerTree.Source, store) == "Value"
     assert Object.ReferenceEquals(initialized.InstanceInitializerCtor, initializer)
 
     assert baseDefinition.DefaultCtor != null
@@ -522,7 +510,6 @@ test "constructor declaration owner retains initialized state when a later base-
     depths := new int[](2)
     program := ConstructorDeclarationControlsProgram(initializerTree.Source, inputs)
     result := ColumnarConstructorDeclarationPlanner.Declare(
-        program,
         inputs,
         definitions,
         ConstructorDeclarationControlsResolutions(program, definitions),
@@ -538,90 +525,17 @@ test "constructor declaration owner retains initialized state when a later base-
     assert result.DefaultConstructorJobs.Count == 0
     assert initialized.InstanceInitializerPlan != null
     assert initialized.InstanceInitializerPlan.InlineOrdinals.Length == 1
-    assert initialized.InstanceInitializerFields.Contains("Ready")
+    store := initializerTree.Nodes.Child(initializerTree.Root, initialized.InstanceInitializerPlan.InlineOrdinals[0])
+    assert FieldInitPlannerStoreTarget(initializerTree.Nodes, initializerTree.Source, store) == "Ready"
     assert Object.ReferenceEquals(initialized.InstanceInitializerCtor, initializer)
     assert failing.Constructors.Count == 0
 }
 
-test "constructor declaration owner validates seeded nullable and simple-assignment constructor bodies" {
-    // The fields are REFERENCE-typed, because only a non-nullable reference field owes the
-    // constructor an assignment — a value-typed field's `default` is already a valid value of it and
-    // the CLR has written it before the body runs.
-    definition := ConstructorDeclarationControlsDefinition("ConstructorDeclarationBodyValidation", 0)
-    ConstructorDeclarationControlsAddField(definition, "Seeded", typeof(string), FieldAttributes.Public)
-    ConstructorDeclarationControlsAddField(definition, "Assigned", typeof(string), FieldAttributes.Public)
-    ConstructorDeclarationControlsAddField(definition, "Optional", typeof(string), FieldAttributes.Public)
-    ConstructorDeclarationControlsSetFieldOrder(
-        definition,
-        ConstructorDeclarationControlsTwoTexts("Seeded", "Assigned")
-    )
-    definition.NullableFields.Add("Optional")
-    definition.InstanceInitializerFields.Add("Seeded")
-
-    simple := ConstructorDeclarationControlsAssignmentTree("Assigned", "=")
-    assert ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-        simple.Nodes,
-        simple.Source,
-        definition,
-        simple.Root
-    )
+test "spanless constructor assignment keeps its shared operator spelling" {
     spanless := ConstructorDeclarationControlsSpanlessEqualsTree("Assigned")
-    assert ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-        spanless.Nodes,
-        spanless.Source,
-        definition,
-        spanless.Root
-    )
-
-    compound := ConstructorDeclarationControlsAssignmentTree("Assigned", "+")
-    assert !ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-        compound.Nodes,
-        compound.Source,
-        definition,
-        compound.Root
-    )
-    foreign := ConstructorDeclarationControlsAssignmentTree("Other", "=")
-    assert !ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-        foreign.Nodes,
-        foreign.Source,
-        definition,
-        foreign.Root
-    )
-    returning := MethodBodyFactsBareReturnBody()
-    assert !ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-        returning,
-        "return",
-        definition,
-        0
-    )
-    assert !ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-        simple.Nodes,
-        simple.Source,
-        null,
-        simple.Root
-    )
-}
-
-// A CONSTRUCTOR ACCEPTS A BARE `return` and refuses a VALUE-bearing one, and a VALUE-typed field owes
-// it nothing — so a definition with no reference fields is judged on the return rule alone. That is
-// the shape the census probe is written in: an early-out constructor over `bool` and `int` state.
-test "constructor declaration owner accepts a bare return and refuses a value-bearing one" {
-    valueTyped := ConstructorDeclarationControlsDefinition("ConstructorDeclarationValueFieldBody", 0)
-    ConstructorDeclarationControlsAddField(valueTyped, "Running", typeof(bool), FieldAttributes.Public)
-    ConstructorDeclarationControlsAddField(valueTyped, "Count", typeof(int), FieldAttributes.Public)
-
-    assert ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-        MethodBodyFactsBareReturnBody(),
-        "return",
-        valueTyped,
-        0
-    )
-    assert !ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-        MethodBodyFactsLiteralBody(0, "1"),
-        "1",
-        valueTyped,
-        0
-    )
+    statement := spanless.Nodes.Child(spanless.Root, 0)
+    expression := spanless.Nodes.Child(statement, 0)
+    assert ColumnarNodeTextFacts.Text(spanless.Nodes, spanless.Source, expression) == "="
 }
 
 test "constructor declaration owner prioritizes parameterless definitions and fails missing bases before IL" {
@@ -848,7 +762,6 @@ test "constructor declaration owner emits the exact external base call and decli
     explicitDefinitions[0] = explicitDefinition
     explicitProgram := ConstructorDeclarationControlsProgram("", explicitInputs)
     explicitResult := ColumnarConstructorDeclarationPlanner.Declare(
-        explicitProgram,
         explicitInputs,
         explicitDefinitions,
         ConstructorDeclarationControlsResolutions(
@@ -885,7 +798,6 @@ test "constructor declaration owner emits the exact external base call and decli
     defaultDefinitions[0] = defaultDefinition
     defaultProgram := ConstructorDeclarationControlsProgram("", defaultInputs)
     defaultResult := ColumnarConstructorDeclarationPlanner.Declare(
-        defaultProgram,
         defaultInputs,
         defaultDefinitions,
         ConstructorDeclarationControlsResolutions(defaultProgram, defaultDefinitions),

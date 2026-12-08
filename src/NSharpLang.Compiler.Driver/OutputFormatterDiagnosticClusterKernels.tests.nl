@@ -23,8 +23,8 @@ import System.Collections.Generic
 //
 // FOUR THINGS THE DELETED FILE LEFT IMPLICIT ARE STATED HERE:
 //   (a) THE CATEGORY TABLE IS A PARTITION AND ITS TWO TIERS AGREE. Every category is reachable
-//       through both tiers where both tiers can produce it, and the eight category names, eight
-//       recipes and three risk levels are stated together so a renamed category cannot drift from
+//       through both tiers where both tiers can produce it (the internal-compiler-error category is
+//       the code tier's alone), and the nine category names, nine recipes and three risk levels are stated together so a renamed category cannot drift from
 //       its recipe.
 //   (b) THE DECLARATION SNIFFER SKIPS MODIFIERS AND ONLY FOR FUNCTIONS. `override async func` is a
 //       function declaration; `override async class` is not a class declaration, because the
@@ -183,7 +183,7 @@ test "diagnostic deduplication keeps the first duplicate and orders the survivor
 
 // ── The category classifier, both tiers ─────────────────────────────────────────────────────────
 
-test "the code tier of the category classifier names seven of the eight categories" {
+test "the code tier of the category classifier names eight of the nine categories" {
     // NL102 splits on the message: a terminator error and a delimiter error share the code.
     assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("NL102", "Expected token ';'") == 0
     assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("NL102", "missing semicolon") == 0
@@ -200,6 +200,11 @@ test "the code tier of the category classifier names seven of the eight categori
     // The code tier IGNORES the message for every code except NL102 — a NL202 whose text talks
     // about an undefined variable is still a type mismatch.
     assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("NL202", "undefined variable 'x'") == 5
+
+    // An internal compiler error is its own category whatever its message names; it is never filed
+    // under a source-triage bucket.
+    assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("NL924", "Internal compiler error in the parse stage while compiling 'main' (A.nl:1:1): System.IndexOutOfRangeException: Index was outside the bounds of the array.") == 8
+    assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("NL924", "Type mismatch") == 8
 }
 
 test "the message tier of the category classifier runs for every code the table does not name" {
@@ -219,7 +224,8 @@ test "the message tier of the category classifier runs for every code the table 
     assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("NL999", "no such member") == 6
     assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("NL999", "no such method") == 6
 
-    // Nothing matched: the manual-triage bucket, which is the eighth category.
+    // Nothing matched: the manual-triage bucket, the eighth category (the ninth, an internal
+    // compiler error, is decided by its code alone).
     assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("NL999", "something else entirely") == 7
     assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("", "") == 7
 
@@ -229,7 +235,7 @@ test "the message tier of the category classifier runs for every code the table 
     assert OutputFormatterDiagnosticClusterKernels.ClassifyDiagnosticCategory("nl303", "irrelevant") == 7
 }
 
-test "each of the eight categories carries its own name, recipe and risk" {
+test "each of the nine categories carries its own name, recipe and risk" {
     assert OfdckTraits(0) == "syntax-missing-terminator|syntax:statement-boundary|high"
     assert OfdckTraits(1) == "syntax-missing-delimiter|syntax:delimiter-balancing|high"
     assert OfdckTraits(2) == "import-cycle|architecture:extract-shared-module-or-invert-dependency|high"
@@ -238,6 +244,8 @@ test "each of the eight categories carries its own name, recipe and risk" {
     assert OfdckTraits(5) == "type-mismatch|refactor:signature-or-expression-shape|medium"
     assert OfdckTraits(6) == "member-resolution|members:api-rename-or-extension-import|medium"
     assert OfdckTraits(7) == "diagnostic-message-shape|manual-triage:inspect-root-diagnostic|low"
+    assert OfdckTraits(8) == "internal-compiler-error|report:compiler-bug|high"
+    assert DiagnosticClusterModelsTraits(8, 8).SuggestedNextActions[0].StartsWith("This is a bug in the N# compiler", StringComparison.Ordinal)
 
     // An unknown category id falls into the manual-triage bucket rather than throwing.
     assert OfdckTraits(99) == "diagnostic-message-shape|manual-triage:inspect-root-diagnostic|low"

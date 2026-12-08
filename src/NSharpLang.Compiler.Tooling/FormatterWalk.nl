@@ -226,6 +226,9 @@ class FormatterWalk {
         // The gap tracker is written through a LOCAL, because the columnar backend declines a property
         // assignment whose receiver is a field (NL103, node kind 23). Every other write of it in the
         // formatter is spelled the same way, for the same reason.
+        // #468: fixed on the tip (10bf708f0, triage C-property-write-field-receiver-formatter); every
+        // such local waits only on the pinned seed and can be collapsed to `state.<Member> = …` at
+        // the next reseed.
         tracker := state
 
         builder.Append("(")
@@ -423,7 +426,8 @@ class FormatterWalk {
         wrapped := ShouldWrapByElementLines(openLine, parameters.Count, MaxParameterLine(parameters))
 
         // Written through a local for the reason `FormatArgumentList` gives: the columnar backend
-        // declines a property assignment whose receiver is a field.
+        // declines a property assignment whose receiver is a field (#468: fixed on the tip in
+        // 10bf708f0; collapse at the next reseed).
         tracker := state
 
         builder.Append(openText)
@@ -784,6 +788,9 @@ class FormatterWalk {
     // Proved single-variable by an isolated probe in which those two lines are the only difference.
     // It is the recorded "bind the receiver" gotcha, reaching assignment targets and not only
     // chained calls.
+    //
+    // #468: fixed on the tip (10bf708f0, triage S-set-through-field); this local waits only on the
+    // pinned seed and can be collapsed to `state.<Member> = …` at the next reseed.
     func FormatBlock(block: BlockStatement, builder: StringBuilder) {
         tracker := state
 
@@ -1043,6 +1050,10 @@ class FormatterWalk {
                         FormatExpression(initializerDeclaration.Initializer, builder)
                     }
                 } else {
+                    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-hard-cast-user-type); this
+                    // spelling waits only on the pinned seed and can be collapsed to `(B)o` to a user
+                    // reference type, throwing `InvalidCastException` on mismatch at the next reseed.
+                    //
                     // The only other initializer the parser produces is an expression statement,
                     // and the C# spelled this as a HARD CAST to one — so an unexpected shape threw
                     // `InvalidCastException`, and that observable type is reproduced rather than
@@ -1560,6 +1571,12 @@ class FormatterWalk {
                     if holePart != null {
                         builder.Append('{')
                         FormatExpression(holePart.Expression, builder)
+                        alignmentClause := holePart.AlignmentClause
+                        if alignmentClause != null {
+                            builder.Append(',')
+                            builder.Append(alignmentClause)
+                        }
+
                         formatClause := holePart.FormatClause
                         if formatClause != null {
                             builder.Append(':')
@@ -2409,6 +2426,10 @@ class FormatterWalk {
     }
 
     // The formatter's contract when it meets a node it cannot spell: fail loudly.
+    //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-gettype-typed-receiver); this spelling waits
+    // only on the pinned seed and can be collapsed to `typed.GetType().Name` (string and user class) at the
+    // next reseed.
     //
     // Emitting a placeholder would produce a `.nl` file that does not parse, and `FormatSafe`'s
     // reparse gate would then reject the whole file with a message about the OUTPUT rather than

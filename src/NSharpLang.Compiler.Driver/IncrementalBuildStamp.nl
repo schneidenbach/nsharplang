@@ -42,7 +42,7 @@ class IncrementalCheckFileResult {
 // field on `CompilerError` must be added to `WriteError`/`ReadError` — `tests/native/incremental-build`
 // compares the serialised field set against the record's own members and fails until it is.
 class IncrementalBuildStamp {
-    static FormatVersion: int => 6
+    static FormatVersion: int => 7
     static CheckResultKind: int => 1
     static CheckResultSchemaVersion: int => 5
 
@@ -356,7 +356,8 @@ class IncrementalBuildStamp {
             "DocsUrl",
             "Suggestions",
             "RelatedInfo",
-            "DiagnosticIdOverride"
+            "DiagnosticIdOverride",
+            "InternalFault"
         ]
     }
 
@@ -404,6 +405,34 @@ class IncrementalBuildStamp {
             }
         }
         WriteOptional(writer, error.DiagnosticIdOverride)
+        WriteFault(writer, error.InternalFault)
+    }
+
+    // An NL924's internal compiler error (`CompilerFault`): a presence flag, then its five strings in
+    // constructor order, so a diagnostic answered from the stamp still carries its stack trace.
+    private static func WriteFault(writer: BinaryWriter, fault: CompilerFault?): void {
+        if fault == null {
+            writer.Write(false)
+            return
+        }
+        writer.Write(true)
+        writer.Write(fault.Stage)
+        writer.Write(fault.MemberName)
+        writer.Write(fault.ExceptionType)
+        writer.Write(fault.ExceptionMessage)
+        writer.Write(fault.Trace)
+    }
+
+    private static func ReadFault(reader: BinaryReader): CompilerFault? {
+        if !reader.ReadBoolean() {
+            return null
+        }
+        stage := reader.ReadString()
+        memberName := reader.ReadString()
+        exceptionType := reader.ReadString()
+        exceptionMessage := reader.ReadString()
+        trace := reader.ReadString()
+        return new CompilerFault(stage, memberName, exceptionType, exceptionMessage, trace)
     }
 
     static func ReadError(reader: BinaryReader): CompilerError {
@@ -449,6 +478,7 @@ class IncrementalBuildStamp {
             error.RelatedInfo = relatedInfo
         }
         error.DiagnosticIdOverride = ReadOptional(reader)
+        error.InternalFault = ReadFault(reader)
         return error
     }
 

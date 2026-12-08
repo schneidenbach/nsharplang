@@ -55,8 +55,17 @@ class CliRun {
 // before waiting is what keeps a chatty child from deadlocking against a full pipe buffer, and the
 // `Dispose` is what guarantees this project leaves no orphan `dotnet` process behind.
 func RunProcess(fileName: string, arguments: string, workingDirectory: string): CliRun {
+    return RunProcessWithEnvironment(fileName, arguments, workingDirectory, new string[](0), new string[](0))
+}
+
+// The same, with variables set in the CHILD's environment block: the one way a row may run a program
+// under an environment switch, because this test process's own environment is shared by every row.
+func RunProcessWithEnvironment(fileName: string, arguments: string, workingDirectory: string, names: string[], values: string[]): CliRun {
     startInfo := new ProcessStartInfo { FileName: fileName, Arguments: arguments }
     startInfo.WorkingDirectory = workingDirectory
+    for index := 0; index < names.Length; index++ {
+        startInfo.Environment[names[index]] = values[index]
+    }
     startInfo.RedirectStandardOutput = true
     startInfo.RedirectStandardError = true
     startInfo.UseShellExecute = false

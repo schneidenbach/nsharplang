@@ -8,9 +8,9 @@ import System.Reflection.Emit
 // Direct schema-v3 owner for the modelled primitive binary families: arithmetic (+ - * / %),
 // bitwise (& | ^), shifts (<< >>), ordering (< > <= >=), and equality (== !=) over the exact
 // numeric surface the CLR runs without conversions, plus decimal operator statics, string
-// concatenation, and one exact source-declared `+` operator. Every operand pair that does not
+// concatenation, and exact source-declared binary operators. Every operand pair that does not
 // reduce to that surface — mixed numeric widening, string chains, string/char concatenation,
-// string/Type/enum/record equality, unselected source operators, and the short-circuit / coalesce
+// built-in Type/enum/reference equality, unselected source operators, and the short-circuit / coalesce
 // families — remains a whole-subtree boundary served by its existing owner. Malformed syntax in an
 // admitted family rolls the candidate back to an empty, NotOwned plan.
 class ColumnarPrimitiveBinaryPlanner {
@@ -100,7 +100,7 @@ class ColumnarPrimitiveBinaryPlanner {
         }
 
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
-        if candidate < 0 || !IsAdmittedSyntax(nodes, source, candidate, 0) {
+        if candidate < 0 || !IsAdmittedSyntax(nodes, source, candidate, 0, bindings) {
             return false
         }
 
@@ -117,15 +117,44 @@ class ColumnarPrimitiveBinaryPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
     static func IsAdmittedSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if nodes == null || source == null || depth > 200 {
+        return IsAdmittedSyntax(nodes, source, node, depth, null)
+    }
+
+    // THE GATE IS ASKED AGAIN AT EVERY LEVEL OF THE APPEND, so it is memoized per binding set when one
+    // is in reach. `TryAppend` checks the whole subtree it is handed before it writes a row, and the
+    // operand append one level down asks the same question of the same node at the same depth that
+    // this walk already answered, which made a left-associated `a + a + ... + a` quadratic in its
+    // length before a single row was planned (#439). The answer is a pure function of the node and
+    // the depth budget.
+    static func IsAdmittedSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int, bindings: ColumnarFragmentBindings?): bool {
+        if nodes == null || source == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 
+        // The depth is at most `MaxPlanningDepth()` here, so a stride one past it keeps every
+        // (node, depth) pair on its own key.
+        key := (long)node * (long)(ColumnarPlannerSupport.MaxPlanningDepth() + 1) + (long)depth
+        let memoized: bool = false
+        if bindings != null {
+            bindings.ScopePlanningMemos(nodes, source)
+        }
+        if bindings != null && bindings.PrimitiveBinaryAdmissionMemo.TryGetValue(key, out memoized) {
+            return memoized
+        }
+
+        admitted := IsAdmittedSyntaxUncached(nodes, source, node, depth, bindings)
+        if bindings != null {
+            bindings.PrimitiveBinaryAdmissionMemo[key] = admitted
+        }
+        return admitted
+    }
+
+    static func IsAdmittedSyntaxUncached(nodes: ColumnarNodeTable, source: string, node: int, depth: int, bindings: ColumnarFragmentBindings?): bool {
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
         if candidate < 0 || nodes.Kind(candidate) != ColumnarExpressionNodeKind.BinaryExpression || nodes.ChildCount(candidate) != 2 || !IsClaimedOperatorText(nodes, source, candidate) {
             return false
@@ -141,11 +170,11 @@ class ColumnarPrimitiveBinaryPlanner {
                 if leftIsNull {
                     valueNode = right
                 }
-                return IsAdmittedOperandSyntax(nodes, source, valueNode, depth + 1)
+                return IsAdmittedOperandSyntax(nodes, source, valueNode, depth + 1, bindings)
             }
         }
 
-        return IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 0), depth + 1) && IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 1), depth + 1)
+        return IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 0), depth + 1, bindings) && IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 1), depth + 1, bindings)
     }
 
     // Append to an already-open binary fragment. A decline is atomic and does not claim mixed
@@ -155,7 +184,7 @@ class ColumnarPrimitiveBinaryPlanner {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
-        if candidate < 0 || !IsAdmittedSyntax(nodes, source, candidate, depth) {
+        if candidate < 0 || !IsAdmittedSyntax(nodes, source, candidate, depth, bindings) {
             return false
         }
 
@@ -165,7 +194,9 @@ class ColumnarPrimitiveBinaryPlanner {
             if TryAppendNullEquality(nodes, source, candidate, bindings, handles, plan, parentFragment, depth, out resultType) {
                 return true
             }
-            spillLeftAcrossAwait := iteratorEmitter != null && nodes.ChildCount(candidate) == 2 && ColumnarIteratorPlanner.ContainsAwait(nodes, nodes.Child(candidate, 1))
+            // Await placeholders in a discovery plan leave a normal stack value. Only a live
+            // suspension needs a spill field on the state machine.
+            spillLeftAcrossAwait := iteratorEmitter != null && !plan.IteratorTypeDiscovery && nodes.ChildCount(candidate) == 2 && ColumnarIteratorPlanner.ContainsAwait(nodes, nodes.Child(candidate, 1))
             spillFieldName := ""
             if spillLeftAcrossAwait {
                 if iteratorEmitter == null {
@@ -211,7 +242,7 @@ class ColumnarPrimitiveBinaryPlanner {
             // must never take the left's type, so their count keeps the ordinary operand path.
             adopted := false
             if !IsShiftOperator(nodes, source, candidate) {
-                adopted = TryAppendAdoptedIntegerLiteral(nodes, source, nodes.Child(candidate, 1), leftType, plan, parentFragment, depth + 1, out rightType)
+                adopted = TryAppendAdoptedIntegerLiteral(nodes, source, nodes.Child(candidate, 1), LiteralAdoptionTarget(leftType), plan, parentFragment, depth + 1, out rightType)
             }
             if !adopted && !ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, nodes.Child(candidate, 1), bindings, handles, plan, parentFragment, depth + 1, out rightType, out rightOwnership) {
                 if rightOwnership == ColumnarDirectCallOwnership.OwnedRejected {
@@ -253,7 +284,7 @@ class ColumnarPrimitiveBinaryPlanner {
                 retriedLeftType := typeof(int)
                 retriedRightType := typeof(int)
                 replanFailed := false
-                if TryReplanWithAdoptedLeftLiteral(nodes, source, candidate, rightType, bindings, handles, plan, parentFragment, depth, checkpoint, out retriedLeftType, out retriedRightType, out replanFailed) {
+                if TryReplanWithAdoptedLeftLiteral(nodes, source, candidate, LiteralAdoptionTarget(rightType), bindings, handles, plan, parentFragment, depth, checkpoint, out retriedLeftType, out retriedRightType, out replanFailed) {
                     leftType = retriedLeftType
                     rightType = retriedRightType
                 } else if replanFailed {
@@ -285,6 +316,17 @@ class ColumnarPrimitiveBinaryPlanner {
                 opTypeResolved = true
             }
 
+            // Standalone fragments hand mixed operands back to the backend's conversion path.
+            // A method-body plan (including MoveNext) owns its temporaries and can apply the same
+            // promotion after evaluating both operands, including when the right side suspended.
+            if !opTypeResolved && plan.IsMethodBodySchema() && ColumnarNumericFacts.TrySelectBinaryPromotion(leftType, rightType, out opType) {
+                if !TryPromotePlannedOperands(plan, bindings, leftType, rightType, opType) {
+                    plan.Rollback(checkpoint)
+                    return false
+                }
+                opTypeResolved = true
+            }
+
             planned := false
             if opTypeResolved {
                 if HasExactOperatorText(nodes, source, candidate, "+") && opType == typeof(string) {
@@ -303,6 +345,10 @@ class ColumnarPrimitiveBinaryPlanner {
                 } else if IsEqualityOperator(nodes, source, candidate) {
                     planned = TryAppendEquality(nodes, source, candidate, opType, plan, out resultType)
                 }
+            }
+
+            if !planned {
+                planned = TryAppendEnumArithmetic(nodes, source, candidate, leftType, rightType, bindings, plan, out resultType)
             }
 
             if planned {
@@ -333,32 +379,72 @@ class ColumnarPrimitiveBinaryPlanner {
                 }
             }
 
-            // Only `+` selects one exact source-declared operator; every other operator over source
-            // operands is a whole-subtree exit served by the legacy source-operator branch.
-            if HasExactOperatorText(nodes, source, candidate, "+") {
-                sourceSelection := ColumnarSourceOperatorResolver.ResolveBinary("+", leftType, rightType, bindings.SourceTypeDefinitions)
-                if sourceSelection.IsSourceType {
-                    if !sourceSelection.IsSelected {
-                        plan.Rollback(checkpoint)
-                        return false
-                    }
-                    method := sourceSelection.Method
-                    if method == null {
-                        throw new InvalidOperationException("A selected source addition operator has no exact method handle.")
-                    }
-                    methodIndex := plan.AddMethodWithSignature(method, sourceSelection.DeclaringType, sourceSelection.ParameterTypes, sourceSelection.ReturnType, true, false)
-                    plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), methodIndex)
-                    resultType = sourceSelection.ReturnType
-                    return true
+            // Source operators, including synthesized record equality, use the same declaration
+            // resolver as ordinary emission. Only exact operands can reach the call at this point.
+            sourceSelection := ColumnarSourceOperatorResolver.ResolveBinary(nodes.Text(source, candidate), leftType, rightType, bindings.SourceTypeDefinitions)
+            if sourceSelection.IsSelected {
+                method := sourceSelection.Method
+                if method == null {
+                    throw new InvalidOperationException("A selected source binary operator has no exact method handle.")
                 }
+                methodIndex := plan.AddMethodWithSignature(method, sourceSelection.DeclaringType, sourceSelection.ParameterTypes, sourceSelection.ReturnType, true, false)
+                plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), methodIndex)
+                resultType = sourceSelection.ReturnType
+                return true
+            }
+
+            if plan.IsMethodBodySchema() && HasExactOperatorText(nodes, source, candidate, "+") && !runtimeSelection.IsSelected && TryAppendStringValueConcat(plan, leftType, rightType) {
+                resultType = typeof(string)
+                return true
             }
 
             plan.Rollback(checkpoint)
             return false
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
+    }
+
+    static func TryPromotePlannedOperands(plan: ColumnarCodePlan, bindings: ColumnarFragmentBindings, leftType: Type, rightType: Type, commonType: Type): bool {
+        if leftType != commonType {
+            rightLocal := plan.DeclarePlanLocal(plan.AddType(rightType))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), rightLocal)
+            if !ColumnarDirectCallPlanner.AppendArgumentConversion(plan, leftType, commonType, bindings.SourceTypeDefinitions) {
+                return false
+            }
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), rightLocal)
+        }
+        return ColumnarDirectCallPlanner.AppendArgumentConversion(plan, rightType, commonType, bindings.SourceTypeDefinitions)
+    }
+
+    // The operands have already evaluated in source order. Park the right reference only
+    // when the left operand needs boxing, so both arrive at the same Concat(object, object).
+    static func TryAppendStringValueConcat(plan: ColumnarCodePlan, leftType: Type, rightType: Type): bool {
+        if (leftType == typeof(string)) == (rightType == typeof(string)) {
+            return false
+        }
+        other := leftType == typeof(string) ? rightType : leftType
+        if other.IsByRef || other.IsPointer || RuntimeTypeShapeFacts.IsByRefLike(other) || ColumnarCodePlanExecutor.IsVoidType(other) {
+            return false
+        }
+        if other.IsValueType || other.IsGenericParameter {
+            typePool := plan.AddType(other)
+            if leftType == typeof(string) {
+                plan.AppendTypeInstruction(ColumnarCodePlanContract.Box(), typePool)
+            } else {
+                rightLocal := plan.DeclarePlanLocal(plan.AddType(typeof(string)))
+                plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), rightLocal)
+                plan.AppendTypeInstruction(ColumnarCodePlanContract.Box(), typePool)
+                plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), rightLocal)
+            }
+        }
+        concat := typeof(string).GetMethod("Concat", [typeof(object), typeof(object)])
+        if concat == null {
+            return false
+        }
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(concat))
+        return true
     }
 
     // Null has no standalone runtime type, so ordinary operand planning cannot append it before
@@ -388,7 +474,13 @@ class ColumnarPrimitiveBinaryPlanner {
 
         valueType := typeof(int)
         nestedOwnership := ColumnarDirectCallOwnership.NotOwned
-        if !ColumnarDirectCallPlanner.TryGetPlannableValueType(nodes, source, valueNode, bindings, handles, depth + 1, true, plan.IsMethodBodySchema(), out valueType, out nestedOwnership) || valueType.IsValueType {
+        if !ColumnarDirectCallPlanner.TryGetPlannableValueType(nodes, source, valueNode, bindings, handles, depth + 1, true, plan.IsMethodBodySchema(), out valueType, out nestedOwnership) {
+            return false
+        }
+        if IsNullableValueType(valueType) {
+            return TryAppendNullableHasValueTest(nodes, source, candidate, valueNode, bindings, handles, plan, parentFragment, depth, out resultType)
+        }
+        if valueType.IsValueType {
             return false
         }
 
@@ -441,6 +533,42 @@ class ColumnarPrimitiveBinaryPlanner {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ceq())
         }
         resultType = typeof(bool)
+        return true
+    }
+
+    static func IsNullableValueType(valueType: Type): bool {
+        return valueType != null && valueType.IsGenericType && !valueType.IsGenericTypeDefinition && valueType.GetGenericTypeDefinition() == ColumnarTypeOfPlanner.RequiredNullableDefinition()
+    }
+
+    // `x == null` / `x != null` ON A `Nullable<T>` IS `HasValue`, as C# lowers it: the value is parked in
+    // a plan local so its address can be the receiver, `HasValue` answers `!=`, and `==` negates it.
+    // Nothing is boxed and no operator is selected, because a lifted equality against the null literal
+    // never compares the underlying values.
+    static func TryAppendNullableHasValueTest(nodes: ColumnarNodeTable, source: string, candidate: int, valueNode: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, out resultType: Type): bool {
+        resultType = typeof(bool)
+        checkpoint := plan.CreateCheckpoint()
+        valueType := typeof(int)
+        valueOwnership := ColumnarDirectCallOwnership.NotOwned
+        if !ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, valueNode, bindings, handles, plan, parentFragment, depth + 1, out valueType, out valueOwnership) || !IsNullableValueType(valueType) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        let hasValueGetter: System.Reflection.MethodInfo? = null
+        let getValueOrDefault: System.Reflection.MethodInfo? = null
+        if !ColumnarConditionalPlanner.TryResolveNullableMembers(valueType, out hasValueGetter, out getValueOrDefault) {
+            plan.Rollback(checkpoint)
+            return false
+        }
+
+        parked := plan.DeclarePlanLocal(plan.AddType(valueType))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), parked)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloca(), parked)
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(must hasValueGetter))
+        if HasExactOperatorText(nodes, source, candidate, "==") {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.LdcI4_0())
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Ceq())
+        }
         return true
     }
 
@@ -512,7 +640,7 @@ class ColumnarPrimitiveBinaryPlanner {
     // because it must know the answer BEFORE it rolls a written pair away.
     static func TryGetAdoptedIntegerLiteral(nodes: ColumnarNodeTable, source: string, node: int, targetType: Type, depth: int, out value: long): bool {
         value = 0L
-        if depth > 200 || node < 0 || node >= nodes.Kinds.Length {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
         if targetType != typeof(uint) && targetType != typeof(long) && targetType != typeof(ulong) {
@@ -579,6 +707,18 @@ class ColumnarPrimitiveBinaryPlanner {
     // without this seam that caller would have to restate the opcode choice, which is exactly the
     // second owner this file exists to prevent. The body below is unchanged; only where the five
     // operator questions get their text moved.
+    // THE OPERATOR OF A COMPOUND ASSIGNMENT (`x op= v`), with both operands already on the stack at
+    // `opType`: the arithmetic opcode selection above, or `String.Concat` for `string +=`, which is the
+    // same call the binary `+` makes for two strings.
+    static func TryAppendCompoundOperator(operatorText: string, opType: Type, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
+        if opType == typeof(string) && operatorText == "+" {
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(RequiredStringConcat()))
+            resultType = typeof(string)
+            return true
+        }
+        return TryAppendArithmeticOperator(operatorText, opType, bindings, plan, out resultType)
+    }
+
     static func TryAppendArithmeticOperator(operatorText: string, opType: Type, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
         resultType = typeof(int)
         if opType == null || (!ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(double) && opType != typeof(float)) {
@@ -644,6 +784,90 @@ class ColumnarPrimitiveBinaryPlanner {
         return true
     }
 
+    // THE TYPE AN UNSUFFIXED LITERAL BESIDE THIS OPERAND ADOPTS. An enum's integral partner in
+    // `E + 1` is its UNDERLYING type, so a `long` enum's literal is planned as the `long` it converts
+    // to; every other operand type is its own adoption target, exactly as before.
+    static func LiteralAdoptionTarget(operandType: Type): Type {
+        enumUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(operandType)
+        if enumUnderlying != null {
+            return enumUnderlying
+        }
+        return operandType
+    }
+
+    // C#'S ENUM ARITHMETIC (§12.10.5, §12.10.6): `E + U`, `U + E` and `E - U` answer E, and `E - E`
+    // answers U. The CLR carries an enum as its underlying value, so the instruction is that type's
+    // own add or sub -- unsigned-checked for a `uint`/`ulong` enum in a checked body -- and the stack
+    // shape is validated by the executor's matching enum rule. The integral operand must already be
+    // in the enum's stack form (an Int32 slot for a 32-bit enum, an Int64 one for a 64-bit enum), so
+    // a pair needing a widening under the other operand is not claimed here. A NARROW underlying
+    // type (`byte`, `short`, ...) is not claimed either: its result must be brought back to that
+    // width, and the residual emitter, which owns that lowering, serves it.
+    static func TryAppendEnumArithmetic(nodes: ColumnarNodeTable, source: string, candidate: int, leftType: Type, rightType: Type, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
+        resultType = typeof(int)
+        isAdd := HasExactOperatorText(nodes, source, candidate, "+")
+        isSub := HasExactOperatorText(nodes, source, candidate, "-")
+        if !isAdd && !isSub {
+            return false
+        }
+        leftUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(leftType)
+        rightUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(rightType)
+        underlying := leftUnderlying
+        if underlying == null {
+            underlying = rightUnderlying
+        }
+        if underlying != typeof(int) && underlying != typeof(uint) && underlying != typeof(long) && underlying != typeof(ulong) {
+            return false
+        }
+
+        if leftUnderlying != null && rightUnderlying != null {
+            if isAdd || leftType != rightType {
+                return false
+            }
+            resultType = underlying
+        } else if leftUnderlying != null {
+            if !IsEnumStackOperandType(rightType, underlying) {
+                return false
+            }
+            resultType = leftType
+        } else {
+            if !isAdd || !IsEnumStackOperandType(leftType, underlying) {
+                return false
+            }
+            resultType = rightType
+        }
+
+        unsigned := underlying == typeof(uint) || underlying == typeof(ulong)
+        checkedArithmetic := bindings.OverflowCheckingEnabled
+        opcode := ColumnarCodePlanContract.Add()
+        if isAdd {
+            if checkedArithmetic && unsigned {
+                opcode = ColumnarCodePlanContract.AddOvfUn()
+            } else if checkedArithmetic {
+                opcode = ColumnarCodePlanContract.AddOvf()
+            }
+        } else {
+            opcode = ColumnarCodePlanContract.Sub()
+            if checkedArithmetic && unsigned {
+                opcode = ColumnarCodePlanContract.SubOvfUn()
+            } else if checkedArithmetic {
+                opcode = ColumnarCodePlanContract.SubOvf()
+            }
+        }
+        plan.AppendInstructionWithoutOperand(opcode)
+        return true
+    }
+
+    static func IsEnumStackOperandType(operandType: Type, underlying: Type): bool {
+        if underlying == typeof(int) {
+            return ColumnarNumericFacts.IsIntPromotable(operandType)
+        }
+        if underlying == typeof(uint) {
+            return operandType == typeof(uint) || operandType == typeof(byte) || operandType == typeof(ushort) || operandType == typeof(char)
+        }
+        return operandType == underlying
+    }
+
     // and/or/xor over the int-promotable set, long, ulong, uint, or ONE ENUM. Boolean pairs are not
     // part of this family (the short-circuit `&&`/`||` owner serves logical Boolean operators).
     //
@@ -683,14 +907,23 @@ class ColumnarPrimitiveBinaryPlanner {
     // ordered signed cgt/clt (unsigned cgt.un/clt.un for uint/ulong). `<=`/`>=` negate the opposite
     // ordering (`x <= y` is `!(x > y)`); a float op type uses the UNORDERED cgt.un/clt.un complement
     // so a NaN operand yields false, exactly as the legacy comparison lowering emits.
+    //
+    // TWO VALUES OF ONE ENUM ORDER AS THEIR UNDERLYING VALUES (C# §12.12.6). The stack already carries
+    // the underlying integral value, so the instruction is that type's own -- signed or unsigned as
+    // the UNDERLYING type is -- and only the choice of instruction reads through the enum.
     static func TryAppendOrdering(nodes: ColumnarNodeTable, source: string, candidate: int, opType: Type, plan: ColumnarCodePlan, out resultType: Type): bool {
         resultType = typeof(bool)
-        if !ColumnarNumericFacts.IsIntPromotable(opType) && opType != typeof(long) && opType != typeof(ulong) && opType != typeof(uint) && opType != typeof(double) && opType != typeof(float) {
+        orderType := opType
+        enumUnderlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(opType)
+        if enumUnderlying != null {
+            orderType = enumUnderlying
+        }
+        if !ColumnarNumericFacts.IsIntPromotable(orderType) && orderType != typeof(long) && orderType != typeof(ulong) && orderType != typeof(uint) && orderType != typeof(double) && orderType != typeof(float) {
             return false
         }
 
-        unsigned := opType == typeof(ulong) || opType == typeof(uint)
-        isFloat := opType == typeof(double) || opType == typeof(float)
+        unsigned := orderType == typeof(ulong) || orderType == typeof(uint)
+        isFloat := orderType == typeof(double) || orderType == typeof(float)
 
         ltOpcode := ColumnarCodePlanContract.Clt()
         if unsigned {
@@ -823,19 +1056,25 @@ class ColumnarPrimitiveBinaryPlanner {
         return true
     }
 
-    static func IsAdmittedOperandSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if depth > 200 {
+    static func IsAdmittedOperandSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int, bindings: ColumnarFragmentBindings?): bool {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)
         if candidate < 0 {
             return false
         }
+        // A BRANCH-MERGE OPERAND (`(s ?? "b") + "a"`, `1 + (ok ? 1 : 0)`) is a value the conditional
+        // owner plans in every position; the call owner's preflight already admits it, and this one
+        // must too, or a `func*` (which has no legacy arm to fall back to) declines the whole body.
+        if ColumnarConditionalPlanner.IsBranchMergeValue(nodes, source, candidate) {
+            return ColumnarDirectCallPlanner.IsAdmittedValueSyntax(nodes, source, candidate, depth)
+        }
         if nodes.Kind(candidate) == ColumnarExpressionNodeKind.BinaryExpression {
-            return IsAdmittedSyntax(nodes, source, candidate, depth)
+            return IsAdmittedSyntax(nodes, source, candidate, depth, bindings)
         }
         if nodes.Kind(candidate) == ColumnarExpressionNodeKind.AwaitExpression {
-            return nodes.ChildCount(candidate) == 1 && IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 0), depth + 1)
+            return nodes.ChildCount(candidate) == 1 && IsAdmittedOperandSyntax(nodes, source, nodes.Child(candidate, 0), depth + 1, bindings)
         }
         if ColumnarConstructionPlanner.MayPlanRoot(nodes, candidate) {
             return ColumnarConstructionPlanner.IsAdmittedValueSyntax(nodes, source, candidate, depth)

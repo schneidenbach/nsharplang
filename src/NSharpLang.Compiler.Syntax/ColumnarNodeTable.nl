@@ -7,6 +7,7 @@ class ColumnarNodeTable {
     childStarts: int[]
     childCounts: int[]
     childIndices: int[]
+    private childRevision: int
     spanStarts: int[]?
     spanLengths: int[]?
     bindingScope: ColumnarBindingScope?
@@ -16,6 +17,7 @@ class ColumnarNodeTable {
 
     Kinds: int[] => kinds
     ValueLengths: int[] => valueLengths
+    ChildRevision: int => childRevision
     BindingScope: ColumnarBindingScope? => bindingScope
     EnclosingTypeName: string => enclosingTypeName
     VisibleTypeParameterNames: string[] => visibleTypeParameterNames
@@ -27,6 +29,7 @@ class ColumnarNodeTable {
         this.childStarts = childStartsValue
         this.childCounts = childCountsValue
         this.childIndices = childIndicesValue
+        this.childRevision = 0
         this.spanStarts = spanStartsValue
         this.spanLengths = spanLengthsValue
         this.bindingScope = null
@@ -83,8 +86,36 @@ class ColumnarNodeTable {
     // names -- sees the positional call the names describe. A binding that MOVES an argument is never
     // flattened: the move is the planner's to emit, and a reader that assumed written order would
     // then be wrong about both the order and the evaluation.
+    // PLACE A REPARSED FRAGMENT AT ITS POSITION IN THE FILE. An expression fragment parsed from its own
+    // text (an interpolation hole) has offsets relative to that text; moving every node by the
+    // fragment's start in the file lets it be read against the file's source and keeps each node's
+    // offset the one the analyzer recorded its bindings at. Only a freshly parsed table is moved.
+    func PlaceAt(offset: int) {
+        if offset == 0 {
+            return
+        }
+        for index := 0; index < valueStarts.Length; index++ {
+            if valueStarts[index] >= 0 {
+                valueStarts[index] = valueStarts[index] + offset
+            }
+        }
+        spans := spanStarts
+        if spans == null {
+            return
+        }
+        for spanIndex := 0; spanIndex < spans.Length; spanIndex++ {
+            if spans[spanIndex] >= 0 {
+                spans[spanIndex] = spans[spanIndex] + offset
+            }
+        }
+    }
+
     func SetChild(index: int, childOrdinal: int, node: int) {
-        childIndices[childStarts[index] + childOrdinal] = node
+        slot := childStarts[index] + childOrdinal
+        if childIndices[slot] != node {
+            childIndices[slot] = node
+            childRevision = childRevision + 1
+        }
     }
 
     func Text(source: string, index: int): string => source.Substring(valueStarts[index], valueLengths[index])

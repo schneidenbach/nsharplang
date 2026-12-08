@@ -55,7 +55,7 @@ class ColumnarBaseTypePlanner {
         }
         if IsRuntimeInterfaceType(classificationType) {
             def.ExternalInterfaces.Add(resolvedBaseType)
-            def.Builder.AddInterfaceImplementation(resolvedBaseType)
+            ColumnarSourceBuilderInterfaces.Add(def.Builder, resolvedBaseType)
             return ColumnarBaseTypeApplyOutcome.Applied
         }
         if userDef != null {
@@ -74,7 +74,7 @@ class ColumnarBaseTypePlanner {
         if !duplicateInterface {
             def.ImplementedInterfaces.Add(implementedInterfaceDef)
             def.ImplementedInterfaceTypes.Add(resolvedBaseType)
-            def.Builder.AddInterfaceImplementation(resolvedBaseType)
+            ColumnarSourceBuilderInterfaces.Add(def.Builder, resolvedBaseType)
             seenImplementedInterfaces.Add(implementedInterfaceDef.Builder)
         }
 
@@ -96,7 +96,7 @@ class ColumnarBaseTypePlanner {
         if Object.ReferenceEquals(resolvedBaseType, implementedInterfaceDef.Builder) {
             for implemented in transitive {
                 if !Object.ReferenceEquals(implemented, implementedInterfaceDef) && seenImplementedInterfaces.Add(implemented.Builder) {
-                    def.Builder.AddInterfaceImplementation(implemented.Builder)
+                    ColumnarSourceBuilderInterfaces.Add(def.Builder, implemented.Builder)
                 }
             }
         }
@@ -110,7 +110,7 @@ class ColumnarBaseTypePlanner {
             }
         }
         def.ExternalInterfaces.Add(interfaceType)
-        def.Builder.AddInterfaceImplementation(interfaceType)
+        ColumnarSourceBuilderInterfaces.Add(def.Builder, interfaceType)
     }
 
     func ApplyUserBase(baseDef: ColumnarStructDef, resolvedBaseType: Type): ColumnarBaseTypeApplyOutcome {
