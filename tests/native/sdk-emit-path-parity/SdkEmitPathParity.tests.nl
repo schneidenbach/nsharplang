@@ -424,3 +424,65 @@ test "a referenced N# assembly's member typed by a compiler-referenced identity 
         Directory.Delete(scratch, true)
     }
 }
+
+test "a CSharp compiler can consume the public API of a library built by nlc" {
+    root := ParityRepositoryRoot()
+    scratch := Path.Combine(Path.Combine(root, "artifacts"), "csharp-consumer-" + Guid.NewGuid().ToString("N"))
+    library := Path.Combine(scratch, "Library")
+    consumer := Path.Combine(scratch, "Consumer")
+    try {
+        Directory.CreateDirectory(library)
+        Directory.CreateDirectory(consumer)
+        File.WriteAllText(Path.Combine(library, "project.yml"), "name: CrossLanguageLibrary\noutputType: library\nbackend: il\ntargetFramework: net10.0\n")
+        File.WriteAllText(Path.Combine(library, "Api.nl"), """
+namespace CrossLanguage
+
+import System
+import System.Collections.Generic
+
+static class TextApi {
+    static func Twice(this value: string): string => value + value
+    static func Count(first: int, params rest: int[]): int => first + rest.Length
+    static func EchoUri(value: Uri): Uri => value
+    static func CountList(items: List<string>): int => items.Count
+}
+
+func Thrice(this value: string): string => value + value + value
+""")
+        nlcBuild := ParityRunDotnet(ParityQuote(ParityCliPath(root)) + " build", library)
+        ParityRequireSuccess(nlcBuild, "nlc build of the library")
+        libraryAssembly := ParityOutputAssembly(library, "CrossLanguageLibrary")
+        references := ParityReferencedAssemblies(libraryAssembly, "csharp-consumer")
+        referenceText := ParityJoin(references)
+        assert referenceText.Contains("System.Runtime,"), referenceText
+        assert !referenceText.Contains("System.Private.CoreLib,"), referenceText
+        assert !referenceText.Contains("System.Private.Uri,"), referenceText
+
+        File.WriteAllText(Path.Combine(consumer, "Consumer.csproj"), """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="CrossLanguageLibrary">
+      <HintPath>../Library/bin/Debug/net10.0/CrossLanguageLibrary.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>
+""")
+        File.WriteAllText(Path.Combine(consumer, "Program.cs"), """
+using CrossLanguage;
+System.Console.WriteLine("ab".Twice());
+System.Console.WriteLine("ab".Thrice());
+System.Console.WriteLine(TextApi.Count(4, 1, 2));
+System.Console.WriteLine(TextApi.EchoUri(new System.Uri("https://example.com")).Host);
+System.Console.WriteLine(TextApi.CountList(new System.Collections.Generic.List<string> { "a", "b" }));
+""")
+        run := ParityRunDotnet("run --project Consumer.csproj", consumer)
+        ParityRequireSuccess(run, "building and running the CSharp consumer")
+        assert run.Stdout.Trim().Replace("\r\n", "\n") == "abab\nababab\n6\nexample.com\n2", run.Output()
+    } finally {
+        Directory.Delete(scratch, true)
+    }
+}

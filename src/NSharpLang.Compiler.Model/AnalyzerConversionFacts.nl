@@ -464,7 +464,7 @@ class AnalyzerConversionFacts {
     }
 
     static func NumericTypeFullName(candidate: Type): string? {
-        underlyingType := Nullable.GetUnderlyingType(candidate)
+        underlyingType := ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(candidate)
         if underlyingType != null {
             return underlyingType.FullName
         }

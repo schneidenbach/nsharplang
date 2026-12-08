@@ -2,7 +2,6 @@ namespace NSharpLang.Compiler.Columnar
 
 import System
 import System.Collections.Generic
-import System.Globalization
 import System.Reflection
 import System.Reflection.Emit
 import NSharpLang.Compiler
@@ -56,11 +55,6 @@ class ColumnarSourceAttributePlan {
 // the other exactly once — a source attribute deriving from an external attribute base reads its
 // own members from its definition and its inherited ones by reflection.
 //
-// OVERLOAD SELECTION IS "WHICH SIGNATURE CAN THIS ARGUMENT LIST BE ENCODED INTO", ASKED OF EVERY
-// CANDIDATE OF THE RIGHT ARITY. That is not a shortcut around overload resolution: a custom-attribute
-// blob's encoding is decided entirely by the parameter type, so a signature the arguments cannot be
-// encoded into is a signature the call could not have meant. Where more than one answers, the LEAST
-// `object`-typed signature wins, which is the direction ordinary better-ness runs.
 class ColumnarSourceAttributeBinder {
     static func TryPlan(attribute: ColumnarSourceAttributeInput, resolution: ColumnarSemanticTypeResolution, out plan: ColumnarSourceAttributePlan): bool {
         plan = null
@@ -108,49 +102,56 @@ class ColumnarSourceAttributeBinder {
         }
 
         writer := new ColumnarAttributeBlobWriter(resolution)
-        selected: ColumnarSourceAttributePlan = null
-        selectedOmitted := 0
-        selectedObjects := 0
+        plans := new List<ColumnarSourceAttributePlan>()
+        signatures := new List<Type[]>()
+        omittedCounts := new List<int>()
         for candidate in CollectConstructors(attributeType, sourceDefinition) {
             fixedArguments := new List<ColumnarAttributeArgumentNode>()
-            if !TryFillOmittedArguments(constructorArguments, candidate, fixedArguments) {
+            matchedTypes := new Type[](constructorArguments.Count)
+            if !TryFillOmittedArguments(constructorArguments, candidate, fixedArguments, matchedTypes) {
                 continue
             }
 
             blob: byte[] = Array.Empty<byte>()
-            if !writer.TryWriteBlob(fixedArguments, candidate.ParameterTypes, namedArguments, out blob) {
-                continue
-            }
-
-            // A SIGNATURE THAT NEEDS NO DEFAULT BEATS ONE THAT DOES, which is the direction ordinary
-            // better-ness runs for an omitted argument; among equals the least `object`-typed wins.
-            omitted := candidate.ParameterTypes.Length - constructorArguments.Count
-            objects := ObjectParameterCount(candidate.ParameterTypes)
-            if selected == null || omitted < selectedOmitted || (omitted == selectedOmitted && objects < selectedObjects) {
-                selected = new ColumnarSourceAttributePlan(candidate.Constructor, blob)
-                selectedOmitted = omitted
-                selectedObjects = objects
+            if writer.TryWriteBlob(fixedArguments, candidate.ParameterTypes, namedArguments, out blob) {
+                plans.Add(new ColumnarSourceAttributePlan(candidate.Constructor, blob))
+                signatures.Add(matchedTypes)
+                omittedCounts.Add(candidate.ParameterTypes.Length - constructorArguments.Count)
             }
         }
-
-        if selected == null {
+        if plans.Count == 0 {
             return false
         }
 
-        plan = selected
+        argumentTypes := new Type?[](constructorArguments.Count)
+        index := 0
+        while index < constructorArguments.Count {
+            argumentType: Type = typeof(object)
+            if writer.TryGetNaturalType(constructorArguments[index].Value, out argumentType) {
+                argumentTypes[index] = argumentType
+            }
+            index += 1
+        }
+
+        best := AnalyzerAttributeValidator.BestAttributeConstructor(argumentTypes, signatures, omittedCounts)
+        if best < 0 {
+            return false
+        }
+        plan = plans[best]
         return true
     }
 
     // THE WRITTEN ARGUMENTS FOLLOWED BY THE DEFAULT OF EVERY PARAMETER THE SOURCE LEFT OFF. A
     // parameter past the written list with no default makes this signature inapplicable, which is the
     // same answer the arity test gave before defaults were read.
-    static func TryFillOmittedArguments(written: List<ColumnarAttributeArgumentSyntax>, candidate: ColumnarAttributeConstructorCandidate, fixedArguments: List<ColumnarAttributeArgumentNode>): bool {
+    static func TryFillOmittedArguments(written: List<ColumnarAttributeArgumentSyntax>, candidate: ColumnarAttributeConstructorCandidate, fixedArguments: List<ColumnarAttributeArgumentNode>, matchedTypes: Type[]): bool {
         if written.Count > candidate.ParameterTypes.Length || candidate.ParameterNames.Length != candidate.ParameterTypes.Length {
             return false
         }
         values := new ColumnarAttributeArgumentNode?[](candidate.ParameterTypes.Length)
         claimed := new bool[](candidate.ParameterTypes.Length)
         nextPositional := 0
+        argumentIndex := 0
         for argument in written {
             slot := -1
             if argument.Name != null {
@@ -174,6 +175,8 @@ class ColumnarSourceAttributeBinder {
             }
             claimed[slot] = true
             values[slot] = argument.Value
+            matchedTypes[argumentIndex] = candidate.ParameterTypes[slot]
+            argumentIndex += 1
         }
         index := 0
         while index < candidate.ParameterTypes.Length {
@@ -189,17 +192,6 @@ class ColumnarSourceAttributeBinder {
         }
 
         return true
-    }
-
-    static func ObjectParameterCount(parameterTypes: Type[]): int {
-        count := 0
-        for parameterType in parameterTypes {
-            if parameterType.FullName == "System.Object" {
-                count = count + 1
-            }
-        }
-
-        return count
     }
 
     // BOTH SPELLINGS, THE WRITTEN ONE FIRST. `[Mark]` and `[MarkAttribute]` name the same type and the
@@ -407,52 +399,28 @@ class ColumnarSourceAttributeBinder {
             return false
         }
 
-        return TryNodeFromConstant(parameter.DefaultValue, out node)
+        return TryNodeFromConstant(parameter.RawDefaultValue, out node, parameter.ParameterType)
     }
 
-    static func TryNodeFromConstant(constantValue: object?, out node: ColumnarAttributeArgumentNode): bool {
+    static func TryNodeFromConstant(value: object?, out node: ColumnarAttributeArgumentNode, declaredType: Type? = null): bool {
         node = null
-        if constantValue == null {
+        if value == null {
             node = new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.NullLiteral, "")
             return true
         }
 
-        known: object = constantValue
-        if typeof(bool).IsInstanceOfType(known) {
-            node = new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.BoolLiteral, Convert.ToBoolean(known) ? "true" : "false")
-            return true
+        valueType := declaredType ?? value.GetType()
+        if valueType.FullName == "System.Object" {
+            valueType = value.GetType()
         }
-
-        text := known as string
-        if text != null {
-            node = new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.StringLiteral, text)
-            return true
-        }
-
-        if typeof(float).IsInstanceOfType(known) || typeof(double).IsInstanceOfType(known) {
-            node = new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.FloatLiteral, Convert.ToDouble(known).ToString("R", CultureInfo.InvariantCulture))
-            return true
-        }
-
-        // EVERY OTHER CONSTANT A BLOB CAN CARRY IS AN INTEGER — `char` and an enum member included —
-        // and it is written as a decimal literal, with the sign as the negation the syntax spells.
-        bits := 0L
-        if !ColumnarAttributeBlobWriter.TryConstantToBits(known, out bits) {
+        if ColumnarAttributeBlobWriter.PrimitiveTypeCode(valueType.FullName) == 0 && !ColumnarAttributeBlobWriter.IsEnumType(valueType) {
             return false
         }
 
-        if typeof(ulong).IsInstanceOfType(known) {
-            node = new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.IntLiteral, Convert.ToUInt64(known).ToString("D", CultureInfo.InvariantCulture))
-            return true
-        }
-
-        if bits < 0L {
-            magnitude := new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.IntLiteral, (0UL - (ulong)bits).ToString("D", CultureInfo.InvariantCulture))
-            node = ColumnarAttributeArgumentNode.Unary(ColumnarAttributeArgumentKind.Negate, magnitude)
-            return true
-        }
-
-        node = new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.IntLiteral, bits.ToString("D", CultureInfo.InvariantCulture))
+        constant := new ColumnarAttributeArgumentNode(ColumnarAttributeArgumentKind.MetadataConstant, "")
+        constant.ConstantValue = value
+        constant.ConstantType = valueType
+        node = constant
         return true
     }
 
@@ -682,6 +650,9 @@ class ColumnarSourceAttributeQueue {
     func Flush() {
         for application in applications {
             for attribute in application.Attributes {
+                if application.MethodTarget != null && NativeImportAttributeNames.Kind(attribute.Name) != 0 {
+                    continue
+                }
                 plan: ColumnarSourceAttributePlan = null
                 if !ColumnarSourceAttributeBinder.TryPlan(attribute, application.Resolution, out plan) {
                     continue

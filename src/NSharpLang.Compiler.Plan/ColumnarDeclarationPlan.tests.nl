@@ -195,9 +195,9 @@ test "the typedef rows publish the interface word and BOTH halves of the nested-
     // only static initialization is its field initializers, exactly the C# condition for the bit.
     assert ColumnarDeclarationPlanner.BeforeFieldInitTypeAttribute() == 1048576
     assert ColumnarDeclarationPlanner.StructTypeAttributesFor(true, false, false, 0) == 1048577
-    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, false, 0) == 1048833
+    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, false, 0) == 1048841
     assert ColumnarDeclarationPlanner.StructTypeAttributesFor(true, false, true, 2) == 1048578
-    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, true, 2) == 1048834
+    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, true, 2) == 1048842
     // And a nested type never acquires Public by accident, whatever its visibility word.
     assert ColumnarDeclarationPlanner.StructTypeAttributesFor(true, false, true, 4) == 1048580
 }
@@ -226,7 +226,7 @@ test "the typedef rows preserve explicit sealed on top-level and nested referenc
     assert rows.StructTypeAttributes[2] == 1048835
     assert rows.StructTypeAttributes[3] == 1048835
     assert rows.StructTypeAttributes[4] == 1048577
-    assert rows.StructTypeAttributes[5] == 1048833
+    assert rows.StructTypeAttributes[5] == 1048841
 }
 
 test "the typedef rows resolve every declared type name and select its attribute word" {
@@ -247,7 +247,7 @@ test "the typedef rows resolve every declared type name and select its attribute
     assert rows.StructExactNames[0] == "Demo.Product"
     assert rows.StructTypeAttributes[0] == 1048577
     assert rows.StructExactNames[1] == "Demo.Point"
-    assert rows.StructTypeAttributes[1] == 1048833
+    assert rows.StructTypeAttributes[1] == 1048841
     // A top-level type carries the EMPTY enclosing name, which is what the executor branches on.
     assert rows.StructEnclosingExactNames[0].Length == 0
     assert rows.StructEnclosingExactNames[1].Length == 0
@@ -1379,7 +1379,7 @@ test "an abstract class carries the Abstract typedef bit and a value type never 
     assert ColumnarDeclarationPlanner.StructTypeAttributesFor(true, false, true, true, 2) == 1048706
 
     // A value type is Sealed by construction and can never be abstract, so the flag is ignored.
-    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, true, false, 0) == 1048833
+    assert ColumnarDeclarationPlanner.StructTypeAttributesFor(false, false, true, false, 0) == 1048841
 
     // The four-argument overload is the same call with `abstract` off, so nothing that does not say
     // `abstract` changes shape.

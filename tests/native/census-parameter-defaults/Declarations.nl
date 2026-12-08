@@ -1,6 +1,7 @@
 namespace NSharpLang.CensusParameterDefaults.Tests
 
 import System
+import System.Text.Json
 
 enum Level {
     Low,
@@ -180,4 +181,9 @@ class Window(width: long = 640L, ratio: decimal = 1.5m, title: char = 'w') {
     func Title(): char {
         return title
     }
+}
+
+static class ExternalEnumDefaults {
+    static func Token(value: JsonTokenType = JsonTokenType.String): JsonTokenType => value
+    static func MaybeToken(value: JsonTokenType? = JsonTokenType.Number): JsonTokenType? => value
 }

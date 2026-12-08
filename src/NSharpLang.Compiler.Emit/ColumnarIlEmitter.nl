@@ -6178,6 +6178,9 @@ sealed class ColumnarIlEmitter {
         coreObjectAssembly := coreObjectType.Assembly
         persistedCustomAttributes: IEnumerable<CustomAttributeBuilder>? = null
         builder := new PersistedAssemblyBuilder(persistedAssemblyIdentity, coreObjectAssembly, persistedCustomAttributes)
+        if ColumnarExtensionMetadata.HasExtensions(program) {
+            ColumnarExtensionMetadata.ApplyToAssembly(builder)
+        }
         // THE FRIEND DECLARATIONS THIS ASSEMBLY MAKES, written before any type exists: an
         // assembly-level attribute belongs to the assembly table and nothing in the walk below
         // depends on it, so it is attached where the assembly is created rather than queued with
@@ -6279,7 +6282,7 @@ sealed class ColumnarIlEmitter {
         unionCaseBuilders := new List<TypeBuilder>()
 
         // PASS 0 (structs): define every user struct as a module-level VALUE TYPE — System.ValueType base, attributes
-        // `Public | Sealed` with NO explicit layout (default auto) — plus a public instance field per declared field.
+        // Value types default to sequential layout. A written StructLayout attribute can override it.
         // The FieldBuilder handles are stored in the registry and
         // used DIRECTLY for ldfld/stfld/construction (never GetField, which throws on an un-finalized TypeBuilder).
         // Field types resolve via TryResolveType (single builtins in this slice). Defined after enums so a struct may
@@ -6430,6 +6433,9 @@ sealed class ColumnarIlEmitter {
                 newDefValue.GenericParameterTypeConstraints = st.TypeParamTypeConstraints
             }
             newDef := newDefValue
+            if ColumnarExtensionMetadata.HasExtensionMembers(st) {
+                ColumnarExtensionMetadata.ApplyToType(tb)
+            }
             structBuilders[s] = tb
             structDefsInOrder[s] = newDef
             structRegistry[exactStructName] = newDef
@@ -7039,43 +7045,16 @@ sealed class ColumnarIlEmitter {
                             if (!nativeImport.IsValid) {
                                 return DeclineStatic(nativeImport.DeclineCode, nativeImport.DeclineMessage, nativeImport.DeclineOwnerName, -1, 0)
                             }
-                            pinvokeTypeBuilder := def.Builder
-                            pinvokeMethodName := nativeImport.MethodName
-                            pinvokeLibraryName := nativeImport.LibraryName
-                            pinvokeEntryPointName := nativeImport.EntryPointName
-                            pinvokeMethodAttributeWord := nativeImport.MethodAttributes
-                            pinvokeMethodAttributes := (MethodAttributes)pinvokeMethodAttributeWord
-                            pinvokeManagedCallingConventionWord := nativeImport.ManagedCallingConvention
-                            pinvokeManagedCallingConvention := (CallingConventions)pinvokeManagedCallingConventionWord
-                            pinvokeReturnType := sSignatureReturn
-                            pinvokeParameterTypes := sParamTypes
-                            pinvokeUnmanagedCallingConventionWord := nativeImport.UnmanagedCallingConvention
-                            pinvokeUnmanagedCallingConvention := (CallingConvention)pinvokeUnmanagedCallingConventionWord
-                            pinvokeCharacterSetWord := nativeImport.CharacterSet
-                            pinvokeCharacterSet := (CharSet)pinvokeCharacterSetWord
-                            pmb := pinvokeTypeBuilder.DefinePInvokeMethod(
-                                pinvokeMethodName,
-                                pinvokeLibraryName,
-                                pinvokeEntryPointName,
-                                pinvokeMethodAttributes,
-                                pinvokeManagedCallingConvention,
-                                pinvokeReturnType,
-                                pinvokeParameterTypes,
-                                pinvokeUnmanagedCallingConvention,
-                                pinvokeCharacterSet
-                            )
-                            pinvokeMethodForSetFlags := pmb
-                            pinvokeImportForMergeFlags := nativeImport
-                            pinvokeMethodForGetFlags := pmb
-                            pinvokeCurrentImplementationFlags := pinvokeMethodForGetFlags.GetMethodImplementationFlags()
-                            pinvokeCurrentImplementationFlagWord := (int)pinvokeCurrentImplementationFlags
-                            pinvokeMergedImplementationFlagWord := pinvokeImportForMergeFlags.MergeImplementationFlags(pinvokeCurrentImplementationFlagWord)
-                            pinvokeMergedImplementationFlags := (MethodImplAttributes)pinvokeMergedImplementationFlagWord
-                            pinvokeMethodForSetFlags.SetImplementationFlags(pinvokeMergedImplementationFlags)
-                            if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(pmb, sParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, typeResolution.Enums, m.ParameterSourceAttributes, typeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue)) {
+                            pmb: MethodBuilder = null
+                            utf8NativeStrings := false
+                            if !ColumnarNativeMethodEmitter.TryDefine(def.Builder, nativeImport, sSignatureReturn, sParamTypes, m.SourceAttributes, sTypeResolution, out pmb, out utf8NativeStrings) {
+                                return DeclineStatic("emit.declaration.native-import", "native import options could not be encoded for '" + m.Name + "'", m.Name, -1, 0)
+                            }
+                            if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(pmb, sParamTypes, m.ParamNames, m.ParamModifierKinds, m.ParamDefaultKinds, m.ParamDefaultTexts, typeResolution.Enums, m.ParameterSourceAttributes, typeResolution, m.ParamLabeledCanonicals, sourceAttributeQueue, utf8NativeStrings)) {
                                 return false
                             }
-                            ColumnarSignatureMetadataEmitter.ApplyToReturn(pmb, pinvokeReturnType, m.ReturnLabeledCanonical)
+                            ColumnarSignatureMetadataEmitter.ApplyToReturn(pmb, sSignatureReturn, m.ReturnLabeledCanonical, utf8NativeStrings)
+                            sourceAttributeQueue.QueueMethod(pmb, m.SourceAttributes, sTypeResolution)
                             overloadStaticDefinition := new ColumnarStaticMethodDef(pmb, sParamTypes, m.ParamModifierKinds, sSignatureReturn, m.ReturnLabeledCanonical)
                             overloadStaticDefinition.ParamNames = m.ParamNames
                             overloadStaticDefinition.ParamDefaultKinds = m.ParamDefaultKinds
@@ -7094,6 +7073,9 @@ sealed class ColumnarIlEmitter {
                             smb = declaredGenericStatic
                         } else {
                             smb = def.Builder.DefineMethod(m.Name, staticMethodAttributes, sSignatureReturn, sParamTypes)
+                        }
+                        if m.IsExtensionMethod {
+                            ColumnarExtensionMetadata.ApplyToMethod(smb)
                         }
                         sourceAttributeQueue.QueueMethod(smb, m.SourceAttributes, sTypeResolution)
                         if (!ColumnarMethodImplAttributes.TryApplyToMethod(smb, m.SourceAttributes, sTypeResolution)) {
@@ -8354,6 +8336,7 @@ sealed class ColumnarIlEmitter {
                 ordinals[fn.ParamNames[i]] = i
                 paramTypeMap[fn.ParamNames[i]] = pt
             }
+            utf8NativeStrings := false
             if (fn.TypeParamNames.Length > 0) {
                 methods[f].SetReturnType(asyncWrappedReturn ?? returnType)
                 methods[f].SetParameters(paramTypes)
@@ -8371,28 +8354,33 @@ sealed class ColumnarIlEmitter {
                     nonGenericMethodReturnType = returnType
                 }
                 nonGenericMethodParameterTypes := paramTypes
-                nonGenericMethodSlots[nonGenericMethodSlot] = nonGenericMethodOwner.DefineMethod(
-                    nonGenericMethodName,
-                    nonGenericMethodAttributes,
-                    nonGenericMethodReturnType,
-                    nonGenericMethodParameterTypes
-                )
+                if fn.IsBodylessNativeImport {
+                    importRow := ColumnarDeclarationPlanner.BuildPInvoke(fn, typeName, declarationPlan.Methods.FunctionAttributeWords[f])
+                    importMethod: MethodBuilder = null
+                    if !importRow.IsValid || !ColumnarNativeMethodEmitter.TryDefine(nonGenericMethodOwner, importRow, nonGenericMethodReturnType, nonGenericMethodParameterTypes, fn.SourceAttributes, typeResolution, out importMethod, out utf8NativeStrings) {
+                        return DeclineStatic("emit.declaration.native-import", "native import options could not be encoded for '" + fn.Name + "'", fn.Name, -1, 0)
+                    }
+                    nonGenericMethodSlots[nonGenericMethodSlot] = importMethod
+                } else {
+                    nonGenericMethodSlots[nonGenericMethodSlot] = nonGenericMethodOwner.DefineMethod(
+                        nonGenericMethodName,
+                        nonGenericMethodAttributes,
+                        nonGenericMethodReturnType,
+                        nonGenericMethodParameterTypes
+                    )
+                }
             }
             if fn.IsExtensionMethod {
-                extensionAttributeCtor := typeof(System.Runtime.CompilerServices.ExtensionAttribute).GetConstructor(Type.EmptyTypes)
-                if extensionAttributeCtor == null {
-                    return DeclineStatic("emit.extension.metadata", "the runtime ExtensionAttribute constructor is unavailable", fn.Name, -1, 0)
-                }
-                methods[f].SetCustomAttribute(extensionAttributeCtor, ColumnarAttributeBlobs.NoArgument())
+                ColumnarExtensionMetadata.ApplyToMethod(methods[f])
             }
             sourceAttributeQueue.QueueMethod(methods[f], fn.SourceAttributes, typeResolution)
             if (!ColumnarMethodImplAttributes.TryApplyToMethod(methods[f], fn.SourceAttributes, typeResolution)) {
                 return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", fn.Name, -1, 0)
             }
-            if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(methods[f], paramTypes, fn.ParamNames, fn.ParamModifierKinds, fn.ParamDefaultKinds, fn.ParamDefaultTexts, typeResolution.Enums, fn.ParameterSourceAttributes, typeResolution, fn.ParamLabeledCanonicals, sourceAttributeQueue)) {
+            if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadataWithAttributes(methods[f], paramTypes, fn.ParamNames, fn.ParamModifierKinds, fn.ParamDefaultKinds, fn.ParamDefaultTexts, typeResolution.Enums, fn.ParameterSourceAttributes, typeResolution, fn.ParamLabeledCanonicals, sourceAttributeQueue, utf8NativeStrings)) {
                 return false
             }
-            ColumnarSignatureMetadataEmitter.ApplyToReturn(methods[f], asyncWrappedReturn ?? returnType, fn.ReturnLabeledCanonical)
+            ColumnarSignatureMetadataEmitter.ApplyToReturn(methods[f], asyncWrappedReturn ?? returnType, fn.ReturnLabeledCanonical, utf8NativeStrings)
             ordinalsByFunc[f] = ordinals
             paramTypesByFunc[f] = paramTypeMap
             returnTypeByFunc[f] = asyncWrappedReturn ?? returnType
@@ -8444,6 +8432,9 @@ sealed class ColumnarIlEmitter {
         emitContext := new ColumnarEmitContext(enumRegistry, structRegistry, unionRegistry, unionCaseRegistry, freeFunctionScope, holders, lambdaCounter, displayClasses, referenceAssemblyPaths, null, modifiedMemberReferences, program.ReferenceMetadata, new ColumnarAnonymousTypeRegistry(module, displayClasses), program.SemanticModelsByFileId)
         for f := 0; f < funcs.Count; f++ {
             fn := funcs[f]
+            if fn.IsBodylessNativeImport {
+                continue
+            }
             typeResolution := typeResolutionsByFunc[f]
             il := methods[f].GetILGenerator()
             // GENERATOR functions (`func*`, modifier bit 4096) never emit a statement body: the N# iterator

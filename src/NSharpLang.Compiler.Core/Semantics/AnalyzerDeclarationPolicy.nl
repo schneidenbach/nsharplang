@@ -943,8 +943,7 @@ class AnalyzerDeclarationPolicy {
     // must resolve to the SAME type the parameter is declared as — not merely to an enum — and the
     // member must actually exist on it. A null-conditional access is never a constant.
     //
-    // Both source enums and runtime enums answer, and the runtime side is restricted to Int32-backed
-    // enums because that is what the metadata constant can hold.
+    // Both source enums and enums from references answer from their literal fields.
     func IsMatchingEnumMemberDefault(memberAccess: MemberAccessExpression, expectedType: TypeReference): bool {
         if memberAccess.IsNullConditional {
             return false
@@ -957,6 +956,10 @@ class AnalyzerDeclarationPolicy {
 
         ownerType := declarationContext.ResolveDeclaredAlias(ResolveDefaultEnumTypeName(ownerName))
         resolvedExpectedType := declarationContext.ResolveDeclaredAlias(ExpectedTypeFor(expectedType))
+        nullable := resolvedExpectedType as NullableTypeInfo
+        if nullable != null {
+            resolvedExpectedType = declarationContext.ResolveDeclaredAlias(nullable.InnerType)
+        }
         if !TypeInfoIdentityFacts.AreEqual(ownerType, resolvedExpectedType) {
             return false
         }
@@ -968,10 +971,7 @@ class AnalyzerDeclarationPolicy {
 
         reflectionType := ownerType as ReflectionTypeInfo
         if reflectionType != null {
-            runtimeEnum := reflectionType.Type
-            if TypeInfoIdentityFacts.IsInt32BackedRuntimeEnum(runtimeEnum) {
-                return TypeInfoIdentityFacts.HasRuntimeEnumMember(runtimeEnum, memberAccess.MemberName)
-            }
+            return TypeInfoIdentityFacts.HasRuntimeEnumMember(reflectionType.Type, memberAccess.MemberName)
         }
 
         return false

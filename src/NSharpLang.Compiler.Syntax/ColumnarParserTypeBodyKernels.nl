@@ -486,7 +486,7 @@ func ParseStructDeclarationCore(source: string, tokens: ParserDeclarationTokenTa
                     continue
                 }
 
-                if (methodFlags & 16) == 0 || !ColumnarStructMethodHasLibraryImportAttribute(source, tokens, memberStart) {
+                if (methodFlags & 16) == 0 || !ColumnarHasNativeImportAttribute(source, tokens, memberStart) {
                     return -1
                 }
 

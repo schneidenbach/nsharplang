@@ -314,6 +314,7 @@ class ColumnarStructInput {
     Constructors: IReadOnlyList<ColumnarConstructorInput>
     Properties: IReadOnlyList<ColumnarPropertyInput>
     IsReference: bool
+    IsStaticClass: bool
     IsSealed: bool
     // `abstract class C` — the declaration says this type has no direct instances. The analyzer
     // already refuses `new C()` (NL803) and an unimplemented inherited member (NL324); this is the
@@ -385,8 +386,9 @@ class ColumnarStructInput {
         Constructors = constructors
         Properties = properties
         IsReference = isReference
-        IsSealed = (visibilityModifierFlags & 128) != 0
-        IsAbstract = isReference && (visibilityModifierFlags & 64) != 0
+        IsStaticClass = isReference && (visibilityModifierFlags & 16) != 0
+        IsSealed = IsStaticClass || (visibilityModifierFlags & 128) != 0
+        IsAbstract = isReference && (IsStaticClass || (visibilityModifierFlags & 64) != 0)
         IsRefStruct = isRefStruct
         IsReadonlyStruct = !isReference && (visibilityModifierFlags & 512) != 0
         BaseNames = baseNames ?? new string[](0)

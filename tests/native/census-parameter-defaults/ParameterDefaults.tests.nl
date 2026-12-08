@@ -3,6 +3,7 @@ namespace NSharpLang.CensusParameterDefaults.Tests
 import System
 import System.Reflection
 import System.Runtime.CompilerServices
+import System.Text.Json
 import NSharpLang.CensusParameterDefaults.Library
 
 // A DEFAULT IN THIS PROJECT, OMITTED IN ANOTHER FILE. Every value below is the one `Calls.nl` got
@@ -194,4 +195,13 @@ test "a referenced constructor and instance method fill their omitted defaults f
     named := new ReflectedDefaults(mark: 'n')
     assert named.Mark == 'n'
     assert named.Ratio == 1.25m
+}
+
+test "external byte-backed enum member defaults round trip in calls and metadata" {
+    assert ExternalEnumDefaults.Token() == JsonTokenType.String
+    assert ExternalEnumDefaults.MaybeToken() == JsonTokenType.Number
+    method := must typeof(ExternalEnumDefaults).GetMethod("Token")
+    parameter := method.GetParameters()[0]
+    assert parameter.RawDefaultValue is byte
+    assert Convert.ToByte(parameter.RawDefaultValue) == (byte)JsonTokenType.String
 }

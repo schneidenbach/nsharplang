@@ -618,6 +618,13 @@ carries its suffix (`3L`, `18446744073709551615UL`), and a `float` argument carr
 argument converts the same way, one element at a time: `[Bytes([1, 2])]` fills a `byte[]` parameter
 because each element is a constant a `byte` holds, and `[Bytes([1, 300])]` is refused.
 
+A source `const` field can also supply an argument, as in `[Mark(Messages.Code)]`. An `object`
+parameter preserves the constant's type. For example, `[Mark(1.5f)]` stores a `System.Single` when
+the constructor takes `object`.
+
+When several constructors accept the arguments, an exact type match is preferred for each argument.
+For example, an `int` argument selects the `int` overload even when its value fits in a `byte`.
+
 An argument the constructor gives a **default** may be left off, and the default is what the metadata
 carries — a custom-attribute blob has no notion of an omitted argument, so N# writes the declared
 value exactly as the C# compiler does:

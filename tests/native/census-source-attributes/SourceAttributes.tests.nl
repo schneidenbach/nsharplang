@@ -646,3 +646,38 @@ test "a nested enum's member carries its attribute and the host still loads" {
     assert found.Tag == "on the nested member"
     assert new EnumHost().Label() == "First"
 }
+
+test "attribute constructors prefer an exact integer type at any magnitude" {
+    wide := must (typeof(WideAttributeArgument).GetCustomAttribute(typeof(NumericChoiceAttribute), false) as NumericChoiceAttribute)
+    small := must (typeof(SmallAttributeArgument).GetCustomAttribute(typeof(NumericChoiceAttribute), false) as NumericChoiceAttribute)
+    assert wide.Which == "int"
+    assert wide.Value == 1000
+    assert small.Which == "int"
+    assert small.Value == 7
+}
+
+test "a source literal field supplies an attribute constructor argument" {
+    found := must (typeof(ConstantAttributeArgument).GetCustomAttribute(typeof(NumericChoiceAttribute), false) as NumericChoiceAttribute)
+    assert found.Which == "int"
+    assert found.Value == 7
+}
+
+test "attribute boxing preserves the literal type and floating conversion preserves unsigned magnitude" {
+    singleValue := must (typeof(FloatAttributeArgument).GetCustomAttribute(typeof(ConstantPayloadAttribute), false) as ConstantPayloadAttribute)
+    unsignedValue := must (typeof(UnsignedAttributeArgument).GetCustomAttribute(typeof(ConstantPayloadAttribute), false) as ConstantPayloadAttribute)
+    assert singleValue.Value.GetType() == typeof(float)
+    assert (float)singleValue.Value == 1.5f
+    assert singleValue.Number == 18446744073709551616.0
+    assert unsignedValue.Value.GetType() == typeof(ulong)
+    assert (ulong)unsignedValue.Value == 18446744073709551615UL
+    assert unsignedValue.Number == 7.0
+}
+
+test "typeof attribute arguments round trip compounds containing source types" {
+    arrayValue := must (typeof(TypeArrayAttributeArgument).GetCustomAttribute(typeof(TypedAttribute), false) as TypedAttribute)
+    genericValue := must (typeof(TypeGenericAttributeArgument).GetCustomAttribute(typeof(TypedAttribute), false) as TypedAttribute)
+    assert arrayValue.Subject == typeof(Target[])
+    assert arrayValue.Names == null
+    assert genericValue.Subject == typeof(System.Collections.Generic.List<Target>)
+    assert genericValue.Names.Length == 0
+}

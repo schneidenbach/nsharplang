@@ -154,3 +154,7 @@ test "a property states its own annotation, at every depth" {
     assert NullableFacts.PropertyState(typeof(SignatureProperties), "Names") == "!<?>"
     assert NullableFacts.PropertyState(typeof(SignatureProperties), "Slot") == "?"
 }
+
+test "Nullable value types do not consume the next reference argument's nullable flag" {
+    assert NullableFacts.ParameterState("AfterNullableValue", 0) == "?<?,?>"
+}

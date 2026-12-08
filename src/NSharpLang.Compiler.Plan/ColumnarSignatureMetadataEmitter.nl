@@ -39,10 +39,11 @@ class ColumnarSignatureMetadataEmitter {
     // The method's RETURN position, with both attributes. The row is created only when at least one
     // of them has something to say, so a method whose return is an `int` still has no `Param` row for
     // it -- which is what every N# assembly emitted before this owner existed.
-    static func ApplyToReturn(method: MethodBuilder, returnType: Type?, labeledCanonical: string?) {
+    static func ApplyToReturn(method: MethodBuilder, returnType: Type?, labeledCanonical: string?, utf8NativeStrings: bool = false) {
         names := ColumnarTupleElementNameEmitter.Flatten(labeledCanonical)
         flags := ColumnarNullableMetadata.TryFlags(returnType, labeledCanonical)
-        if names == null && flags == null {
+        utf8String := utf8NativeStrings && ColumnarNativeMethodEmitter.IsStringPosition(returnType)
+        if names == null && flags == null && !utf8String {
             return
         }
 
@@ -52,6 +53,9 @@ class ColumnarSignatureMetadataEmitter {
         }
 
         ApplyFlagsToParameter(returnParameter, flags)
+        if utf8String {
+            ColumnarNativeMethodEmitter.ApplyUtf8StringMarshalling(returnParameter)
+        }
     }
 
     // One already-defined parameter position.

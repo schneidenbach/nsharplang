@@ -3270,11 +3270,11 @@ class ColumnarCodePlanExecutor {
     // by one of them, which the CLR carries as exactly that slot (`IOControlCode.AbsorbRouterAlert` is
     // an `ldc.i8`), just as a literal I4 lands in an `int`-backed enum.
     static func IsI8Destination(expectedType: Type): bool {
-        if expectedType == typeof(long) || expectedType == typeof(ulong) {
-            return true
+        if ColumnarAttributeBlobWriter.IsUnbakedBuilderType(expectedType) {
+            return false
         }
-        underlying := ColumnarNumericFacts.BitwiseEnumUnderlyingType(expectedType)
-        return underlying == typeof(long) || underlying == typeof(ulong)
+        storage := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(expectedType) ?? expectedType
+        return storage.FullName == "System.Int64" || storage.FullName == "System.UInt64"
     }
 
     // Reflection.Emit creates fresh SymbolType and TypeBuilderInstantiation wrappers

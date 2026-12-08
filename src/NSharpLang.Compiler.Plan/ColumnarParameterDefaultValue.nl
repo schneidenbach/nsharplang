@@ -199,7 +199,11 @@ class ColumnarParameterDefaultValue {
         known: object = raw
         storedType := known.GetType()
         if storedType.IsEnum {
-            storedType = Enum.GetUnderlyingType(storedType)
+            enumStorageType := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(storedType)
+            if enumStorageType == null {
+                return null
+            }
+            storedType = enumStorageType
         }
 
         storedName := storedType.FullName ?? ""
@@ -255,12 +259,10 @@ class ColumnarParameterDefaultValue {
         }
 
         if target.IsEnum {
-            underlying: Type? = null
-            try {
-                underlying = target.GetEnumUnderlyingType()
-            } catch ex: Exception {
-                return null
+            if ColumnarAttributeBlobWriter.IsUnbakedBuilderType(target) {
+                return typeof(int)
             }
+            underlying := TypeInfoIdentityFacts.RuntimeEnumUnderlyingType(target)
             if underlying == null {
                 return null
             }
@@ -275,12 +277,7 @@ class ColumnarParameterDefaultValue {
     }
 
     static func IsNullableValueType(candidate: Type): bool {
-        if !candidate.IsGenericType || candidate.IsGenericTypeDefinition {
-            return false
-        }
-
-        definition := candidate.GetGenericTypeDefinition()
-        return definition.FullName == "System.Nullable`1" && candidate.GetGenericArguments().Length == 1
+        return ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(candidate) != null
     }
 
     static func IsConstantName(name: string): bool {
@@ -748,14 +745,14 @@ class ColumnarParameterDefaultValue {
 
     func ApplyTo(parameter: ParameterBuilder) {
         if IsDecimalConstant() {
-            parameter.SetCustomAttribute(DecimalConstantAttributeFor(Convert.ToDecimal(Constant, CultureInfo.InvariantCulture)))
+            ApplyDecimalConstant(parameter, Convert.ToDecimal(Constant, CultureInfo.InvariantCulture))
             return
         }
 
         parameter.SetConstant(Form == ColumnarParameterDefaultValue.ConstantForm ? Constant : null)
     }
 
-    static func DecimalConstantAttributeFor(value: decimal): CustomAttributeBuilder {
+    static func ApplyDecimalConstant(parameter: ParameterBuilder, value: decimal) {
         bits := Decimal.GetBits(value)
         parameterTypes := new Type[](5)
         parameterTypes[0] = typeof(byte)
@@ -768,20 +765,15 @@ class ColumnarParameterDefaultValue {
             throw new InvalidOperationException("Required DecimalConstantAttribute(byte, byte, uint, uint, uint) constructor was not found.")
         }
 
-        arguments := new object[](5)
-        arguments[0] = (byte)((bits[3] >> 16) & 255)
-        arguments[1] = (byte)(bits[3] < 0 ? 1 : 0)
-        arguments[2] = UnsignedWord(bits[2])
-        arguments[3] = UnsignedWord(bits[1])
-        arguments[4] = UnsignedWord(bits[0])
-        return new CustomAttributeBuilder(constructor, arguments)
-    }
-
-    static func UnsignedWord(word: int): uint {
-        if word >= 0 {
-            return (uint)word
-        }
-        return 4294967295u - (uint)(-1 - word)
+        blob := new List<byte>()
+        ColumnarAttributeBlobs.WritePrologue(blob)
+        ColumnarAttributeBlobs.Append(blob, (bits[3] >> 16) & 255)
+        ColumnarAttributeBlobs.Append(blob, bits[3] < 0 ? 128 : 0)
+        ColumnarAttributeBlobs.WriteUInt32(blob, bits[2])
+        ColumnarAttributeBlobs.WriteUInt32(blob, bits[1])
+        ColumnarAttributeBlobs.WriteUInt32(blob, bits[0])
+        ColumnarAttributeBlobs.WriteNamedArgumentCount(blob, 0)
+        parameter.SetCustomAttribute(constructor, blob.ToArray())
     }
 
     // ------------------------------------------------------------------------------------------

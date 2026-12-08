@@ -343,6 +343,13 @@ body size, and callers, so trusted code is auditable across the codebase.
 
 ### What a `[LibraryImport]` signature may spell
 
+Declare a native import with a bodyless static method or a top-level static function. Both
+`[LibraryImport]` and `[DllImport]` may be combined with ordinary method attributes. Use
+`EntryPoint` to name a different native symbol and `SetLastError = true` to preserve the native
+error for `Marshal.GetLastPInvokeError()`. `[LibraryImport]` accepts UTF-8 and UTF-16
+`StringMarshalling` options. `[DllImport]` exposes the CLR's `CallingConvention`, `CharSet`,
+and other import flags.
+
 A native import is not a method N# emits a body for — it is a P/Invoke stub, and the **CLR's
 interop marshaller** decides what its signature may contain. A generic type can never appear
 there, so `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `List<T>` and tuples are rejected at
@@ -361,6 +368,12 @@ generic type, and the CLR's interop marshaller refuses generic types in a native
 signature
   Declare it as 'byte[]' — an array marshals as a pinned pointer.
 ```
+
+Validation also checks array elements, by-reference parameters and fields inside value types. A
+position in the signature that resolves to a generic CLR type, such as `(int, int)[]` or `int?`,
+reports `NL405` on the affected parameter or return type. Nullable reference annotations such as
+`string?` do not change the CLR signature. Native imports also have to be declared outside generic
+types and cannot declare type parameters of their own.
 
 A blittable element does **not** rescue a span: the refusal is about the type being generic.
 C# gets away with `[LibraryImport]` over a span only because a *source generator* rewrites the

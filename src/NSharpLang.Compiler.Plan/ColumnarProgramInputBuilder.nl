@@ -939,23 +939,29 @@ sealed class ColumnarProgramInputBuilder {
         cs := tokens.Starts
         cv := tokens.ValueLengths
         n := tokens.Count
+        declarationTokens := new ParserDeclarationTokenTable(ck, cs, cv)
         fi := 0
         while fi < funcIndexCount {
             modifierFlags := ColumnarFunctionModifierFlagsForGenerator(funcGeneratorFlags[fi])
+            funcIndex := funcIndices[fi]
+            nativeImport := ColumnarHasNativeImportAttribute(source, declarationTokens, funcIndex)
+            if nativeImport {
+                modifierFlags = modifierFlags | ColumnarFunctionModifierFlags.NativeImportModifierFlag()
+            }
             input: ColumnarFunctionInput = null
             if !TryParseColumnarFunctionAt(
                 ck,
                 cs,
                 cv,
                 n,
-                funcIndices[fi],
+                funcIndex,
                 source,
                 out input,
-                false,
+                nativeImport,
                 funcAsyncFlags[fi] == 1,
                 false,
                 modifierFlags,
-                false,
+                nativeImport,
                 false
             ) {
                 return DeclineAtToken(ColumnarParseDeclines.FunctionDeclaration, cs, cv, funcIndices[fi], "")
