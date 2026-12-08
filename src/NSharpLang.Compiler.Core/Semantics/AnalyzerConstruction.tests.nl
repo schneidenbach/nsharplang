@@ -1347,6 +1347,17 @@ test "a reflected closed generic constructor signature preserves a source type a
     assert Object.ReferenceEquals(signature.ParameterTypes[0], sourceArgument)
 }
 
+test "delegate creation rejects a non-callable argument at the argument span" {
+    harness := ConstructionArm()
+    harness.Scopes.DeclareNestedTypeIfAbsent("Handler", new ReflectionTypeInfo(typeof(Action)))
+    state := harness.Arm.Begin(ConstructionNewOf("Handler", ConstructionArgumentsOf(1), null))
+    trace := ConstructionDrive(harness, state, ConstructionAnswers(BuiltInTypes.Int))
+
+    assert trace.Codes == "202"
+    assert harness.Errors[0].Line == 4
+    assert harness.Errors[0].Column == 8
+}
+
 test "a call that fits NO declared constructor is refused, naming the one that exists" {
     harness := ConstructionArm()
     harness.Scopes.DeclareNestedTypeIfAbsent("Point", ConstructionClassWithConstructors("Point", ConstructionOneConstructor(ConstructionConstructorMember("Point", ConstructionParameterNames("x"), ConstructionParameterTypes("int"), 1, false))))

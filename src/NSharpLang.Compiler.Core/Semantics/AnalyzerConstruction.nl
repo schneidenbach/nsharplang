@@ -154,6 +154,18 @@ class AnalyzerInterfaceSlotImplementation {
     }
 }
 
+// The analyzer's construction bindings as a lowering reads them: by the position of the `new`
+// keyword, with only a semantic model in hand.
+class AnalyzerConstructionBindings {
+    static func TryGetAt(semanticModel: SemanticModel?, line: int, column: int, out binding: AnalyzerConstructionBinding?): bool {
+        binding = null
+        if semanticModel == null || line < 1 || column < 1 {
+            return false
+        }
+        return semanticModel.ConstructionBindings.TryGetValue((Line: line, Column: column), out binding) && binding != null
+    }
+}
+
 class AnalyzerConstructionBinding {
     ReflectedConstructor: ConstructorInfo?
     SourceConstructor: Declaration?
@@ -717,6 +729,11 @@ class AnalyzerConstruction {
             return
         }
 
+        if IsDelegateCreation(state.ConstructedType) {
+            ValidateDelegateCreation(state, node)
+            return
+        }
+
         // An earlier expression diagnostic owns an unknown argument. Every overload remains
         // provisionally applicable to it, so asking the ordinary binder to choose would manufacture
         // NL414 from missing evidence. Keep the constructor unset: required-member checking then
@@ -793,6 +810,24 @@ class AnalyzerConstruction {
             }
             reflectedIndex = reflectedIndex + 1
         }
+    }
+
+    func ValidateDelegateCreation(state: ConstructionState, node: NewExpression) {
+        target := state.ConstructedType
+        if state.ConstructorArgumentTypes.Count != 1 {
+            span := CreationTypeNameDiagnosticSpan(node)
+            diagnosticsValue.Report(ErrorCode.ConstructorError, "Creating a '" + TypeText(target) + "' delegate takes one argument", span.Line, span.Column, "Supply a lambda or method group that matches the delegate's signature.", span.Length)
+            return
+        }
+
+        actual := state.ConstructorArgumentTypes[0]
+        if BuiltInTypes.IsUnknown(actual) || assignabilityValue.IsAssignable(target, actual) {
+            return
+        }
+
+        argument := node.ConstructorArguments[0].Value
+        span := spansValue.GetExpressionDiagnosticSpan(argument)
+        diagnosticsValue.Report(ErrorCode.TypeMismatch, "Cannot create a '" + TypeText(target) + "' delegate from '" + TypeText(actual) + "'", span.Line, span.Column, "Supply a lambda or method group that matches the delegate's signature.", span.Length)
     }
 
     static func ReflectionConstructorTypeOverrides(constructedType: TypeInfo, reflectedOwner: Type): Dictionary<Type, TypeInfo>? {
@@ -966,6 +1001,15 @@ class AnalyzerConstruction {
         }
 
         argumentCount := node.ConstructorArguments.Count
+
+        // A DELEGATE CREATION EXPRESSION CONVERTS ITS ONE ARGUMENT TO THE DELEGATE BEING CREATED
+        // (ECMA-334 §12.8.17.6). `new Predicate<int>(x => x < 0)` and `new Func<int>(MakeInt)` have no
+        // constructor to read a position from — a delegate's metadata constructor is the runtime's
+        // `(object, IntPtr)` pair — so the constructed delegate type itself is the argument's target.
+        if argumentCount == 1 && index == 0 && IsDelegateCreation(state.ConstructedType) {
+            return state.ConstructedType
+        }
+
         agreed: TypeInfo? = null
         found := false
 
@@ -1053,6 +1097,14 @@ class AnalyzerConstruction {
         }
 
         return agreed
+    }
+
+    static func IsDelegateCreation(constructedType: TypeInfo?): bool {
+        if constructedType == null || AnalyzerCallableReferenceFacts.IsMethodGroupReferenceType(constructedType) {
+            return false
+        }
+
+        return AnalyzerCallableReferenceFacts.IsInvocableMemberType(constructedType)
     }
 
     // THE INSTANTIATION'S VOCABULARY FOR A SOURCE GENERIC. `Box<T>`'s constructors are written in

@@ -50,6 +50,11 @@ class ColumnarContextualExtensionBinding {
     // throw the body's value away, and this count is how that preference is expressed.
     DiscardedLambdaResults: int
 
+    // TRAILING OPTIONAL PARAMETERS THE CALL DID NOT WRITE. `ToListAsync()` binds
+    // `ToListAsync<T>(this IAsyncEnumerable<T>, CancellationToken = default)` with its token
+    // omitted; the call site supplies each omitted parameter's declared default.
+    OmittedOptionalCount: int
+
     constructor(candidate: ColumnarExtensionMethodCandidate, typeParameters: Type[], inferred: Type[], argumentCount: int, parameterOffset: int) {
         Candidate = candidate
         TypeParameters = typeParameters
@@ -57,6 +62,13 @@ class ColumnarContextualExtensionBinding {
         ArgumentCount = argumentCount
         ParameterOffset = parameterOffset
         DiscardedLambdaResults = 0
+        OmittedOptionalCount = 0
+    }
+
+    // A form C# considers only when no ordinary form applies: a `params` array written element by
+    // element, or a call that leans on parameter defaults.
+    func IsFallbackForm(): bool {
+        return OmittedOptionalCount > 0 || Candidate.ExpandedParamsStart >= 0
     }
 
     // The DECLARED type of explicit argument `index`, still open.
@@ -93,7 +105,8 @@ class ColumnarContextualExtensionInference {
         }
 
         method := candidate.Method
-        if candidate.ParameterTypes.Length != argumentCount + 1 {
+        omitted := OmittedOptionalParameters(method, argumentCount + 1, candidate.ParameterTypes.Length)
+        if omitted < 0 {
             return false
         }
 
@@ -121,8 +134,34 @@ class ColumnarContextualExtensionInference {
             return false
         }
 
-        binding = new ColumnarContextualExtensionBinding(candidate, typeParameters, inferred, argumentCount, 1)
+        opened := new ColumnarContextualExtensionBinding(candidate, typeParameters, inferred, argumentCount, 1)
+        opened.OmittedOptionalCount = omitted
+        binding = opened
         return true
+    }
+
+    // How many declared parameters past the `writtenSlots` the call fills are left to their
+    // defaults: zero when every parameter is written, -1 when the call writes too many or leaves a
+    // parameter that has no default.
+    static func OmittedOptionalParameters(method: MethodInfo, writtenSlots: int, declaredCount: int): int {
+        if writtenSlots == declaredCount {
+            return 0
+        }
+        if writtenSlots > declaredCount {
+            return -1
+        }
+        parameters := ColumnarExtensionMethodResolver.ParametersOrNull(method)
+        if parameters == null || parameters.Length != declaredCount {
+            return -1
+        }
+        index := writtenSlots
+        while index < declaredCount {
+            if !parameters[index].IsOptional {
+                return -1
+            }
+            index += 1
+        }
+        return declaredCount - writtenSlots
     }
 
     // PHASE ONE, OPENED FOR A CALL THAT SPENDS NO PARAMETER ON ITS RECEIVER — an ordinary static
@@ -139,7 +178,11 @@ class ColumnarContextualExtensionInference {
         // an assembly the reference set does not carry throws while it is being materialised — so
         // every read here is guarded and an unreadable candidate is simply not a candidate.
         parameters := ColumnarExtensionMethodResolver.ParametersOrNull(method)
-        if parameters == null || parameters.Length != argumentCount {
+        if parameters == null {
+            return false
+        }
+        omitted := OmittedOptionalParameters(method, argumentCount, parameters.Length)
+        if omitted < 0 {
             return false
         }
 
@@ -169,6 +212,76 @@ class ColumnarContextualExtensionInference {
         }
 
         candidate := new ColumnarExtensionMethodCandidate(method, declaringType, parameterTypes, returnType)
+        opened := new ColumnarContextualExtensionBinding(candidate, typeParameters, new Type[](typeParameters.Length), argumentCount, 0)
+        opened.OmittedOptionalCount = omitted
+        binding = opened
+        return true
+    }
+
+    // PHASE ONE, OPENED IN A `params` ARRAY'S EXPANDED FORM. `Parallel.Invoke(() => a(), () => b())`
+    // writes each element of `params Action[] actions` as its own argument, so the candidate's slots
+    // are the fixed parameters followed by the array's element type once per trailing argument — the
+    // same expanded form C# applies when the normal form is not applicable, which a lambda in the
+    // array's position never is. Inference and the delegate positions then see an ordinary
+    // per-argument signature, and `ExpandedParamsStart` tells the call site to gather the trailing
+    // arguments into the declared array.
+    static func TryBeginDirectExpanded(method: MethodInfo?, argumentCount: int, out binding: ColumnarContextualExtensionBinding?): bool {
+        binding = null
+        if method == null || argumentCount < 1 {
+            return false
+        }
+
+        parameters := ColumnarExtensionMethodResolver.ParametersOrNull(method)
+        if parameters == null || parameters.Length < 1 || argumentCount < parameters.Length - 1 {
+            return false
+        }
+        paramsIndex := parameters.Length - 1
+        if !ColumnarExtensionMethodResolver.IsParamsParameter(parameters[paramsIndex]) {
+            return false
+        }
+
+        declaredTypes := ColumnarExtensionMethodResolver.ParameterTypesOrNull(parameters)
+        if declaredTypes == null {
+            return false
+        }
+        arrayType := declaredTypes[paramsIndex]
+        if !arrayType.IsArray || arrayType.GetArrayRank() != 1 || !arrayType.Name.EndsWith("[]") {
+            return false
+        }
+        elementType := arrayType.GetElementType()
+        if elementType == null {
+            return false
+        }
+
+        parameterTypes := new Type[](argumentCount)
+        index := 0
+        while index < argumentCount {
+            parameterTypes[index] = index < paramsIndex ? declaredTypes[index] : elementType
+            index += 1
+        }
+
+        typeParameters := new Type[](0)
+        if method.IsGenericMethodDefinition {
+            declared := method.GetGenericArguments()
+            if declared == null || declared.Length == 0 {
+                return false
+            }
+
+            typeParameters = declared
+        }
+
+        declaringType := method.DeclaringType
+        if declaringType == null {
+            return false
+        }
+
+        returnType := ColumnarExtensionMethodResolver.ReturnTypeOrNull(method)
+        if returnType == null {
+            return false
+        }
+
+        candidate := new ColumnarExtensionMethodCandidate(method, declaringType, parameterTypes, returnType)
+        candidate.ExpandedParamsStart = paramsIndex
         binding = new ColumnarContextualExtensionBinding(candidate, typeParameters, new Type[](typeParameters.Length), argumentCount, 0)
         return true
     }
@@ -441,7 +554,9 @@ class ColumnarContextualExtensionInference {
             return false
         }
 
-        closed = new ColumnarExtensionMethodCandidate(closedMethod, candidate.DeclaringType, closedParameterTypes, closedReturnType)
+        closedForm := new ColumnarExtensionMethodCandidate(closedMethod, candidate.DeclaringType, closedParameterTypes, closedReturnType)
+        closedForm.ExpandedParamsStart = candidate.ExpandedParamsStart
+        closed = closedForm
         return true
     }
 

@@ -1259,6 +1259,60 @@ onChange: EventHandler<PriceArgs> = (sender, args) => {
 }
 ```
 
+The element type of a library collection may be one of your own too. A lambda passed to
+`List<PriceArgs>.Sort`, `Find` or `FindIndex` gets `PriceArgs` parameters, so it can pass them on to a
+function that expects a `PriceArgs`:
+
+```n#
+prices.Sort((left, right) => Ranking.Score(left).CompareTo(Ranking.Score(right)))
+```
+
+#### Delegate creation expressions
+
+A delegate creation expression `new D(...)` takes a single lambda or method group. The lambda
+gets its parameter types from `D`, and the method group binds the overload that matches `D`:
+
+```n#
+func isNegative(x: int): bool => x < 0
+
+negative := new Predicate<int>(x => x < 0)
+increment := new Func<int, int>(x => x + 1)
+byValue := new Comparison<int>((a, b) => a - b)
+five := new Func<int>(() => 5)
+fromMethod := new Predicate<int>(isNegative)
+```
+
+#### A lambda passed to an overloaded API
+
+When a lambda is passed to an overloaded method or constructor, the analyzer decides which overload
+applies, and so which delegate the lambda becomes, using the C# rules:
+
+- The lambda must have the delegate's parameter count.
+- A parameter whose type you wrote must be exactly the delegate's parameter type.
+- An `async` lambda needs a delegate that returns a task.
+- Every value the body returns must convert to the delegate's return type.
+- Among the overloads that remain, a delegate that keeps the body's value is preferred.
+
+A parameter declared as `System.Delegate` supplies no parameter types to a lambda. An implicitly
+typed handler such as `app.MapGet("/health", async ctx => { ... })` gets `ctx` from the
+`RequestDelegate` overload.
+
+Code generation then uses that same overload. It does not make a second choice of its own:
+
+```n#
+Parallel.For(0, 10, i => queue.Enqueue(i))                  // Action<int>, the int bounds
+Parallel.Invoke(() => first(), () => second())              // the params Action[] form
+Enumerable.Range(0, 100).AsParallel().Select(x => x * 2)    // ParallelQuery<int>.Select
+t := Task.Run(() => { return 7 })                           // Func<int>: an int is not a Task
+timer := new Timer(_ => done.Set(), null, 10, -1)           // TimerCallback, the int periods
+Parallel.For(0, 10, (i: long) => total.Add(i))              // Action<long>: the written type decides
+```
+
+A `params` method gets its expanded form (one lambda per array element) only when no normal form
+applies. In the same way, a trailing optional parameter is filled with its default only when no
+overload takes the arguments exactly as written. For example, `await query.ToListAsync()` passes the
+default `CancellationToken`.
+
 ### Calling a delegate held in a member
 
 A delegate stored in a field or a property is called through its owner exactly as a method is — the
@@ -2850,19 +2904,19 @@ When you write the type arguments, an inline lambda is bound after they are fixe
 a delegate parameter with the same number of parameters, which is how
 `services.AddSingleton<Svc>(sp => new Svc())` chooses the factory overload over the instance one. Two
 same-arity overloads such as `Action<T>` and `Func<T, int>` both accept `_ => ...`, and parameterless
-`Action` and `Func<T>` both accept `() => ...`; those calls remain declined. Overloads that differ only
-by what the lambda body returns (`Task.Run<int>(() => 1)`) also remain ambiguous. Assign the lambda to a
-typed local.
+`Action` and `Func<T>` both accept `() => ...`. When overloads like these differ only in what the
+lambda body returns, the compiler uses the overload that analysis chose with the body's type known. So
+`Task.Run<int>(() => 1)` and `Task.Run<int>(() => { return 1 })` bind `Func<int>`, not
+`Func<Task<int>>`.
 
 A public generic method inherited from an external base is callable bare, through `this`, or through an
 expression receiver, with its type arguments written (`Set<Person>()` inside a `DbContext` subclass).
 Source declarations are filtered by generic arity, so a derived `Set(int)` leaves an inherited
 `Set<Person>()` candidate available. Protected generic methods from external bases remain unsupported.
 Inherited calls inside a lambda or local function also remain unsupported because the receiver is a
-closure. For explicit generic calls with an inline lambda, overload selection uses the lambda's
-parameter count after written type arguments close the candidates. Same-arity `Action<T>` and
-`Func<T, TResult>` overloads, and parameterless overloads whose lambda bodies need return-type
-inference such as `Task.Run<int>(() => 1)`, remain declined; assign the lambda to a typed local.
+closure. For explicit generic calls with an inline lambda, the written type arguments close the
+candidates first and the lambda's parameter count narrows them. If more than one candidate is left,
+the overload analysis selected (with the lambda body typed) is the one that is called.
 
 ### Extensions over a type parameter
 

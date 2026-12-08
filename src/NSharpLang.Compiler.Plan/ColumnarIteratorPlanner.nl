@@ -1986,6 +1986,12 @@ class ColumnarIteratorPlanner {
                 }
             }
         }
+        if kind == ColumnarExpressionNodeKind.ArrayLiteralExpression && ContainsAwait(nodes, node) {
+            // An array literal with a suspending element holds the array in a machine field while
+            // its elements are evaluated (`ColumnarConstructionPlanner.TryAppendAwaitSpilledInferredArray`).
+            state.AddLocal(SpillFieldName(state.SpillCount), UnresolvedCanonical())
+            state.SpillCount += 1
+        }
         if kind == ColumnarExpressionNodeKind.IndexAccessExpression && nodes.ChildCount(node) == 2 && ContainsAwait(nodes, nodes.Child(node, 1)) {
             // Index evaluation follows receiver evaluation. If the selector suspends, preserve the
             // receiver in the same left-to-right order as a call receiver or earlier argument.
@@ -9102,10 +9108,23 @@ class ColumnarIteratorBodyPlanner {
         if typeInfo == null {
             return false
         }
+        // A REFLECTED TYPE IS THE ANALYZER'S METADATA COPY, and emission closes generics over the
+        // runtime's own types (`int` is always the runtime's). `await` of a `ValueTask<List<int>>`
+        // closed `List<>` from the metadata universe over the runtime's `int` and failed, so the
+        // awaited value had no type. The runtime copy is used whenever one is loaded.
         reflected := typeInfo as ReflectionTypeInfo
         if reflected != null {
-            runtimeType = reflected.Type
-            return runtimeType != null
+            metadataType := reflected.Type
+            if metadataType == null {
+                return false
+            }
+            loadedType: Type? = null
+            if TryResolveAwaitPatternRuntimeType(metadataType, out loadedType) && loadedType != null {
+                runtimeType = loadedType
+                return true
+            }
+            runtimeType = metadataType
+            return true
         }
         if typeInfo is SimpleTypeInfo && emit.Context.TypeParameters != null && emit.Context.TypeParameters.TryGetValue(typeInfo.ToString(), out runtimeType) {
             return runtimeType != null
