@@ -311,9 +311,11 @@ class CodeFixActionHelpers {
         notNullPattern := "!= null"
         nullPattern := "== null"
         patternStart := sourceLine.IndexOf(notNullPattern, StringComparison.Ordinal)
+        patternLength := notNullPattern.Length
         replacement := "true"
         if patternStart < 0 {
             patternStart = sourceLine.IndexOf(nullPattern, StringComparison.Ordinal)
+            patternLength = nullPattern.Length
             replacement = "false"
         }
 
@@ -322,6 +324,22 @@ class CodeFixActionHelpers {
         }
 
         if !TryFindStatementConditionRange(sourceLine, patternStart, out startColumn, out endColumn) {
+            return false
+        }
+
+        // Only rewrite a standalone `<expr> != null` / `<expr> == null` condition. Compound
+        // conditions (`&&`, `||`, ternary `?`, negated `!(...)`, or anything with trailing tokens)
+        // must never be collapsed to `true`/`false` because that silently deletes sibling guards.
+        conditionText := sourceLine.Substring(startColumn, endColumn - startColumn)
+        if conditionText.IndexOf("&&", StringComparison.Ordinal) >= 0 || conditionText.IndexOf("||", StringComparison.Ordinal) >= 0 || conditionText.IndexOf('?') >= 0 || conditionText.IndexOf('{') >= 0 {
+            return false
+        }
+
+        if patternStart + patternLength != endColumn {
+            return false
+        }
+
+        if conditionText.StartsWith("!", StringComparison.Ordinal) {
             return false
         }
 

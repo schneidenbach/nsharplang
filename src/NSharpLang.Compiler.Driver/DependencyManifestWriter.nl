@@ -39,7 +39,7 @@ class DependencyManifestWriter {
             return
         }
 
-        File.WriteAllText(manifestPath, text)
+        AtomicFile.WriteAllText(manifestPath, text)
     }
 
     static func Build(config: ProjectConfig, references: ReferenceResolutionResult, assemblyPath: string): string {

@@ -807,3 +807,14 @@ test "the code-fix text kernels scan prefixes, quotes and whitespace" {
     assert !CodeFixActionHelpers.CodeFixIsWhitespace('~')
     assert !CodeFixActionHelpers.CodeFixIsWhitespace('0')
 }
+
+test "the unnecessary-null-check fix declines compound logical conditions" {
+    andRight := "func Run(x: int) {\n    if x != null && isAuthorized() {\n        deleteAll()\n    }\n}"
+    assert new CodeFixService().GetCodeActions(CodeFixDiagnostic("NL003", "Unnecessary null check", 2, 8, DiagnosticSeverity.Error, null), CodeFixUnit(andRight), andRight).Count == 0
+
+    andLeft := "func Run(x: int) {\n    if isAuthorized() && x != null {\n        deleteAll()\n    }\n}"
+    assert new CodeFixService().GetCodeActions(CodeFixDiagnostic("NL003", "Unnecessary null check", 2, 26, DiagnosticSeverity.Error, null), CodeFixUnit(andLeft), andLeft).Count == 0
+
+    orCond := "func Run(x: int) {\n    if x == null || fallback() {\n        deleteAll()\n    }\n}"
+    assert new CodeFixService().GetCodeActions(CodeFixDiagnostic("NL003", "Unnecessary null check", 2, 8, DiagnosticSeverity.Error, null), CodeFixUnit(orCond), orCond).Count == 0
+}

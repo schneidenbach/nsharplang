@@ -99,3 +99,25 @@ test "the updated-count sentence is singular at one and plural everywhere else, 
     // have passed it.
     assert UpdateCommandKernels.GetUpdatedPackagesMessage(0) == "Updated 0 packages."
 }
+
+test "ApplyPackageUpdate matches exact package token boundaries and never substring-matches sibling packages" {
+    shorthandLines := [
+        "dependencies:",
+        "  - Newtonsoft.Json@13.0.1",
+        "  - Json@1.0.0"
+    ]
+    UpdateCommand.ApplyPackageUpdate(shorthandLines, "Json", "2.0.0")
+    assert shorthandLines[1] == "  - Newtonsoft.Json@13.0.1"
+    assert shorthandLines[2] == "  - Json@2.0.0"
+
+    mappingLines := [
+        "dependencies:",
+        "  - nuget: System.Text.Json",
+        "    version: 9.0.0",
+        "  - nuget: System.Text",
+        "    version: 1.0.0"
+    ]
+    UpdateCommand.ApplyPackageUpdate(mappingLines, "System.Text", "2.0.0")
+    assert mappingLines[2] == "    version: 9.0.0"
+    assert mappingLines[4] == "    version: 2.0.0"
+}

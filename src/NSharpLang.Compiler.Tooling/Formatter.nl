@@ -63,10 +63,13 @@ class Formatter {
     func FormatSafe(originalSource: string, ast: CompilationUnit, comments: List<CommentTrivia>? = null, fileName: string = "formatted.nl"): FormatResult {
         warnings := new List<string>()
 
-        formatted := Format(ast, comments)
-        lexer := new Lexer(formatted, fileName)
+        hasBom := originalSource.Length > 0 && originalSource[0] == (char)65279
+        usesCrlf := originalSource.Contains("\r\n", StringComparison.Ordinal)
+
+        formattedBody := ApplyLineEndings(Format(ast, comments), usesCrlf)
+        lexer := new Lexer(formattedBody, fileName)
         lexer.Tokenize()
-        reparseResult := ColumnarParserRecovery.ParseFileAst(formatted, fileName)
+        reparseResult := ColumnarParserRecovery.ParseFileAst(formattedBody, fileName)
 
         if HasReparseError(reparseResult.Errors) {
             errorMessages := JoinErrorMessages(reparseResult.Errors)
@@ -85,18 +88,32 @@ class Formatter {
             throw new NullReferenceException()
         }
 
-        reformatted := reformatter.Format(reparsedUnit, lexer.Comments)
+        reformattedBody := ApplyLineEndings(reformatter.Format(reparsedUnit, lexer.Comments), usesCrlf)
 
-        if !string.Equals(formatted, reformatted, StringComparison.Ordinal) {
+        if !string.Equals(formattedBody, reformattedBody, StringComparison.Ordinal) {
             warnings.Add("Formatter output is not idempotent (formatting again produces different output). Returning original source.")
             return FailedResult(originalSource, warnings)
         }
 
+        finalText := formattedBody
+        if hasBom {
+            finalText = ((char)65279).ToString() + finalText
+        }
+
         result := new FormatResult()
-        result.Text = formatted
+        result.Text = finalText
         result.Success = true
         result.Warnings = warnings
         return result
+    }
+
+    static func ApplyLineEndings(text: string, usesCrlf: bool): string {
+        if !usesCrlf {
+            return text
+        }
+
+        normalized := text.Replace("\r\n", "\n")
+        return normalized.Replace("\n", "\r\n")
     }
 
     // The rejected-output result, which both gates return with a different warning already added.
@@ -181,24 +198,98 @@ class Formatter {
 
         sortedImports := FormatterImportOrderer.OrderBySystemThenNamespace(ast.Imports)
 
-        index := 0
-        while index < sortedImports.Count {
-            importDirective := sortedImports[index]
-            state.EmitCommentsBefore(importDirective.Line, builder)
-            builder.Append("import ")
-            builder.Append(importDirective.Namespace)
-            importAlias := importDirective.Alias
-            if importAlias != null {
-                builder.Append(" as ")
-                builder.Append(importAlias)
+        if sortedImports.Count > 0 {
+            sourceOrderedImports := new List<ImportDirective>(ast.Imports)
+            sourceOrderedImports.Sort((left, right) => left.Line.CompareTo(right.Line))
+
+            attachedByImport := new Dictionary<ImportDirective, List<CommentTrivia>>()
+            headerComments := new List<CommentTrivia>()
+            firstImportLine := sourceOrderedImports[0].Line
+            maxImportLine := tracker.LastEmittedSourceLine
+
+            sourceIndex := 0
+            while sourceIndex < sourceOrderedImports.Count {
+                sourceImport := sourceOrderedImports[sourceIndex]
+                if sourceImport.Line > maxImportLine {
+                    maxImportLine = sourceImport.Line
+                }
+
+                leading := state.TakeCommentsBefore(sourceImport.Line)
+                if sourceIndex == 0 {
+                    // Comments separated from the first import by a blank line belong to the file
+                    // header above the import block; contiguous comments immediately preceding the
+                    // first import (such as `// nlc:ignore`) move with that import across sorting.
+                    splitIndex := leading.Count
+                    expectedLine := sourceImport.Line
+                    walkBack := leading.Count - 1
+                    while walkBack >= 0 && expectedLine - leading[walkBack].Line <= 1 {
+                        splitIndex = walkBack
+                        expectedLine = leading[walkBack].Line
+                        walkBack = walkBack - 1
+                    }
+
+                    h := 0
+                    while h < splitIndex {
+                        headerComments.Add(leading[h])
+                        h = h + 1
+                    }
+
+                    attached := new List<CommentTrivia>()
+                    a := splitIndex
+                    while a < leading.Count {
+                        attached.Add(leading[a])
+                        a = a + 1
+                    }
+                    attachedByImport[sourceImport] = attached
+                } else {
+                    attachedByImport[sourceImport] = leading
+                }
+
+                sourceIndex = sourceIndex + 1
             }
 
-            builder.AppendLine()
-            tracker.LastEmittedSourceLine = importDirective.Line
-            index = index + 1
+            if headerComments.Count > 0 {
+                for headerComment in headerComments {
+                    if state.HasBlankLineBefore(headerComment.Line) {
+                        builder.AppendLine()
+                    }
+                    state.Indent(builder)
+                    builder.AppendLine(headerComment.Text)
+                    tracker.LastEmittedSourceLine = headerComment.Line
+                }
+
+                if state.HasBlankLineBefore(firstImportLine) {
+                    builder.AppendLine()
+                }
+            }
+
+            index := 0
+            while index < sortedImports.Count {
+                importDirective := sortedImports[index]
+                attachedComments: List<CommentTrivia>? = null
+                if attachedByImport.TryGetValue(importDirective, out attachedComments) && attachedComments != null {
+                    for comment in attachedComments {
+                        state.Indent(builder)
+                        builder.AppendLine(comment.Text)
+                    }
+                }
+
+                builder.Append("import ")
+                builder.Append(importDirective.Namespace)
+                importAlias := importDirective.Alias
+                if importAlias != null {
+                    builder.Append(" as ")
+                    builder.Append(importAlias)
+                }
+
+                builder.AppendLine()
+                index = index + 1
+            }
+
+            tracker.LastEmittedSourceLine = maxImportLine
         }
 
-        index = 0
+        index := 0
         while index < ast.FileImports.Count {
             fileImport := ast.FileImports[index] as FileImport
             if fileImport != null {
@@ -537,6 +628,7 @@ class Formatter {
     // A struct-of-arrays record. ITS COLUMNS ARE NOT MEMBERS: they are a name and a type each, with
     // no modifiers, no attributes and no bodies, so they are written here rather than dispatched.
     func FormatSoaRecord(soaRecordDeclaration: SoaRecordDeclaration, builder: StringBuilder) {
+        tracker := state
         walk.FormatAttributes(soaRecordDeclaration.Attributes, builder)
         state.Indent(builder)
         AppendModifiers(soaRecordDeclaration.Modifiers, soaRecordDeclaration.Name, builder)
@@ -544,13 +636,35 @@ class Formatter {
         builder.Append("soa record ")
         builder.Append(soaRecordDeclaration.Name)
         builder.AppendLine(" {")
+        if soaRecordDeclaration.Line > 0 {
+            tracker.LastEmittedSourceLine = soaRecordDeclaration.Line
+        }
+
         state.Push()
-        for column in soaRecordDeclaration.Columns {
+        columnIndex := 0
+        while columnIndex < soaRecordDeclaration.Columns.Count {
+            column := soaRecordDeclaration.Columns[columnIndex]
+            if column.Line > 0 {
+                state.EmitCommentsBefore(column.Line, builder)
+                if columnIndex > 0 && state.HasBlankLineBefore(column.Line) {
+                    builder.AppendLine()
+                }
+            }
+
             state.Indent(builder)
             builder.Append(column.Name)
             builder.Append(": ")
             builder.Append(FormatterSyntaxText.FormatTypeReference(column.Type))
             builder.AppendLine()
+            if column.Line > 0 {
+                tracker.LastEmittedSourceLine = column.Line
+            }
+
+            columnIndex = columnIndex + 1
+        }
+
+        if soaRecordDeclaration.EndLine > soaRecordDeclaration.Line {
+            state.EmitCommentsBefore(soaRecordDeclaration.EndLine, builder)
         }
 
         state.Pop()
@@ -579,6 +693,7 @@ class Formatter {
     // A union. ITS CASES ARE NOT MEMBERS EITHER: a case is a name and an optional inline property
     // list, written on one line, and a case with no properties writes no braces at all.
     func FormatUnion(unionDeclaration: UnionDeclaration, builder: StringBuilder) {
+        tracker := state
         walk.FormatAttributes(unionDeclaration.Attributes, builder)
         state.Indent(builder)
         AppendModifiers(unionDeclaration.Modifiers, unionDeclaration.Name, builder)
@@ -588,9 +703,21 @@ class Formatter {
         walk.AppendTypeParameters(unionDeclaration.TypeParameters, builder)
         walk.AppendGenericConstraints(unionDeclaration.Constraints, builder)
         builder.AppendLine(" {")
+        if unionDeclaration.Line > 0 {
+            tracker.LastEmittedSourceLine = unionDeclaration.Line
+        }
 
         state.Push()
-        for unionCase in unionDeclaration.Cases {
+        caseIndex := 0
+        while caseIndex < unionDeclaration.Cases.Count {
+            unionCase := unionDeclaration.Cases[caseIndex]
+            if unionCase.Line > 0 {
+                state.EmitCommentsBefore(unionCase.Line, builder)
+                if caseIndex > 0 && state.HasBlankLineBefore(unionCase.Line) {
+                    builder.AppendLine()
+                }
+            }
+
             state.Indent(builder)
             builder.Append(unionCase.Name)
 
@@ -614,6 +741,15 @@ class Formatter {
             }
 
             builder.AppendLine()
+            if unionCase.Line > 0 {
+                tracker.LastEmittedSourceLine = unionCase.Line
+            }
+
+            caseIndex = caseIndex + 1
+        }
+
+        if unionDeclaration.EndLine > unionDeclaration.Line {
+            state.EmitCommentsBefore(unionDeclaration.EndLine, builder)
         }
 
         state.Pop()
@@ -626,6 +762,7 @@ class Formatter {
     // itself with `: string` — the only backing type the language spells. A member's own attributes
     // are written above it, on their own lines, the way every other declaration's are.
     func FormatEnum(enumDeclaration: EnumDeclaration, builder: StringBuilder) {
+        tracker := state
         walk.FormatAttributes(enumDeclaration.Attributes, builder)
         state.Indent(builder)
         AppendModifiers(enumDeclaration.Modifiers, enumDeclaration.Name, builder)
@@ -638,11 +775,25 @@ class Formatter {
         }
 
         builder.AppendLine(" {")
+        if enumDeclaration.Line > 0 {
+            tracker.LastEmittedSourceLine = enumDeclaration.Line
+        }
 
         state.Push()
         index := 0
         while index < enumDeclaration.Members.Count {
             member := enumDeclaration.Members[index]
+            memberStart := member.Line
+            if member.Attributes.Count > 0 && member.Attributes[0].Line > 0 && (memberStart <= 0 || member.Attributes[0].Line < memberStart) {
+                memberStart = member.Attributes[0].Line
+            }
+            if memberStart > 0 {
+                state.EmitCommentsBefore(memberStart, builder)
+                if index > 0 && state.HasBlankLineBefore(memberStart) {
+                    builder.AppendLine()
+                }
+            }
+
             walk.FormatAttributes(member.Attributes, builder)
             state.Indent(builder)
             builder.Append(member.Name)
@@ -658,7 +809,15 @@ class Formatter {
             }
 
             builder.AppendLine()
+            if member.Line > 0 {
+                tracker.LastEmittedSourceLine = member.Line
+            }
+
             index = index + 1
+        }
+
+        if enumDeclaration.EndLine > enumDeclaration.Line {
+            state.EmitCommentsBefore(enumDeclaration.EndLine, builder)
         }
 
         state.Pop()
@@ -795,7 +954,7 @@ class Formatter {
         state.Indent(builder)
         AppendModifiers(indexerDeclaration.Modifiers, null, builder)
 
-        builder.Append("this")
+        builder.Append("func this")
         walk.AppendParameterList(indexerDeclaration.Parameters, indexerDeclaration.Line, indexerDeclaration.ParameterListEndLine, "[", "]", builder)
         builder.Append(": ")
         builder.Append(FormatterSyntaxText.FormatTypeReference(indexerDeclaration.Type))

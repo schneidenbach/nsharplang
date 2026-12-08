@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Runtime.InteropServices
+import System.Text
 import NSharpLang.Compiler
 import NSharpLang.Compiler.CodeIntelligence
 import NSharpLang.Compiler.Columnar
@@ -454,7 +455,13 @@ static class ProgramCommands {
                 }
 
                 try {
-                    source := File.ReadAllText(filePath)
+                    rawBytes := File.ReadAllBytes(filePath)
+                    hasBom := rawBytes.Length >= 3 && rawBytes[0] == 239 && rawBytes[1] == 187 && rawBytes[2] == 191
+                    bomLength := 0
+                    if hasBom {
+                        bomLength = 3
+                    }
+                    source := Encoding.UTF8.GetString(rawBytes, bomLength, rawBytes.Length - bomLength)
                     formatted := FormatSource(source, filePath, projectRoot)
                     relativePath := FormatCommandKernels.GetRelativePath(projectRoot, filePath)
 
@@ -466,7 +473,17 @@ static class ProgramCommands {
                         }
 
                         if !verifyOnly && !diffOnly {
-                            File.WriteAllText(filePath, formatted)
+                            if hasBom {
+                                bodyBytes := new UTF8Encoding(false).GetBytes(formatted)
+                                outputBytes := new byte[](3 + bodyBytes.Length)
+                                outputBytes[0] = (byte)239
+                                outputBytes[1] = (byte)187
+                                outputBytes[2] = (byte)191
+                                Buffer.BlockCopy(bodyBytes, 0, outputBytes, 3, bodyBytes.Length)
+                                AtomicFile.WriteAllBytes(filePath, outputBytes)
+                            } else {
+                                AtomicFile.WriteAllText(filePath, formatted)
+                            }
                             formattedCount = formattedCount + 1
                         }
                     }
@@ -512,10 +529,15 @@ static class ProgramCommands {
     }
 
     static func FormatSource(source: string, filePath: string, projectRoot: string): string {
-        lexer := new Lexer(source, filePath)
+        parseSource := source
+        if parseSource.Length > 0 && parseSource[0] == (char)65279 {
+            parseSource = parseSource.Substring(1)
+        }
+
+        lexer := new Lexer(parseSource, filePath)
         lexer.Tokenize()
         // populates lexer.Comments for the formatter below
-        parseResult := ColumnarParserRecovery.ParseFileAst(source, filePath)
+        parseResult := ColumnarParserRecovery.ParseFileAst(parseSource, filePath)
 
         hasParseError := false
         parseMessages := new List<string>()

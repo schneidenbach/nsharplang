@@ -214,3 +214,20 @@ test "the doc command's sentences are exactly these" {
     assert DocCommandKernels.GetOpenFailedMessage("/tmp/api/index.html") == "Generated docs, but failed to open /tmp/api/index.html."
     assert DocCommandKernels.GetOpenFailedWithDetailMessage("/tmp/api/index.html", "denied") == "Generated docs, but failed to open /tmp/api/index.html: denied"
 }
+
+test "doc open command uses UseShellExecute on Windows and raw ArgumentList payloads on macOS and Linux" {
+    winCmd := DocCommandKernels.GetOpenCommand("C:\\docs\\a & calc\\index.html", false, true)
+    assert winCmd.UseShellExecute
+    assert winCmd.FileName == "C:\\docs\\a & calc\\index.html"
+    assert winCmd.Argument == null
+
+    macCmd := DocCommandKernels.GetOpenCommand("/tmp/my docs/index.html", true, false)
+    assert !macCmd.UseShellExecute
+    assert macCmd.FileName == "open"
+    assert macCmd.Argument == "/tmp/my docs/index.html"
+
+    linuxCmd := DocCommandKernels.GetOpenCommand("/tmp/my docs/index.html", false, false)
+    assert !linuxCmd.UseShellExecute
+    assert linuxCmd.FileName == "xdg-open"
+    assert linuxCmd.Argument == "/tmp/my docs/index.html"
+}

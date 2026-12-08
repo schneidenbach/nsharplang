@@ -215,7 +215,6 @@ class CheckCommand {
         }
 
         maxConcurrency := CheckCommandKernels.GetWorkspaceMaxConcurrency(Environment.ProcessorCount)
-        textCompilerRetained := false
         batchStart := 0
         while batchStart < projectCount {
             batchCount := Math.Min(maxConcurrency, projectCount - batchStart)
@@ -234,15 +233,7 @@ class CheckCommand {
             }
             for offset := 0; offset < batchCount; offset++ {
                 result := tasks[offset].GetAwaiter().GetResult()
-                // JSON and systems-report results contain everything the caller needs; retaining
-                // their compiler would keep every member's metadata context alive until the whole
-                // workspace finishes. Text mode needs one compiler to persist the final aggregate
-                // cache entry, so keep only the first one.
-                if outputMode != 2 || textCompilerRetained || result.CheckCompiler == null {
-                    result.ReleaseCompiler()
-                } else {
-                    textCompilerRetained = true
-                }
+                result.ReleaseCompiler()
                 results.Add(result)
             }
             batchStart += batchCount
@@ -263,41 +254,107 @@ class CheckCommand {
         }
 
         if outputMode == 2 {
-            textOwner: CheckWorkspaceProjectResult? = null
             allResultsCached := true
+            allHaveStamps := true
             for result in orderedResults {
-                if result.CheckCompiler != null && textOwner == null {
-                    textOwner = result
-                }
                 if !result.CheckWasCached {
                     allResultsCached = false
                 }
+                if result.CheckStampPath == null || result.CheckStampKey == null || (result.CheckStampKey ?? "").Length == 0 {
+                    allHaveStamps = false
+                }
             }
 
-            owner := textOwner
-            if allResultsCached && owner != null && owner.CheckOutputToStandardError && owner.CheckOutput != null {
-                Console.Error.Write(owner.CheckOutput ?? "")
-            } else {
+            canUseWorkspaceStamp := IncrementalBuildPolicy.IsEnabled() && !CliInvocationContext.IsRemoteInvocation() && allHaveStamps
+            workspaceStampPath := IncrementalBuildStamp.WorkspaceCheckPathFor(projectDir)
+            workspaceKey := ""
+            if canUseWorkspaceStamp {
+                workspaceKey = ComputeWorkspaceCheckKey(
+                    projectDir,
+                    outputMode,
+                    aotMode,
+                    arguments.UseBuiltReferences,
+                    arguments.BackendOption,
+                    orderedResults
+                )
+            }
+
+            replayed := false
+            if canUseWorkspaceStamp && allResultsCached {
+                cachedWorkspace := IncrementalBuildStamp.TryReadCheckStamp(workspaceStampPath, workspaceKey)
+                if cachedWorkspace != null && cachedWorkspace.CheckOutputToStandardError {
+                    Console.Error.Write(cachedWorkspace.CheckOutput)
+                    exitCode = cachedWorkspace.CheckExitCode
+                    replayed = true
+                }
+            }
+
+            if !replayed {
                 output := RenderWorkspaceText(orderedResults, elapsed.ElapsedMilliseconds)
                 Console.Error.Write(output)
-                if owner != null && owner.CheckCompiler != null && owner.CheckDiagnosticsJson != null {
-                    owner.CheckCompiler.SaveCheckResult(
-                        output,
-                        owner.CheckDiagnosticsJson ?? "",
-                        true,
-                        exitCode
-                    )
+                if canUseWorkspaceStamp {
+                    SaveWorkspaceCheckStamp(workspaceStampPath, workspaceKey, output, exitCode, hasErrors, orderedResults)
                 }
             }
         } else {
             Console.Write(OutputFormatter.CheckWorkspaceToJson(projectDir, orderedResults, outputMode == 3))
         }
 
-        for result in orderedResults {
-            result.ReleaseCompiler()
-        }
-
         return exitCode
+    }
+
+    private static func ComputeWorkspaceCheckKey(
+        workspaceRoot: string,
+        outputMode: int,
+        aotMode: bool,
+        useBuiltReferences: bool,
+        backendOption: string?,
+        orderedResults: IReadOnlyList<CheckWorkspaceProjectResult>
+    ): string {
+        key := new IncrementalKeyBuilder()
+        key.Add("format", IncrementalBuildStamp.FormatVersion.ToString())
+        key.Add("compiler", IncrementalCompilerIdentity.Current())
+        key.Add("workspace-root", Path.GetFullPath(workspaceRoot))
+        key.Add("purpose", "workspace-check")
+        key.Add("output-schema", IncrementalBuildStamp.CheckResultSchemaVersion.ToString())
+        key.Add("output-mode", outputMode.ToString())
+        key.Add("backend-option", backendOption)
+        key.AddBool("use-built-references", useBuiltReferences)
+        key.AddBool("aot", aotMode)
+        key.Add("member-count", orderedResults.Count.ToString())
+        for result in orderedResults {
+            stampPath := result.CheckStampPath ?? ""
+            key.Add("member-root", Path.GetFullPath(result.ProjectRoot))
+            key.Add("member-key", result.CheckStampKey ?? "")
+            key.Add("member-stamp", stampPath)
+            key.Add("member-stamp-hash", ContentHash.OfFileOrMissing(stampPath))
+        }
+        return key.Build()
+    }
+
+    private static func SaveWorkspaceCheckStamp(
+        workspaceStampPath: string,
+        workspaceKey: string,
+        output: string,
+        exitCode: int,
+        hasErrors: bool,
+        orderedResults: IReadOnlyList<CheckWorkspaceProjectResult>
+    ): void {
+        stamp := new IncrementalBuildStamp(workspaceKey)
+        stamp.ResultKind = IncrementalBuildStamp.CheckResultKind
+        stamp.CheckSchemaVersion = IncrementalBuildStamp.CheckResultSchemaVersion
+        stamp.CheckExitCode = exitCode
+        stamp.CheckOutputToStandardError = true
+        stamp.CheckOutput = output
+        stamp.CheckDiagnosticsJson = "{}"
+        stamp.CheckHadDiagnostics = hasErrors
+        for result in orderedResults {
+            stampPath := result.CheckStampPath
+            if stampPath != null {
+                stamp.Entries.Add(IncrementalInputEntry.Capture(IncrementalInputEntry.FileContent, stampPath))
+            }
+        }
+        stamp.TryWrite(workspaceStampPath)
     }
 
     private static async func CheckWorkspaceProjectAsync(
@@ -391,17 +448,24 @@ class CheckCommand {
                 assemblyName := CompilationReferenceResolver.GetProjectAssemblyName(project.ProjectRoot, effectiveConfig)
                 compiler = new MultiFileCompiler(project.SourceFiles, project.ProjectRoot, effectiveConfig, null) { AotMode: aotMode, Workers: 1 }
                 compiler.SystemsDiagnosticsOnly = outputMode != 3
-                cached := compiler.TryReadCheckResult(assemblyName, outputMode, useBuiltReferences, backendOption)
+                // Workspace members always compute per-member JSON diagnostics (mode 1) or systems
+                // report JSON (mode 3), never single-project text output (mode 2). Keeping member
+                // stamps under their JSON mode guarantees a workspace check never overwrites or
+                // collides with a single-project `--text` check stamp.
+                memberOutputMode := 1
+                if outputMode == 3 {
+                    memberOutputMode = 3
+                }
+                cached := compiler.TryReadCheckResult(assemblyName, memberOutputMode, useBuiltReferences, backendOption)
                 if cached != null {
                     restored := RestoreWorkspaceProjectResult(project.ProjectRoot, cached)
                     if restored != null {
-                        if outputMode == 2 {
-                            restored.CheckCompiler = compiler
-                        }
                         restored.CheckWasCached = true
                         restored.CheckOutput = cached.Output
                         restored.CheckOutputToStandardError = cached.OutputToStandardError
                         restored.CheckDiagnosticsJson = cached.DiagnosticsJson
+                        restored.CheckStampPath = compiler.CheckStampPath
+                        restored.CheckStampKey = compiler.CheckStampKey
                         return restored
                     }
                 }
@@ -424,7 +488,7 @@ class CheckCommand {
                     )
                 }
                 exitCode := CheckCommandKernels.GetExitCode(summary.Errors)
-                compiler.SaveCheckResult(resultJson, resultJson, false, exitCode)
+                saved := compiler.SaveCheckResult(resultJson, resultJson, false, exitCode)
                 result := new CheckWorkspaceProjectResult(
                     project.ProjectRoot,
                     snapshot.SourceFiles.Count,
@@ -433,14 +497,11 @@ class CheckCommand {
                     null,
                     systemsReport
                 )
-                // JSON workspace results never use the compiler after this member has been
-                // summarized. Retaining every workspace compiler until the final JSON is written
-                // keeps all of their reflection metadata graphs alive at once; text mode retains
-                // the compiler only because it writes one combined text cache after all members.
-                if outputMode == 2 {
-                    result.CheckCompiler = compiler
-                }
                 result.CheckDiagnosticsJson = resultJson
+                if saved {
+                    result.CheckStampPath = compiler.CheckStampPath
+                    result.CheckStampKey = compiler.CheckStampKey
+                }
                 return result
             }
 

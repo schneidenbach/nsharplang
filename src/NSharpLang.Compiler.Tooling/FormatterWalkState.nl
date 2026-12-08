@@ -182,6 +182,19 @@ class FormatterWalkState {
         }
     }
 
+    // Take every unemitted comment standing before `beforeLine` without writing it yet, advancing
+    // the comment cursor. Used by import sorting to keep leading comments (such as `// nlc:ignore`)
+    // attached to their specific import directive when imports are reordered.
+    func TakeCommentsBefore(beforeLine: int): List<CommentTrivia> {
+        taken := new List<CommentTrivia>()
+        while commentIndex < comments.Count && comments[commentIndex].Line < beforeLine {
+            taken.Add(comments[commentIndex])
+            commentIndex = commentIndex + 1
+        }
+
+        return taken
+    }
+
     // Everything left over, after the last declaration has been formatted.
     //
     // THIS ARM ASKS A WEAKER QUESTION THAN `HasBlankLineBefore` AND THE DIFFERENCE IS REAL, NOT AN

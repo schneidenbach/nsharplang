@@ -46,6 +46,8 @@ class CheckWorkspaceProjectResult {
     CheckOutput: string?
     CheckOutputToStandardError: bool
     CheckDiagnosticsJson: string?
+    CheckStampPath: string?
+    CheckStampKey: string?
 
     constructor(
         ProjectRoot: string,
@@ -67,6 +69,8 @@ class CheckWorkspaceProjectResult {
         CheckOutput = null
         CheckOutputToStandardError = false
         CheckDiagnosticsJson = null
+        CheckStampPath = null
+        CheckStampKey = null
     }
 
     // SaveCheckResult closes a one-shot compiler after its member cache is saved. The workspace

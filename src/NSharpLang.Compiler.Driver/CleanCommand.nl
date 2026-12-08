@@ -3,7 +3,6 @@ namespace NSharpLang.Cli.Commands
 import System
 import System.Collections.Generic
 import System.IO
-import System.Text
 import NSharpLang.Cli
 
 class CleanCommand {
@@ -106,51 +105,74 @@ class CleanCommand {
     }
 
     static func DeleteDirectoryTree(directory: string) {
-        result := new DotnetRunResult(1, "", "")
-        if IsWindows() {
-            result = DotnetRunner.RunProcess("cmd", "/c rmdir /s /q " + QuoteProcessArgument(directory), null, null)
-        } else {
-            result = DotnetRunner.RunProcess("rm", "-rf " + QuoteProcessArgument(directory), null, null)
+        if !Directory.Exists(directory) {
+            return
         }
 
-        if result.ExitCode != 0 {
-            detail := (result.Stderr + result.Stdout).Trim()
-            if detail.Length == 0 {
-                detail = "directory removal process exited with code " + result.ExitCode.ToString()
-            }
+        try {
+            Directory.Delete(directory, true)
+        } catch ex: UnauthorizedAccessException {
+            ClearReadOnlyAttributes(directory)
+            Directory.Delete(directory, true)
+        } catch ex: IOException {
+            ClearReadOnlyAttributes(directory)
+            Directory.Delete(directory, true)
+        }
+    }
 
-            throw new InvalidOperationException(detail)
+    static func ClearReadOnlyAttributes(directory: string) {
+        if !Directory.Exists(directory) {
+            return
+        }
+
+        try {
+            dirInfo := new DirectoryInfo(directory)
+            if dirInfo.Attributes.HasFlag(FileAttributes.ReadOnly) {
+                dirInfo.Attributes = FileAttributes.Normal
+            }
+        // nlc:ignore NL011
+        } catch {
+            // Best effort before retry; Directory.Delete will report any remaining permission failure.
+        }
+
+        files := new string[](0)
+        try {
+            files = Directory.GetFiles(directory, "*", SearchOption.TopDirectoryOnly)
+        } catch {
+            files = new string[](0)
+        }
+
+        for file in files {
+            try {
+                fileInfo := new FileInfo(file)
+                if fileInfo.IsReadOnly {
+                    fileInfo.IsReadOnly = false
+                }
+            // nlc:ignore NL011
+            } catch {
+                // Best effort before retry.
+            }
+        }
+
+        subdirectories := new string[](0)
+        try {
+            subdirectories = Directory.GetDirectories(directory, "*", SearchOption.TopDirectoryOnly)
+        } catch {
+            subdirectories = new string[](0)
+        }
+
+        for subdirectory in subdirectories {
+            ClearReadOnlyAttributes(subdirectory)
         }
     }
 
     static func ClearNuGetCaches(): int {
-        result := DotnetRunner.Run("nuget locals all --clear", null, true, null)
+        result := DotnetRunner.RunArguments(["nuget", "locals", "all", "--clear"], null, true, null)
 
         if result.ExitCode == 0 {
             return 0
         }
 
         return CommandOutputKernels.Error(CleanCommandKernels.GetClearNuGetCachesFailedMessage((result.Stderr + result.Stdout).Trim()))
-    }
-
-    static func IsWindows(): bool {
-        osMarker := Environment.GetEnvironmentVariable("OS") ?? ""
-        return String.Compare(osMarker, "Windows_NT", StringComparison.OrdinalIgnoreCase) == 0
-    }
-
-    static func QuoteProcessArgument(value: string): string {
-        builder := new StringBuilder()
-        builder.Append('"')
-
-        for ch in value {
-            if ch == '\\' || ch == '"' {
-                builder.Append('\\')
-            }
-
-            builder.Append(ch)
-        }
-
-        builder.Append('"')
-        return builder.ToString()
     }
 }

@@ -29,7 +29,7 @@ class AuditCommand {
         csproj := csprojFiles[0]
 
         try {
-            result := DotnetRunner.Run("list \"" + csproj + "\" package --vulnerable --include-transitive --format json", projectRoot, true, null)
+            result := DotnetRunner.RunArguments(["list", csproj, "package", "--vulnerable", "--include-transitive", "--format", "json"], projectRoot, true, null)
 
             if result.ExitCode != 0 {
                 if result.Stderr.IndexOf("--vulnerable", StringComparison.Ordinal) >= 0 {

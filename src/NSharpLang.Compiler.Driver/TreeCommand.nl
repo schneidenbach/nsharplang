@@ -153,7 +153,7 @@ class TreeCommand {
             hasConfig = true
         }
 
-        result := DotnetRunner.Run("list \"" + csproj + "\" package --include-transitive --format json", projectRoot, true, null)
+        result := DotnetRunner.RunArguments(["list", csproj, "package", "--include-transitive", "--format", "json"], projectRoot, true, null)
 
         if result.ExitCode != 0 {
             detail := GetDotnetListFailureDetail(result)

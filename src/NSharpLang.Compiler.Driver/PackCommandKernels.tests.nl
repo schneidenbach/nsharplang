@@ -81,3 +81,48 @@ test "the missing-project pair is the ONLY pack pair whose two arms actually dif
     assert PackCommandKernels.GetParseFailedTextMessage("bad indent") == PackCommandKernels.GetParseFailedJsonMessage("bad indent")
     assert PackCommandKernels.GetParseFailedTextMessage("bad indent") == "Failed to parse project.yml: bad indent"
 }
+
+test "pack honors package id, readme, dependencies, and sanitizes icon entry names against path traversal" {
+    assert PackCommandKernels.GetEffectivePackageId("Custom.Id", "MyProject") == "Custom.Id"
+    assert PackCommandKernels.GetEffectivePackageId("  ", "MyProject") == "MyProject"
+    assert PackCommandKernels.GetEffectivePackageId(null, "MyProject") == "MyProject"
+
+    assert PackCommandKernels.GetIconPackageEntryName("../assets/icon.png") == "icon.png"
+    assert PackCommandKernels.GetIconPackageEntryName("..\\..\\evil\\icon.png") == "icon.png"
+    assert PackCommandKernels.GetReadmePackageEntryName("../docs/README.md") == "README.md"
+
+    deps := new System.Collections.Generic.List<NSharpLang.Compiler.Reference>()
+    dep := new NSharpLang.Compiler.Reference()
+    dep.Nuget = "Newtonsoft.Json"
+    dep.Version = "13.0.3"
+    deps.Add(dep)
+
+    nuspec := PackCommandKernels.GetNuspecText(
+        "Custom.Id",
+        "1.2.3",
+        "Author",
+        "Desc",
+        "nsharp",
+        1,
+        "MIT",
+        "https://example.com/repo",
+        "../assets/icon.png",
+        "../README.md",
+        "net10.0",
+        deps
+    )
+    assert nuspec.Contains("<id>Custom.Id</id>")
+    assert nuspec.Contains("<icon>icon.png</icon>")
+    assert !nuspec.Contains("../")
+    assert nuspec.Contains("<readme>README.md</readme>")
+    assert nuspec.Contains("<dependencies>")
+    assert nuspec.Contains("<group targetFramework=\"net10.0\">")
+    assert nuspec.Contains("<dependency id=\"Newtonsoft.Json\" version=\"13.0.3\" />")
+}
+
+test "runtime framework version truncates OS target suffixes before counting dots" {
+    assert NSharpLang.Compiler.CompilationArtifacts.GetRuntimeFrameworkVersion("net10.0-macos") == "10.0.0"
+    assert NSharpLang.Compiler.CompilationArtifacts.GetRuntimeFrameworkVersion("net10.0-windows10.0.19041.0") == "10.0.0"
+    assert NSharpLang.Compiler.CompilationArtifacts.GetRuntimeFrameworkVersion("net9.0") == "9.0.0"
+    assert NSharpLang.Compiler.CompilationArtifacts.GetRuntimeFrameworkVersion("net8") == "8.0.0"
+}

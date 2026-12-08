@@ -4,6 +4,7 @@ import System.Collections.Generic
 import System.IO
 import System.Text
 import System.Text.Json
+import NSharpLang.Compiler
 
 class PackOptionSummary {
     projectOptionValue: string?
@@ -184,12 +185,33 @@ class PackCommandKernels {
         return "lib/" + targetFramework + "/" + (Path.GetFileName(runtimeConfigPath) ?? "")
     }
 
+    static func GetEffectivePackageId(packageId: string?, projectName: string): string {
+        if HasText(packageId ?? "") {
+            return (packageId ?? "").Trim()
+        }
+
+        return projectName
+    }
+
     static func GetIconSourcePath(projectRoot: string, iconPath: string): string {
         return Path.GetFullPath(Path.Combine(projectRoot, iconPath))
     }
 
     static func GetIconPackageEntryName(iconPath: string): string {
-        return iconPath.Replace('\\', '/')
+        return SanitizeRootPackageEntryName(iconPath)
+    }
+
+    static func GetReadmeSourcePath(projectRoot: string, readmePath: string): string {
+        return Path.GetFullPath(Path.Combine(projectRoot, readmePath))
+    }
+
+    static func GetReadmePackageEntryName(readmePath: string): string {
+        return SanitizeRootPackageEntryName(readmePath)
+    }
+
+    static func SanitizeRootPackageEntryName(pathValue: string): string {
+        normalized := pathValue.Replace('\\', '/')
+        return Path.GetFileName(normalized) ?? ""
     }
 
     static func GetSymbolsPdbPath(assemblyPath: string): string? {
@@ -348,12 +370,29 @@ class PackCommandKernels {
     }
 
     static func GetNuspecText(projectName: string, version: string, packageAuthor: string, packageDescription: string, packageTags: string, packageTagsCount: int, packageLicense: string, packageRepository: string, packageIcon: string): string {
+        return GetNuspecText(projectName, version, packageAuthor, packageDescription, packageTags, packageTagsCount, packageLicense, packageRepository, packageIcon, "", "", null)
+    }
+
+    static func GetNuspecText(
+        packageId: string,
+        version: string,
+        packageAuthor: string,
+        packageDescription: string,
+        packageTags: string,
+        packageTagsCount: int,
+        packageLicense: string,
+        packageRepository: string,
+        packageIcon: string,
+        packageReadme: string,
+        targetFramework: string,
+        dependencies: IReadOnlyList<Reference>?
+    ): string {
         authors := "NSharp"
         if HasText(packageAuthor) {
             authors = packageAuthor
         }
 
-        description := projectName + " N# package"
+        description := packageId + " N# package"
         if HasText(packageDescription) {
             description = packageDescription
         }
@@ -362,7 +401,7 @@ class PackCommandKernels {
         AppendXmlDeclaration(builder)
         AppendPackageOpen(builder)
         CommandOutputKernels.AppendLine(builder, "  <metadata>")
-        AppendElement(builder, "id", projectName)
+        AppendElement(builder, "id", packageId)
         AppendElement(builder, "version", version)
         AppendElement(builder, "authors", authors)
         AppendElement(builder, "description", description)
@@ -387,8 +426,45 @@ class PackCommandKernels {
             CommandOutputKernels.AppendLine(builder, " />")
         }
 
-        if HasText(packageIcon) {
-            AppendElement(builder, "icon", packageIcon)
+        sanitizedIcon := GetIconPackageEntryName(packageIcon)
+        if HasText(sanitizedIcon) {
+            AppendElement(builder, "icon", sanitizedIcon)
+        }
+
+        sanitizedReadme := GetReadmePackageEntryName(packageReadme)
+        if HasText(sanitizedReadme) {
+            AppendElement(builder, "readme", sanitizedReadme)
+        }
+
+        if HasText(targetFramework) {
+            nugetDependencies := new List<Reference>()
+            if dependencies != null {
+                for dependency in dependencies {
+                    if dependency.Type == ReferenceType.NuGet && HasText(dependency.Nuget ?? "") {
+                        nugetDependencies.Add(dependency)
+                    }
+                }
+            }
+
+            CommandOutputKernels.AppendLine(builder, "    <dependencies>")
+            if nugetDependencies.Count == 0 {
+                builder.Append("      <group targetFramework=")
+                AppendQuoted(builder, CommandOutputKernels.XmlEscape(targetFramework))
+                CommandOutputKernels.AppendLine(builder, " />")
+            } else {
+                builder.Append("      <group targetFramework=")
+                AppendQuoted(builder, CommandOutputKernels.XmlEscape(targetFramework))
+                CommandOutputKernels.AppendLine(builder, ">")
+                for nugetDep in nugetDependencies {
+                    builder.Append("        <dependency id=")
+                    AppendQuoted(builder, CommandOutputKernels.XmlEscape(nugetDep.Nuget ?? ""))
+                    builder.Append(" version=")
+                    AppendQuoted(builder, CommandOutputKernels.XmlEscape(nugetDep.Version ?? ""))
+                    CommandOutputKernels.AppendLine(builder, " />")
+                }
+                CommandOutputKernels.AppendLine(builder, "      </group>")
+            }
+            CommandOutputKernels.AppendLine(builder, "    </dependencies>")
         }
 
         CommandOutputKernels.AppendLine(builder, "  </metadata>")

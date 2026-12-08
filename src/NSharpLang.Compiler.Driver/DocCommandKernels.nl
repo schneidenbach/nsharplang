@@ -25,11 +25,13 @@ class DocOptionSummary {
 
 class DocOpenCommand {
     FileName: string
-    Arguments: string
+    Argument: string?
+    UseShellExecute: bool
 
-    constructor(fileName: string, arguments: string) {
+    constructor(fileName: string, argument: string?, useShellExecute: bool) {
         FileName = fileName
-        Arguments = arguments
+        Argument = argument
+        UseShellExecute = useShellExecute
     }
 }
 
@@ -106,16 +108,15 @@ class DocCommandKernels {
     }
 
     static func GetOpenCommand(path: string, isMacOs: bool, isWindows: bool): DocOpenCommand {
-        quotedPath := QuoteProcessArgument(path)
         if isMacOs {
-            return new DocOpenCommand("open", quotedPath)
+            return new DocOpenCommand("open", path, false)
         }
 
         if isWindows {
-            return new DocOpenCommand("cmd", "/c start \"\" " + quotedPath)
+            return new DocOpenCommand(path, null, true)
         }
 
-        return new DocOpenCommand("xdg-open", quotedPath)
+        return new DocOpenCommand("xdg-open", path, false)
     }
 
     static func OrderSymbolsForGeneration(symbols: IReadOnlyList<SymbolResult>): List<SymbolResult> {

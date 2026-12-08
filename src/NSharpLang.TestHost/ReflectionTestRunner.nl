@@ -247,6 +247,10 @@ static class ReflectionTestRunner {
     }
 
     static func WaitForPossibleAsyncResult(result: object?, timeoutMs: int?) {
+        if result == null {
+            return
+        }
+
         task := result as Task
         if task != null {
             WaitForTask(task, timeoutMs)
@@ -255,6 +259,18 @@ static class ReflectionTestRunner {
 
         if result is ValueTask pending {
             WaitForTask(pending.AsTask(), timeoutMs)
+            return
+        }
+
+        resultType := result.GetType()
+        if resultType.IsGenericType && resultType.GetGenericTypeDefinition().FullName == "System.Threading.Tasks.ValueTask`1" {
+            asTaskMethod := resultType.GetMethod("AsTask", new Type[](0))
+            if asTaskMethod != null {
+                genericTask := asTaskMethod.Invoke(result, new object?[](0)) as Task
+                if genericTask != null {
+                    WaitForTask(genericTask, timeoutMs)
+                }
+            }
         }
     }
 

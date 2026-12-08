@@ -35,6 +35,11 @@ class CompilationArtifacts {
         }
 
         version := targetFramework.Substring(3)
+        dashIndex := version.IndexOf('-')
+        if dashIndex >= 0 {
+            version = version.Substring(0, dashIndex)
+        }
+
         if string.IsNullOrWhiteSpace(version) {
             return "9.0.0"
         }

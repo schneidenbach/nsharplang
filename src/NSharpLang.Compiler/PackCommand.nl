@@ -57,6 +57,7 @@ class PackCommand {
 
         try {
             projectName := CompilationReferenceResolverKernels.GetProjectAssemblyName(projectRoot, parsedConfig.Name)
+            packageId := PackCommandKernels.GetEffectivePackageId(parsedConfig.Package?.Id, projectName)
             effectiveVersion := PackCommandKernels.GetEffectiveVersion(versionOverride, parsedConfig.Version)
             if effectiveVersion == null {
                 if outputMode == 1 {
@@ -91,16 +92,16 @@ class PackCommand {
             packageOutputDir := PackCommandKernels.GetPackageOutputDirectory(projectRoot, configuration, outputDir)
             Directory.CreateDirectory(packageOutputDir)
 
-            packagePath := PackCommandKernels.GetPackagePath(packageOutputDir, projectName, resolvedVersion)
-            CreateNuGetPackage(projectRoot, parsedConfig, projectName, resolvedVersion, resolvedAssemblyPath, packagePath)
+            packagePath := PackCommandKernels.GetPackagePath(packageOutputDir, packageId, resolvedVersion)
+            CreateNuGetPackage(projectRoot, parsedConfig, packageId, resolvedVersion, resolvedAssemblyPath, packagePath)
 
             if includeSymbols {
-                symbolsPath := PackCommandKernels.GetSymbolsPackagePath(packageOutputDir, projectName, resolvedVersion)
-                CreateSymbolsPackage(projectName, resolvedVersion, resolvedAssemblyPath, symbolsPath)
+                symbolsPath := PackCommandKernels.GetSymbolsPackagePath(packageOutputDir, packageId, resolvedVersion)
+                CreateSymbolsPackage(packageId, resolvedVersion, resolvedAssemblyPath, symbolsPath)
             }
 
             if outputMode == 1 {
-                Console.WriteLine(PackCommandKernels.SuccessJson(projectRoot, projectName, resolvedVersion, packagePath))
+                Console.WriteLine(PackCommandKernels.SuccessJson(projectRoot, packageId, resolvedVersion, packagePath))
             } else {
                 Console.WriteLine(PackCommandKernels.GetSuccessMessage())
                 Console.WriteLine(PackCommandKernels.GetPackagePathLine(packagePath))
@@ -141,7 +142,10 @@ class PackCommand {
             packageTags.Count,
             pkg?.License ?? "",
             pkg?.Repository ?? "",
-            pkg?.Icon ?? ""
+            pkg?.Icon ?? "",
+            pkg?.Readme ?? "",
+            config.TargetFramework,
+            config.Dependencies
         )
         AddTextEntry(archive, PackCommandKernels.GetNuspecEntryName(projectName), nuspecText)
         archive.CreateEntryFromFile(assemblyPath, PackCommandKernels.GetPackageAssemblyEntryPath(config.TargetFramework, assemblyPath))
@@ -158,8 +162,18 @@ class PackCommand {
         icon := pkg?.Icon ?? ""
         if !string.IsNullOrWhiteSpace(icon) {
             iconPath := PackCommandKernels.GetIconSourcePath(projectRoot, icon)
-            if File.Exists(iconPath) {
-                archive.CreateEntryFromFile(iconPath, PackCommandKernels.GetIconPackageEntryName(icon))
+            iconEntryName := PackCommandKernels.GetIconPackageEntryName(icon)
+            if File.Exists(iconPath) && !string.IsNullOrWhiteSpace(iconEntryName) {
+                archive.CreateEntryFromFile(iconPath, iconEntryName)
+            }
+        }
+
+        readme := pkg?.Readme ?? ""
+        if !string.IsNullOrWhiteSpace(readme) {
+            readmePath := PackCommandKernels.GetReadmeSourcePath(projectRoot, readme)
+            readmeEntryName := PackCommandKernels.GetReadmePackageEntryName(readme)
+            if File.Exists(readmePath) && !string.IsNullOrWhiteSpace(readmeEntryName) {
+                archive.CreateEntryFromFile(readmePath, readmeEntryName)
             }
         }
     }
@@ -181,7 +195,7 @@ class PackCommand {
 
     static func AddTextEntry(archive: ZipArchive, entryName: string, contents: string) {
         entry := archive.CreateEntry(entryName)
-        using writer := new StreamWriter(entry.Open(), Encoding.UTF8)
+        using writer := new StreamWriter(entry.Open(), new UTF8Encoding(false))
         writer.Write(contents)
     }
 }

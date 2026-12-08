@@ -2,6 +2,7 @@ namespace NSharpLang.Cli.Commands
 
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import NSharpLang.Compiler.CodeIntelligence
 
@@ -106,7 +107,23 @@ class DocCommand {
         command := DocCommandKernels.GetOpenCommand(path, OperatingSystem.IsMacOS(), OperatingSystem.IsWindows())
 
         try {
-            result := DotnetRunner.RunProcess(command.FileName, command.Arguments)
+            if command.UseShellExecute {
+                psi := new ProcessStartInfo { FileName: command.FileName, UseShellExecute: true }
+                process := new Process { StartInfo: psi }
+                try {
+                    process.Start()
+                    return true
+                } finally {
+                    process.Dispose()
+                }
+            }
+
+            openArgs := new string[](0)
+            if command.Argument != null {
+                openArgs = [command.Argument ?? ""]
+            }
+
+            result := DotnetRunner.RunProcessArguments(command.FileName, openArgs)
             if result.ExitCode == 0 {
                 return true
             }

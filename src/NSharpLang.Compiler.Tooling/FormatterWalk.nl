@@ -1027,6 +1027,10 @@ class FormatterWalk {
             if initializer != null {
                 initializerDeclaration := initializer as VariableDeclarationStatement
                 if initializerDeclaration != null {
+                    if initializerDeclaration.Type != null {
+                        builder.Append("let ")
+                    }
+
                     builder.Append(initializerDeclaration.Name)
                     if initializerDeclaration.Type != null {
                         builder.Append(": ")
@@ -1337,14 +1341,23 @@ class FormatterWalk {
 
         switchStatement := statement as SwitchStatement
         if switchStatement != null {
+            tracker := state
             state.Indent(builder)
             builder.Append("switch ")
             FormatExpression(switchStatement.Value, builder)
             builder.AppendLine(" {")
+            if switchStatement.Line > 0 {
+                tracker.LastEmittedSourceLine = switchStatement.Line
+            }
+
             state.Push()
             caseIndex := 0
             while caseIndex < switchStatement.Cases.Count {
                 caseClause := switchStatement.Cases[caseIndex]
+                if caseClause.Line > 0 {
+                    state.EmitCommentsBefore(caseClause.Line, builder)
+                }
+
                 state.Indent(builder)
                 casePattern := caseClause.Pattern
                 // THE LABEL IS AN ARROW, NOT A C# COLON. The grammar demands `=>` after every
@@ -1361,17 +1374,38 @@ class FormatterWalk {
                     builder.AppendLine("default => {")
                 }
 
+                if caseClause.Line > 0 {
+                    tracker.LastEmittedSourceLine = caseClause.Line
+                }
+
                 state.Push()
                 caseStatementIndex := 0
                 while caseStatementIndex < caseClause.Statements.Count {
-                    FormatStatement(caseClause.Statements[caseStatementIndex], builder)
+                    caseStatement := caseClause.Statements[caseStatementIndex]
+                    if caseStatement.Line > 0 {
+                        state.EmitCommentsBefore(caseStatement.Line, builder)
+                        if caseStatementIndex > 0 && state.HasBlankLineBefore(caseStatement.Line) {
+                            builder.AppendLine()
+                        }
+                    }
+
+                    FormatStatement(caseStatement, builder)
+                    if caseStatement.EndLine > 0 {
+                        tracker.LastEmittedSourceLine = caseStatement.EndLine
+                    }
+
                     caseStatementIndex = caseStatementIndex + 1
                 }
 
                 state.Pop()
                 state.Indent(builder)
                 builder.AppendLine("}")
+                state.AccountForEmittedBlankLine()
                 caseIndex = caseIndex + 1
+            }
+
+            if switchStatement.EndLine > switchStatement.Line {
+                state.EmitCommentsBefore(switchStatement.EndLine, builder)
             }
 
             state.Pop()
@@ -1622,6 +1656,14 @@ class FormatterWalk {
                 builder.Append(OperatorFacts.GetRequiredUnaryText(unary.Operator))
             } else {
                 builder.Append(OperatorFacts.GetRequiredUnaryText(unary.Operator))
+                // Prevent consecutive `-` unary operators (`- -b` or `- --b`) from merging into `--b`.
+                if unary.Operator == UnaryOperator.Negate {
+                    innerUnary := unary.Operand as UnaryExpression
+                    if innerUnary != null && (innerUnary.Operator == UnaryOperator.Negate || innerUnary.Operator == UnaryOperator.PreDecrement) {
+                        builder.Append(" ")
+                    }
+                }
+
                 FormatExpression(unary.Operand, builder)
             }
 
@@ -1918,13 +1960,25 @@ class FormatterWalk {
 
         matchExpression := expression as MatchExpression
         if matchExpression != null {
+            tracker := state
             builder.Append("match ")
             FormatExpression(matchExpression.Value, builder)
             builder.AppendLine(" {")
+            if matchExpression.Line > 0 {
+                tracker.LastEmittedSourceLine = matchExpression.Line
+            }
+
             state.Push()
             matchIndex := 0
             while matchIndex < matchExpression.Cases.Count {
                 matchCase := matchExpression.Cases[matchIndex]
+                if matchCase.Pattern.Line > 0 {
+                    state.EmitCommentsBefore(matchCase.Pattern.Line, builder)
+                    if matchIndex > 0 && state.HasBlankLineBefore(matchCase.Pattern.Line) {
+                        builder.AppendLine()
+                    }
+                }
+
                 state.Indent(builder)
                 FormatPattern(matchCase.Pattern, builder)
                 if matchCase.Guard != null {
@@ -1941,7 +1995,17 @@ class FormatterWalk {
                 }
 
                 builder.AppendLine()
+                if matchCase.Expression.EndLine > 0 {
+                    tracker.LastEmittedSourceLine = matchCase.Expression.EndLine
+                } else if matchCase.Pattern.Line > 0 {
+                    tracker.LastEmittedSourceLine = matchCase.Pattern.Line
+                }
+
                 matchIndex = matchIndex + 1
+            }
+
+            if matchExpression.EndLine > matchExpression.Line {
+                state.EmitCommentsBefore(matchExpression.EndLine, builder)
             }
 
             state.Pop()

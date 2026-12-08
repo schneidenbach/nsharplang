@@ -267,6 +267,8 @@ class MultiFileCompiler {
     // emitted, so the units, models, index and systems report are empty. A caller that needs those
     // (a perf report, a query) leaves `IncrementalBuild` off.
     WasUpToDate: bool => _wasUpToDate
+    CheckStampPath: string? => _checkStampPath
+    CheckStampKey: string => _checkStampKey
 
     // Reads a persisted check result before any source is parsed. The stamp uses the same input
     // capture, checksum and atomic replacement as the build stamp; the output-mode and check
@@ -286,10 +288,11 @@ class MultiFileCompiler {
         _wasUpToDate = false
 
         cachedStamp := IncrementalBuildStamp.TryReadCheckStampForReuse(path, key)
+        exactMatch := cachedStamp != null
         if cachedStamp == null {
             cachedStamp = IncrementalBuildStamp.TryReadCheckStampForAnalysisReuse(path, analysisReuseKey)
         }
-        if cachedStamp != null && cachedStamp.IsCurrent() {
+        if exactMatch && cachedStamp != null && cachedStamp.IsCurrent() {
             _checkStampEntries = cachedStamp.Entries
             _wasUpToDate = true
             return new IncrementalCheckResult(
@@ -2146,7 +2149,6 @@ class MultiFileCompiler {
             return
         }
 
-        analyzerWasNew := state.MetadataEntries.Count == 0
         state.Files.Clear()
         for pending in _pendingRecords {
             state.Files[pending.Key] = pending.Value
@@ -2157,16 +2159,37 @@ class MultiFileCompiler {
         state.LastWasFull = reusedFiles == 0
         state.LastProjectBindings = _projectBindings
         analyzer := _sharedAnalyzerValue
-        if analyzer != null && analyzerWasNew {
+        if analyzer != null {
             capture := new IncrementalBuildInputCapture()
             capture.CaptureMetadataInputs(analyzer.MetadataInputAssemblyPaths(), analyzer.MetadataSearchDirectories())
-            state.MetadataEntries.AddRange(capture.Entries)
-        }
-        if analyzer != null {
+            MergeMetadataEntries(state.MetadataEntries, capture.Entries)
             // The invocation owns a new analyzer until every file analysis has completed. The state
             // retains it from this point; command-level cleanup still releases it if emission
             // validation or result rendering subsequently fails.
             state.RetainedAnalyzer = analyzer
+        }
+    }
+
+    private static func MergeMetadataEntries(existing: List<IncrementalInputEntry>, captured: List<IncrementalInputEntry>): void {
+        if captured.Count == 0 {
+            return
+        }
+
+        if existing.Count == 0 {
+            existing.AddRange(captured)
+            return
+        }
+
+        seen := new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        for entry in existing {
+            seen.Add(entry.Kind.ToString() + "|" + entry.Path)
+        }
+
+        for entry in captured {
+            key := entry.Kind.ToString() + "|" + entry.Path
+            if seen.Add(key) {
+                existing.Add(entry)
+            }
         }
     }
 

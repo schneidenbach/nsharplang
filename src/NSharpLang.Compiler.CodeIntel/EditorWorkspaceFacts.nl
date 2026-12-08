@@ -75,12 +75,12 @@ class EditorWorkspaceFacts {
             return uri
         }
 
-        path := uri.Substring(7)
-        if Path.DirectorySeparatorChar == '\\' && path.Length > 2 && path[0] == '/' && path[2] == ':' {
+        path := Uri.UnescapeDataString(uri.Substring(7))
+        if path.Length > 2 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == ':' && (path.Length == 3 || path[3] == '/' || path[3] == '\\') {
             path = path.Substring(1)
         }
 
-        return Uri.UnescapeDataString(path)
+        return path
     }
 
     // THE `file://` URI FOR A PATH. `System.Uri` writes it, so the escaping is the framework's and

@@ -98,6 +98,13 @@ class IncrementalBuildStamp {
         return Path.Combine(directory, assemblyName + ".check.stamp")
     }
 
+    // One aggregate check-result slot for a multi-project workspace, kept under the workspace root
+    // so it never collides with or overwrites any member project's individual `.check.stamp`.
+    static func WorkspaceCheckPathFor(workspaceRoot: string): string {
+        directory := Path.Combine(Path.GetFullPath(workspaceRoot), "obj", "nlc")
+        return Path.Combine(directory, "workspace.check.stamp")
+    }
+
     static func IsInsideProject(projectRoot: string, outputPath: string): bool {
         root := Path.GetFullPath(projectRoot)
         if !root.EndsWith(Path.DirectorySeparatorChar.ToString()) {

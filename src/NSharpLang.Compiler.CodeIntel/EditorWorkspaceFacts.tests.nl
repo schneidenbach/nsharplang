@@ -306,6 +306,7 @@ test "EditorWorkspaceFacts turns a file:// URI back into the path it names" {
     assert EditorWorkspaceFacts.UriToFilePath("file:///tmp/a.nl") == "/tmp/a.nl"
     assert EditorWorkspaceFacts.UriToFilePath("file:///tmp/a%20b.nl") == "/tmp/a b.nl"
     assert EditorWorkspaceFacts.UriToFilePath("file:///tmp/%23hash.nl") == "/tmp/#hash.nl"
+    assert EditorWorkspaceFacts.UriToFilePath("file:///c%3A/foo/bar.nl") == "c:/foo/bar.nl"
 }
 
 // A BUFFER WITH NO URI IS STILL FINDABLE. The editor hands this owner plain paths too, and a name

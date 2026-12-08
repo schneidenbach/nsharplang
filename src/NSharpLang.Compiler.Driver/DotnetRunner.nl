@@ -24,6 +24,10 @@ class DotnetRunner {
         return RunProcessCore("dotnet", arguments, workingDirectory, captureOutput, timeout)
     }
 
+    static func RunArguments(arguments: string[], workingDirectory: string? = null, captureOutput: bool = true, timeout: TimeSpan? = null): DotnetRunResult {
+        return RunProcessArgumentsCore("dotnet", arguments, workingDirectory, captureOutput, timeout)
+    }
+
     // A program that inherits the console runs where the console IS: when a workspace server is
     // executing this command, the client process owns the user's terminal, so the client starts it.
     static func RunPassthrough(arguments: string[], workingDirectory: string? = null): int {
@@ -59,8 +63,25 @@ class DotnetRunner {
         return RunProcessCore(fileName, arguments, workingDirectory, true, timeout)
     }
 
+    static func RunProcessArguments(fileName: string, arguments: string[]): DotnetRunResult {
+        return RunProcessArgumentsCore(fileName, arguments, null, true, null)
+    }
+
+    static func RunProcessArguments(fileName: string, arguments: string[], workingDirectory: string? = null, timeout: TimeSpan? = null): DotnetRunResult {
+        return RunProcessArgumentsCore(fileName, arguments, workingDirectory, true, timeout)
+    }
+
     static func RunProcessCore(fileName: string, arguments: string, workingDirectory: string?, captureOutput: bool, timeout: TimeSpan?): DotnetRunResult {
         psi := BuildPsi(fileName, arguments, workingDirectory)
+        return RunProcessWithPsi(psi, fileName + " " + arguments, captureOutput, timeout)
+    }
+
+    static func RunProcessArgumentsCore(fileName: string, arguments: string[], workingDirectory: string?, captureOutput: bool, timeout: TimeSpan?): DotnetRunResult {
+        psi := BuildPsiWithArguments(fileName, arguments, workingDirectory)
+        return RunProcessWithPsi(psi, fileName + " " + string.Join(" ", arguments), captureOutput, timeout)
+    }
+
+    static func RunProcessWithPsi(psi: ProcessStartInfo, displayCommand: string, captureOutput: bool, timeout: TimeSpan?): DotnetRunResult {
         psi.RedirectStandardOutput = captureOutput
         psi.RedirectStandardError = captureOutput
         psi.UseShellExecute = false
@@ -96,7 +117,7 @@ class DotnetRunner {
             }
 
             process.Dispose()
-            throw new TimeoutException($"Process '{fileName} {arguments}' did not complete within {effectiveTimeout}.", killFailure)
+            throw new TimeoutException($"Process '{displayCommand}' did not complete within {effectiveTimeout}.", killFailure)
         }
 
         process.WaitForExit()

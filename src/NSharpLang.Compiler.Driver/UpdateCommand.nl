@@ -96,19 +96,23 @@ class UpdateCommand {
         i := 0
         while i < lines.Length {
             trimmed := lines[i].Trim()
-            shorthandNeedle := packageName + "@"
 
-            if trimmed.StartsWith("- ", StringComparison.Ordinal) && ContainsIgnoreCase(trimmed, shorthandNeedle) {
+            if IsShorthandPackageLine(trimmed, packageName) {
                 atIndex := lines[i].IndexOf('@')
                 if atIndex > 0 {
-                    lines[i] = lines[i].Substring(0, atIndex + 1) + latest
+                    afterAt := lines[i].Substring(atIndex + 1)
+                    quoteSuffix := ""
+                    trimmedAfter := afterAt.TrimEnd()
+                    if trimmedAfter.Length > 0 && (trimmedAfter[trimmedAfter.Length - 1] == '"' || trimmedAfter[trimmedAfter.Length - 1] == '\'') {
+                        quoteSuffix = trimmedAfter[trimmedAfter.Length - 1].ToString()
+                    }
+                    lines[i] = lines[i].Substring(0, atIndex + 1) + latest + quoteSuffix
                 }
 
                 return
             }
 
-            mappingNeedle := "nuget: " + packageName
-            if ContainsIgnoreCase(trimmed, mappingNeedle) {
+            if IsNuGetMappingPackageLine(trimmed, packageName) {
                 j := i + 1
                 limit := i + 3
                 while j < lines.Length && j <= limit {
@@ -131,6 +135,70 @@ class UpdateCommand {
 
             i = i + 1
         }
+    }
+
+    static func IsShorthandPackageLine(trimmed: string, packageName: string): bool {
+        if !trimmed.StartsWith("- ", StringComparison.Ordinal) {
+            return false
+        }
+
+        entry := trimmed.Substring(2).TrimStart()
+        entry = StripInlineComment(entry).Trim()
+        entry = UnquoteYamlScalar(entry)
+        atIndex := entry.IndexOf('@')
+        if atIndex <= 0 {
+            return false
+        }
+
+        candidate := entry.Substring(0, atIndex).Trim()
+        return String.Compare(candidate, packageName, StringComparison.OrdinalIgnoreCase) == 0
+    }
+
+    static func IsNuGetMappingPackageLine(trimmed: string, packageName: string): bool {
+        entry := trimmed
+        if entry.StartsWith("- ", StringComparison.Ordinal) {
+            entry = entry.Substring(2).TrimStart()
+        }
+
+        if entry.Length < 6 || String.Compare(entry, 0, "nuget:", 0, 6, StringComparison.OrdinalIgnoreCase) != 0 {
+            return false
+        }
+
+        remainder := entry.Substring(6).Trim()
+        remainder = StripInlineComment(remainder).Trim()
+        remainder = UnquoteYamlScalar(remainder)
+        return String.Compare(remainder, packageName, StringComparison.OrdinalIgnoreCase) == 0
+    }
+
+    static func StripInlineComment(text: string): string {
+        inSingle := false
+        inDouble := false
+        i := 0
+        while i < text.Length {
+            ch := text[i]
+            if ch == '\'' && !inDouble {
+                inSingle = !inSingle
+            } else if ch == '"' && !inSingle {
+                inDouble = !inDouble
+            } else if ch == '#' && !inSingle && !inDouble {
+                if i == 0 || char.IsWhiteSpace(text[i - 1]) {
+                    return text.Substring(0, i)
+                }
+            }
+            i = i + 1
+        }
+        return text
+    }
+
+    static func UnquoteYamlScalar(text: string): string {
+        if text.Length >= 2 {
+            first := text[0]
+            last := text[text.Length - 1]
+            if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+                return text.Substring(1, text.Length - 2).Trim()
+            }
+        }
+        return text
     }
 
     static func ContainsIgnoreCase(text: string, value: string): bool {

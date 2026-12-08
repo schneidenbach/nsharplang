@@ -187,12 +187,20 @@ class AddCommand {
 
     static func ResolveLatestVersion(packageName: string, includePrerelease: bool = false): string? {
         try {
-            searchArgs := "package search " + packageName + " --exact-match --take 1 --format json"
+            searchArgs := new List<string>()
+            searchArgs.Add("package")
+            searchArgs.Add("search")
+            searchArgs.Add(packageName)
+            searchArgs.Add("--exact-match")
+            searchArgs.Add("--take")
+            searchArgs.Add("1")
+            searchArgs.Add("--format")
+            searchArgs.Add("json")
             if includePrerelease {
-                searchArgs = searchArgs + " --prerelease"
+                searchArgs.Add("--prerelease")
             }
 
-            result := DotnetRunner.Run(searchArgs, null, true, null)
+            result := DotnetRunner.RunArguments(searchArgs.ToArray(), null, true, null)
 
             if result.ExitCode == 0 && result.Stdout.Length > 0 {
                 document := JsonDocument.Parse(result.Stdout)

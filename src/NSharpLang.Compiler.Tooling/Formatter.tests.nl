@@ -208,7 +208,7 @@ test "a record with no members STILL writes its braces, because the grammar requ
 
 test "an indexer with NEITHER accessor still writes its braces" {
     indexer := new IndexerDeclaration(FmtOneParameter("i", "int"), FmtType("string"), null, null, Modifiers.None, FmtNoAttributes(), 1, 1)
-    assert FmtRender(indexer) == "this[i: int]: string {|}|"
+    assert FmtRender(indexer) == "func this[i: int]: string {|}|"
 }
 
 test "a property with NEITHER accessor writes NO braces at all — the opposite rule" {
@@ -236,7 +236,7 @@ test "a property with only a setter writes the set block and no get block" {
 
 test "an indexer with only a getter writes the get block and no set block" {
     getOnly := new IndexerDeclaration(FmtOneParameter("i", "int"), FmtType("string"), FmtEmptyBlock(), null, Modifiers.None, FmtNoAttributes(), 1, 1)
-    assert FmtRender(getOnly) == "this[i: int]: string {|    get {|    }|}|"
+    assert FmtRender(getOnly) == "func this[i: int]: string {|    get {|    }|}|"
 }
 
 // ---- (c) the empty primary constructor list -----------------------------------------------------
@@ -777,4 +777,31 @@ test "a source blank line between a comment and an attribute is still preserved"
     unit := FmtUnit(FmtMembers(FmtField("a", "int", 1), marked))
     formatter := FmtFormatter()
     assert FmtShowText(formatter.Format(unit, FmtComments("// note", 3))) == "a: int||// note||[Marker]|b: int|"
+}
+
+test "indexer, typed C-style for, double unary minus, and soa record comments round-trip through FormatSafe" {
+    indexerSource := "class Grid {\n    func this[i: int]: int {\n        get {\n            return i\n        }\n    }\n}\n"
+    idxLexer := new Lexer(indexerSource, "idx.nl")
+    idxLexer.Tokenize()
+    idxParse := NSharpLang.Compiler.Columnar.ColumnarParserRecovery.ParseFileAst(indexerSource, "idx.nl")
+    idxResult := new Formatter(null).FormatSafe(indexerSource, must idxParse.CompilationUnit, idxLexer.Comments, "idx.nl")
+    assert idxResult.Success
+    assert idxResult.Text.Contains("func this[i: int]: int")
+
+    forSource := "func Count(): int {\n    total := 0\n    for let i: int = 0; i < 5; i++ {\n        total = total + i\n    }\n    return total\n}\n"
+    forLexer := new Lexer(forSource, "for.nl")
+    forLexer.Tokenize()
+    forParse := NSharpLang.Compiler.Columnar.ColumnarParserRecovery.ParseFileAst(forSource, "for.nl")
+    forResult := new Formatter(null).FormatSafe(forSource, must forParse.CompilationUnit, forLexer.Comments, "for.nl")
+    assert forResult.Success
+    assert forResult.Text.Contains("for let i: int = 0; i < 5; i++")
+
+    soaSource := "soa record Particle {\n    // position x\n    X: float\n    // position y\n    Y: float\n}\n"
+    soaLexer := new Lexer(soaSource, "soa.nl")
+    soaLexer.Tokenize()
+    soaParse := NSharpLang.Compiler.Columnar.ColumnarParserRecovery.ParseFileAst(soaSource, "soa.nl")
+    soaResult := new Formatter(null).FormatSafe(soaSource, must soaParse.CompilationUnit, soaLexer.Comments, "soa.nl")
+    assert soaResult.Success
+    assert soaResult.Text.IndexOf("// position x") < soaResult.Text.IndexOf("X: float")
+    assert soaResult.Text.IndexOf("// position y") < soaResult.Text.IndexOf("Y: float")
 }
