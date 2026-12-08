@@ -624,27 +624,8 @@ class ColumnarIteratorPlanner {
 
         suspensionStarts := new List<int>()
         awaitExpressionEnds := new List<int>()
-        hasClosure := false
-        nodeIndex := 0
-        while nodeIndex < nodes.Kinds.Length {
-            kind := nodes.Kind(nodeIndex)
-            if kind == ColumnarExpressionNodeKind.AwaitExpression {
-                start := nodes.SpanStart(nodeIndex)
-                length := nodes.SpanLength(nodeIndex)
-                if start >= 0 && length >= 0 {
-                    awaitExpressionEnds.Add(start + length)
-                }
-            } else if kind == ColumnarStatementNodeKind.AwaitForeachStatement || kind == ColumnarStatementNodeKind.AwaitUsingStatement {
-                start := nodes.SpanStart(nodeIndex)
-                if start >= 0 {
-                    suspensionStarts.Add(start)
-                }
-            }
-            if ColumnarLambdaNodeFacts.IsLambda(kind) || kind == ColumnarStatementNodeKind.LocalFunctionDeclaration {
-                hasClosure = true
-            }
-            nodeIndex += 1
-        }
+        maxUseStarts := new Dictionary<string, int>(StringComparer.Ordinal)
+        hasClosure := CollectAsyncLivenessFacts(nodes, source, -1, suspensionStarts, awaitExpressionEnds, maxUseStarts)
         suspensionStarts.Sort()
         awaitExpressionEnds.Sort()
 
@@ -662,17 +643,11 @@ class ColumnarIteratorPlanner {
             // that declares a closure preserves the shared storage those separately planned bodies
             // need, without making the liveness walk guess at closure references by source text.
             isLiveAcrossSuspension := hasClosure
-            nodeIndex = 0
-            while nodeIndex < nodes.Kinds.Length && !isLiveAcrossSuspension {
-                if nodes.Kind(nodeIndex) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ValueStart(nodeIndex) >= 0 && nodes.Text(source, nodeIndex) == localName {
-                    useStart := nodes.SpanStart(nodeIndex)
-                    if useStart > declarationEnd {
-                        if !isLiveAcrossSuspension && HasSuspensionBetween(suspensionStarts, awaitExpressionEnds, declarationEnd, useStart) {
-                            isLiveAcrossSuspension = true
-                        }
-                    }
+            maxUseStart := -1
+            if !isLiveAcrossSuspension && maxUseStarts.TryGetValue(localName, out maxUseStart) && maxUseStart > declarationEnd {
+                if HasSuspensionBetween(suspensionStarts, awaitExpressionEnds, declarationEnd, maxUseStart) {
+                    isLiveAcrossSuspension = true
                 }
-                nodeIndex += 1
             }
 
             if !isLiveAcrossSuspension {
@@ -681,6 +656,74 @@ class ColumnarIteratorPlanner {
             }
             localIndex += 1
         }
+    }
+
+    static func CollectAsyncLivenessFacts(
+        nodes: ColumnarNodeTable,
+        source: string,
+        sourceOffsetBase: int,
+        suspensionStarts: List<int>,
+        awaitExpressionEnds: List<int>,
+        maxUseStarts: Dictionary<string, int>
+    ): bool {
+        hasClosure := false
+        nodeIndex := 0
+        while nodeIndex < nodes.Kinds.Length {
+            kind := nodes.Kind(nodeIndex)
+            if kind == ColumnarExpressionNodeKind.AwaitExpression {
+                start := nodes.SpanStart(nodeIndex)
+                length := nodes.SpanLength(nodeIndex)
+                if start >= 0 && length >= 0 {
+                    awaitEnd := start + length
+                    if sourceOffsetBase >= 0 {
+                        awaitEnd = sourceOffsetBase + awaitEnd
+                    }
+                    awaitExpressionEnds.Add(awaitEnd)
+                }
+            } else if kind == ColumnarStatementNodeKind.AwaitForeachStatement || kind == ColumnarStatementNodeKind.AwaitUsingStatement {
+                start := nodes.SpanStart(nodeIndex)
+                if start >= 0 {
+                    suspensionStarts.Add(sourceOffsetBase >= 0 ? sourceOffsetBase + start : start)
+                }
+            }
+            if ColumnarLambdaNodeFacts.IsLambda(kind) || kind == ColumnarStatementNodeKind.LocalFunctionDeclaration {
+                hasClosure = true
+            }
+            if kind == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ValueStart(nodeIndex) >= 0 {
+                useStart := nodes.SpanStart(nodeIndex)
+                if sourceOffsetBase >= 0 && useStart >= 0 {
+                    useStart = sourceOffsetBase + useStart
+                }
+                name := nodes.Text(source, nodeIndex)
+                existing := -1
+                if !maxUseStarts.TryGetValue(name, out existing) || useStart > existing {
+                    maxUseStarts[name] = useStart
+                }
+            } else if kind == ColumnarExpressionNodeKind.StringLiteralExpression {
+                valueStart := nodes.ValueStart(nodeIndex)
+                valueLength := nodes.ValueLengths[nodeIndex]
+                if valueStart >= 0 && valueLength > 1 && valueStart + valueLength <= source.Length && source[valueStart] == '$' {
+                    literal := ""
+                    parts := new List<ColumnarInterpolationPart>()
+                    holeNodes := new ColumnarNodeTable[](0)
+                    holeSources := new string[](0)
+                    holeRoots := new int[](0)
+                    holeSourceOffsets := new int[](0)
+                    if TryParseInterpolatedExpression(nodes, source, nodeIndex, out literal, out parts, out holeNodes, out holeSources, out holeRoots, out holeSourceOffsets) {
+                        hole := 0
+                        parentOffset := sourceOffsetBase >= 0 ? sourceOffsetBase + valueStart : valueStart
+                        while hole < holeNodes.Length {
+                            if CollectAsyncLivenessFacts(holeNodes[hole], holeSources[hole], parentOffset + holeSourceOffsets[hole], suspensionStarts, awaitExpressionEnds, maxUseStarts) {
+                                hasClosure = true
+                            }
+                            hole += 1
+                        }
+                    }
+                }
+            }
+            nodeIndex += 1
+        }
+        return hasClosure
     }
 
     static func IsUsingResourceName(nodes: ColumnarNodeTable, source: string, name: string): bool {
