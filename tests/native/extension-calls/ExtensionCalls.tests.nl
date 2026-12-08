@@ -512,12 +512,11 @@ func main() {
     )
 }
 
-// A write through a captured VALUE writes the variable itself, which a snapshot capture would miss;
-// that shape still declines rather than emitting a stale copy.
-test "a contextual capture with a member-rooted structural write through a value declines" {
-    compilation := CompileNamedExtensionCallFixture(
+// A write through a captured VALUE (`cell.Value = 99`) mutates the variable itself; #296 lifts
+// captured structs that are changed in place into a shared StrongBox<T>, so the lambda reads 99.
+test "a contextual capture with a member-rooted structural write through a value reads the written value" {
+    AssertGenericCallProgram(
         "StructuralCaptureWriteProject",
-        "exe",
         """
 struct Cell {
     Value: int
@@ -529,13 +528,9 @@ func main() {
     cell.Value = 99
     print read()
 }
-"""
+""",
+        "99"
     )
-    try {
-        assert !compilation.Succeeded, compilation.Diagnostics
-    } finally {
-        CleanupExtensionCompilation(compilation)
-    }
 }
 
 // Canonical reference-coercion integration assertions formerly lived in
