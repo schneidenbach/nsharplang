@@ -918,25 +918,6 @@ class AnalyzerDefiniteAssignment {
 
             return
         }
-
-        matchExpr := expr as MatchExpression
-        if matchExpr != null {
-            AnalyzeExpression(matchExpr.Value, state)
-            beforeMatch := CopyNames(state.Assigned)
-            for matchCase in matchExpr.Cases {
-                state.Assigned.Clear()
-                state.Assigned.UnionWith(beforeMatch)
-                if matchCase.Guard != null {
-                    AnalyzeExpression(matchCase.Guard, state)
-                }
-
-                AnalyzeExpression(matchCase.Expression, state)
-            }
-
-            state.Assigned.Clear()
-            state.Assigned.UnionWith(beforeMatch)
-            return
-        }
     }
     // nameof does not read the value of its operand.
     //
