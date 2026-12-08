@@ -623,7 +623,7 @@ func ParseDeclarationExpressionBodyEndCore(source: string, tokens: ParserDeclara
     argStack := new ParserArgumentStack(new int[](declarationCapacity))
     nodes := new ParserExpressionNodeTable(new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity))
     children := new ParserChildIndexTable(new int[](declarationCapacity))
-    st := new ParserState(arrowIndex + 1, 0, 0, 0, 0, 0)
+    st := new ParserState(arrowIndex + 1, 0, 0, 0, 0, 0, source)
     // The scan admits exactly what the body parser admits, `=> throw <exception>` included: the two
     // readings of where a member ENDS must agree, and a scan that stopped at the `throw` would shift
     // every member after it.

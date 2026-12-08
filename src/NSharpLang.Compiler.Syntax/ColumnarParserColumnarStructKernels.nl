@@ -355,7 +355,7 @@ func BuildColumnarStaticInitializerBodyCore(source: string, tokens: ColumnarStru
             return -1
         }
 
-        expressionState := new ParserState(initToken, nodeCursor, childCursor, 0, 0, 0)
+        expressionState := new ParserState(initToken, nodeCursor, childCursor, 0, 0, 0, source)
         valueRoot := ParseLambdaOrAssignmentExpressionNode(expressionTokens, tokens.Count, expressionState, expressionStack, expressionNodes, expressionChildren, 0)
         if valueRoot < 0 || expressionState.Pos <= initToken {
             return -1
@@ -968,16 +968,6 @@ func ColumnarStructMethodMemberNamesSupported(source: string, tokens: ColumnarSt
             }
 
             f = f + 1
-        }
-
-        j := i + 1
-        while j < methodCount {
-            otherMethodName := ColumnarStructMethodMemberNameText(source, tokens, outputs.MethodFuncIndices[j])
-            if otherMethodName == "" {
-                return 0
-            }
-
-            j = j + 1
         }
 
         i = i + 1

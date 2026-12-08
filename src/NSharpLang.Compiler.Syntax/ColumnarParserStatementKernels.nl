@@ -915,7 +915,7 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
         returnEnd := tokens.Starts[start] + tokens.ValueLengths[start]
         st.Pos = start + 1
 
-        if st.Pos < count && tokens.Kinds[st.Pos] != 130 && tokens.Kinds[st.Pos] != 135 && tokens.Kinds[st.Pos] != 136 {
+        if st.Pos < count && tokens.Kinds[st.Pos] != 130 && tokens.Kinds[st.Pos] != 133 && tokens.Kinds[st.Pos] != 135 && !ParserTokenBeginsLine(tokens, st.Pos) {
             // THE LAMBDA LEVEL, not the assignment one: `return x => …` and `return async () => …`
             // are a delegate-returning function's ordinary body, and the lambda level falls through to
             // assignment for everything that is not one.
@@ -947,7 +947,7 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
             return EmitExpressionNode(st, nodes, 72, -1, 0, -1, 0, yieldStart, breakEnd - yieldStart)
         }
 
-        if st.Pos >= count || tokens.Kinds[st.Pos] == 130 || tokens.Kinds[st.Pos] == 135 || tokens.Kinds[st.Pos] == 136 {
+        if st.Pos >= count || tokens.Kinds[st.Pos] == 130 || tokens.Kinds[st.Pos] == 135 {
             return -1
         }
 
@@ -976,7 +976,7 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
     if kind == 37 {
         throwStart := tokens.Starts[start]
         st.Pos = start + 1
-        if st.Pos >= count || tokens.Kinds[st.Pos] == 130 || tokens.Kinds[st.Pos] == 135 || tokens.Kinds[st.Pos] == 136 {
+        if st.Pos >= count || tokens.Kinds[st.Pos] == 130 || tokens.Kinds[st.Pos] == 133 || tokens.Kinds[st.Pos] == 135 || ParserTokenBeginsLine(tokens, st.Pos) {
             throwKeywordEnd := tokens.Starts[start] + tokens.ValueLengths[start]
             return EmitExpressionNode(st, nodes, 48, -1, 0, -1, 0, throwStart, throwKeywordEnd - throwStart)
         }
@@ -997,7 +997,7 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
     if kind == 52 {
         printStart := tokens.Starts[start]
         st.Pos = start + 1
-        if st.Pos >= count || tokens.Kinds[st.Pos] == 130 || tokens.Kinds[st.Pos] == 135 || tokens.Kinds[st.Pos] == 136 {
+        if st.Pos >= count || tokens.Kinds[st.Pos] == 130 || tokens.Kinds[st.Pos] == 135 {
             return -1
         }
 
@@ -1020,7 +1020,7 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
     if kind == 74 {
         assertStart := tokens.Starts[start]
         st.Pos = start + 1
-        if st.Pos >= count || tokens.Kinds[st.Pos] == 130 || tokens.Kinds[st.Pos] == 135 || tokens.Kinds[st.Pos] == 136 {
+        if st.Pos >= count || tokens.Kinds[st.Pos] == 130 || tokens.Kinds[st.Pos] == 135 {
             return -1
         }
 
@@ -1034,9 +1034,6 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
             throwsTypeStart := tokens.Starts[st.Pos]
             throwsTypeLength := tokens.Starts[throwsTypeEnd - 1] + tokens.ValueLengths[throwsTypeEnd - 1] - throwsTypeStart
             st.Pos = throwsTypeEnd
-            while st.Pos < count && tokens.Kinds[st.Pos] == 136 {
-                st.Pos = st.Pos + 1
-            }
 
             if st.Pos >= count || tokens.Kinds[st.Pos] != 129 {
                 return -1
@@ -1312,6 +1309,9 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
             } else if k == 133 && angleDepth == 0 && groupDepth == 0 {
                 hasTypedInitializer = false
                 typedTerminatorConsumed = true
+                scanning = false
+            } else if k == 130 && angleDepth == 0 && groupDepth == 0 {
+                hasTypedInitializer = false
                 scanning = false
             } else {
                 if k == 100 {

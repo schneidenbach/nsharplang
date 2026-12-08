@@ -301,7 +301,7 @@ func ParseColumnarFunctionExpressionBodyNodesCore(source: string, tokens: Column
     argStack := new ParserArgumentStack(new int[](declarationCapacity))
     nodes := new ParserExpressionNodeTable(body.NodeKinds, body.ValueStarts, body.ValueLengths, body.ChildStart, body.ChildCount, body.SpanStarts, body.SpanLengths)
     children := new ParserChildIndexTable(body.ChildIndices)
-    st := new ParserState(arrowIndex + 1, 0, 0, 0, 0, 0)
+    st := new ParserState(arrowIndex + 1, 0, 0, 0, 0, 0, source)
     // `=> throw <exception>` is an expression body whose value is a throw (kind 83). The synthesized
     // `return` below still wraps it; the return owner recognises the shape and ends the path with
     // `throw` instead of a `ret` that would have nothing to return.
@@ -766,12 +766,9 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
                     return -1
                 }
             } else if scan < tokens.Count && tokens.Kinds[scan] == 120 {
-                while scan < tokens.Count && tokens.Kinds[scan] != 136 && tokens.Kinds[scan] != 130 {
-                    scan = scan + 1
-                }
-
-                if scan < tokens.Count && tokens.Kinds[scan] == 136 {
-                    scan = scan + 1
+                scan = ParseDeclarationExpressionBodyEndCore(source, declarationTokens, tokens.Count, scan)
+                if scan < 0 {
+                    return -1
                 }
             } else {
                 valueKind := -1
@@ -791,7 +788,7 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
                     // EVERY written initializer is an ordinary expression — a lone literal and
                     // `3 + 4` take the same path, so a literal opening token can no longer strand
                     // the rest of the expression in the member scan.
-                    expressionState := new ParserState(scan, nodeCursor, childCursor, 0, 0, 0)
+                    expressionState := new ParserState(scan, nodeCursor, childCursor, 0, 0, 0, source)
                     valueRoot = ParseLambdaOrAssignmentExpressionNode(expressionTokens, tokens.Count, expressionState, expressionStack, expressionNodes, expressionChildren, 0)
                     if valueRoot < 0 || expressionState.Pos <= scan {
                         return -1

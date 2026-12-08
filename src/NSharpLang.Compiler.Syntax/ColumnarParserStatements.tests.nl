@@ -88,6 +88,10 @@ class StatementKernelProbe {
     NodeKinds: int[]
     ValueStarts: int[]
     ValueLengths: int[]
+    ChildStarts: int[]
+    ChildCounts: int[]
+    ChildIndices: int[]
+    RootNode: int
     NodeCount: int
 
     constructor(source: string) {
@@ -106,16 +110,17 @@ class StatementKernelProbe {
         NodeKinds = new int[](nodeCapacity)
         ValueStarts = new int[](nodeCapacity)
         ValueLengths = new int[](nodeCapacity)
-        childStarts := new int[](nodeCapacity)
-        childCounts := new int[](nodeCapacity)
-        childIndices := new int[](nodeCapacity * 4)
+        ChildStarts = new int[](nodeCapacity)
+        ChildCounts = new int[](nodeCapacity)
+        ChildIndices = new int[](nodeCapacity * 4)
         spanStarts := new int[](nodeCapacity)
         spanLengths := new int[](nodeCapacity)
-        nodes := new ParserExpressionNodeTable(NodeKinds, ValueStarts, ValueLengths, childStarts, childCounts, spanStarts, spanLengths)
-        children := new ParserChildIndexTable(childIndices)
+        nodes := new ParserExpressionNodeTable(NodeKinds, ValueStarts, ValueLengths, ChildStarts, ChildCounts, spanStarts, spanLengths)
+        children := new ParserChildIndexTable(ChildIndices)
         result := new ParserResultTable(new int[](2))
         tokenTable := new ParserTokenTable(TokenKinds, TokenStarts, TokenLengths, source)
         NodeCount = ParseStatementNodesCore(source, tokenTable, TokenCount, 0, new ParserArgumentStack(new int[](nodeCapacity)), nodes, children, result)
+        RootNode = result.Values[0]
     }
 
     func ValueTextForKind(kind: int): string {
@@ -821,4 +826,58 @@ test "issue 248: the columnar statement kernel keeps every qualified exception t
     typeFirstCatch := new StatementKernelProbe("try { } catch (System.IO.IOException ex) { }")
     assert typeFirstCatch.NodeCount > 0
     assert typeFirstCatch.ValueTextForKind(50) == "System.IO.IOException"
+}
+
+test "issue 484: bare return and bare throw do not swallow a next-line statement" {
+    retProbe := new StatementKernelProbe("{\n    return\n    x := 1\n}")
+    assert retProbe.NodeCount > 0
+    assert retProbe.NodeKinds[retProbe.RootNode] == 25
+    assert retProbe.ChildCounts[retProbe.RootNode] == 2
+    retStmt := retProbe.ChildIndices[retProbe.ChildStarts[retProbe.RootNode]]
+    nextStmt := retProbe.ChildIndices[retProbe.ChildStarts[retProbe.RootNode] + 1]
+    assert retProbe.NodeKinds[retStmt] == 20
+    assert retProbe.ChildCounts[retStmt] == 0
+    assert retProbe.NodeKinds[nextStmt] == 24
+
+    throwProbe := new StatementKernelProbe("{\n    throw\n    y := 2\n}")
+    assert throwProbe.NodeCount > 0
+    assert throwProbe.NodeKinds[throwProbe.RootNode] == 25
+    assert throwProbe.ChildCounts[throwProbe.RootNode] == 2
+    throwStmt := throwProbe.ChildIndices[throwProbe.ChildStarts[throwProbe.RootNode]]
+    throwNext := throwProbe.ChildIndices[throwProbe.ChildStarts[throwProbe.RootNode] + 1]
+    assert throwProbe.NodeKinds[throwStmt] == 48
+    assert throwProbe.ChildCounts[throwStmt] == 0
+    assert throwProbe.NodeKinds[throwNext] == 24
+
+    // Recovery parser agrees on bare return before next-line statement.
+    retParse := ColumnarParserRecovery.ParseFileAst("func Early(): void {\n    return\n    x := 1\n}\n", "test.nl")
+    assert retParse.Errors.Count == 0
+}
+
+test "issue 484: uninitialized typed local stops at closing brace on the same line" {
+    probe := new StatementKernelProbe("{ x: int }")
+    assert probe.NodeCount > 0
+    assert probe.NodeKinds[probe.RootNode] == 25
+    assert probe.ChildCounts[probe.RootNode] == 1
+    declNode := probe.ChildIndices[probe.ChildStarts[probe.RootNode]]
+    assert probe.NodeKinds[declNode] == 40
+    assert probe.ValueTextForKind(40) == "int"
+}
+
+test "issue 484: is and as bind at relational precedence below addition in columnar expression kernel" {
+    isProbe := new StatementKernelProbe("{ ok := x + 1 is int }")
+    assert isProbe.NodeCount > 0
+    isDecl := isProbe.ChildIndices[isProbe.ChildStarts[isProbe.RootNode]]
+    isExpr := isProbe.ChildIndices[isProbe.ChildStarts[isDecl]]
+    assert isProbe.NodeKinds[isExpr] == 46
+    isLeft := isProbe.ChildIndices[isProbe.ChildStarts[isExpr]]
+    assert isProbe.NodeKinds[isLeft] == 12
+
+    asProbe := new StatementKernelProbe("{ boxed := x + 1 as object }")
+    assert asProbe.NodeCount > 0
+    asDecl := asProbe.ChildIndices[asProbe.ChildStarts[asProbe.RootNode]]
+    asExpr := asProbe.ChildIndices[asProbe.ChildStarts[asDecl]]
+    assert asProbe.NodeKinds[asExpr] == 47
+    asLeft := asProbe.ChildIndices[asProbe.ChildStarts[asExpr]]
+    assert asProbe.NodeKinds[asLeft] == 12
 }

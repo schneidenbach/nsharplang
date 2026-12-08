@@ -610,3 +610,55 @@ test "preprocessor process source reports an unterminated if" {
     assert errorList[0].Message.Contains("Unterminated '#if' directive")
     assert processed.Contains("body")
 }
+
+test "preprocessor process source ignores directives inside block comments and raw strings" {
+    empty: string[] = []
+
+    commentErrors := new List<CompilerError>()
+    commentSource := "/*\n#if FALSE\n*/\nfunc main() {\n    print \"ok\"\n}\n"
+    commentProcessed := Preprocessor.ProcessSource(commentSource, PreprocessorContractSymbols(empty), "test.nl", commentErrors)
+    assert commentErrors.Count == 0
+    assert commentProcessed == commentSource
+
+    rawErrors := new List<CompilerError>()
+    rawSource := "func main() {\n    s := \"\"\"\n#if FALSE\nhello\n\"\"\"\n    print s\n}\n"
+    rawProcessed := Preprocessor.ProcessSource(rawSource, PreprocessorContractSymbols(empty), "test.nl", rawErrors)
+    assert rawErrors.Count == 0
+    assert rawProcessed == rawSource
+
+    interpRawErrors := new List<CompilerError>()
+    interpRawSource := "func main() {\n    s := $\"\"\"\n#if FALSE\nhello\n\"\"\"\n    print s\n}\n"
+    interpRawProcessed := Preprocessor.ProcessSource(interpRawSource, PreprocessorContractSymbols(empty), "test.nl", interpRawErrors)
+    assert interpRawErrors.Count == 0
+    assert interpRawProcessed == interpRawSource
+
+    // Delimiters inside normal strings or line comments must not suppress a real directive on a later line.
+    quotedDelimiterErrors := new List<CompilerError>()
+    quotedDelimiterSource := "a := \"/*\"\nb := \"\"\"inline\"\"\"\n// /* not a block comment\n#if FALSE\ndead := 1\n#endif\nlive := 2\n"
+    quotedDelimiterProcessed := Preprocessor.ProcessSource(quotedDelimiterSource, PreprocessorContractSymbols(empty), "test.nl", quotedDelimiterErrors)
+    assert quotedDelimiterErrors.Count == 0
+    assert !quotedDelimiterProcessed.Contains("dead")
+    assert quotedDelimiterProcessed.Contains("live")
+}
+
+test "preprocessor does not split #if_FOO into #if _FOO and fast-paths sources without hash" {
+    empty: string[] = []
+
+    sourceErrors := new List<CompilerError>()
+    source := "#if_FOO\nlet kept = 1\n"
+    processed := Preprocessor.ProcessSource(source, PreprocessorContractSymbols(empty), "test.nl", sourceErrors)
+    assert sourceErrors.Count == 0
+    assert processed == source
+
+    tokenErrors := new List<CompilerError>()
+    tokens := PreprocessorContractTokens(source, empty, tokenErrors)
+    assert tokenErrors.Count == 0
+    assert PreprocessorContractHas(tokens, "kept")
+    assert PreprocessorContractDirectiveTexts(tokens) == "#if_FOO|"
+
+    noHashErrors := new List<CompilerError>()
+    plain := "func main() {\n    print 1\n}\n"
+    plainProcessed := Preprocessor.ProcessSource(plain, PreprocessorContractSymbols(empty), "test.nl", noHashErrors)
+    assert noHashErrors.Count == 0
+    assert plainProcessed == plain
+}

@@ -2443,52 +2443,6 @@ func ParseBinaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserS
         return -1
     }
 
-    // `is` (47) / `as` (48) TYPE tests -- a single wrap binding tighter than the comparison tier (the
-    // production's relational-level is/as): children [value, typeRoot] where the typeRoot is a
-    // TYPE-kernel subtree (name scans walk child 0 ONLY -- type kinds collide with expression kinds).
-    // IsExpression -> kind 46, AsExpression -> kind 47. Non-chaining (a second is/as after refuses
-    // naturally: the bool/result re-enters the climber and 47/48 have no precedence).
-    if st.Pos < count && (tokens.Kinds[st.Pos] == 47 || tokens.Kinds[st.Pos] == 48) {
-        isAsKind := 46
-        if tokens.Kinds[st.Pos] == 48 {
-            isAsKind = 47
-        }
-
-        st.Pos = st.Pos + 1
-        SkipExpressionContinuationNewlines(tokens, count, st)
-        st.SplitGreaterDepth = 0
-        isAsType := ParseExpressionTypeReferenceNode(tokens, count, st, argStack, nodes, children, 0)
-        if isAsType < 0 {
-            return -1
-        }
-
-        isAsSpanStart := nodes.SpanStarts[left]
-        isAsSpanEnd := nodes.SpanStarts[isAsType] + nodes.SpanLengths[isAsType]
-        // THE PATTERN VARIABLE (`value is Type name`) LIVES IN THE VALUE SPAN. `as` never has one, and
-        // `is` has no other use for the slot, so the binding needs no extra child — which matters because
-        // a kind-46 child run is [value, typeRoot] and every scan walks child 0 as a value and child 1 as
-        // a TYPE. Absent, the slot stays (-1, 0), exactly as before.
-        //
-        // The name must sit on the SAME LINE as the end of the type: statements are newline-terminated,
-        // so an identifier opening the next line starts a new statement. This is the production parser's
-        // gate (ColumnarParserRecovery.ParseRelational), and WITHOUT it the columnar kernel used to stop
-        // the expression at the type and leave `name` to be read as a fresh statement — `return o is string s && s.Length > 0`
-        // silently became a `return` followed by an unreachable expression statement.
-        isAsBindingStart := -1
-        isAsBindingLength := 0
-        if isAsKind == 46 && st.Pos < count && tokens.Kinds[st.Pos] == 0 && !ParserSourceHasLineBreakBetween(st.Source, isAsSpanEnd, tokens.Starts[st.Pos]) {
-            isAsBindingStart = tokens.Starts[st.Pos]
-            isAsBindingLength = tokens.ValueLengths[st.Pos]
-            isAsSpanEnd = isAsBindingStart + isAsBindingLength
-            st.Pos = st.Pos + 1
-        }
-
-        isAsChildRun := st.ChildCursor
-        AppendExpressionChild(st, children, left)
-        AppendExpressionChild(st, children, isAsType)
-        left = EmitExpressionNode(st, nodes, isAsKind, isAsBindingStart, isAsBindingLength, isAsChildRun, 2, isAsSpanStart, isAsSpanEnd - isAsSpanStart)
-    }
-
     keepGoing := true
     while keepGoing {
         opKind := -1
@@ -2496,35 +2450,77 @@ func ParseBinaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserS
             opKind = tokens.Kinds[st.Pos]
         }
 
-        prec := BinaryOpPrecedence(opKind)
-        if prec == 0 || prec < minPrec {
-            keepGoing = false
-        } else {
-            opStart := tokens.Starts[st.Pos]
-            opLength := tokens.ValueLengths[st.Pos]
-            st.Pos = st.Pos + 1
-            SkipExpressionContinuationNewlines(tokens, count, st)
-            // `x ?? throw e` — the FALLBACK of a null-coalesce may be a throw expression (kind 83),
-            // and `??` (116) is the only operator whose right operand may be: it is the one whose
-            // result the LEFT side already decides, so a fallback that produces nothing still leaves
-            // the expression with a type. Every other operator needs a value on both sides.
-            right := -1
-            if opKind == 116 && st.Pos < count && tokens.Kinds[st.Pos] == 37 {
-                right = ParseThrowExpressionNode(tokens, count, st, argStack, nodes, children, depth + 1)
-            } else {
-                right = ParseBinaryExpressionNode(tokens, count, st, argStack, nodes, children, prec + 1, depth + 1)
+        // `is` (47) / `as` (48) TYPE tests sit at relational precedence (`prec == 8`, matching
+        // ColumnarParserRecovery.ParseRelational) so `x + 1 is int` parses as `(x + 1) is int`.
+        // Children are [value, typeRoot] where typeRoot is a TYPE-kernel subtree; IsExpression ->
+        // kind 46, AsExpression -> kind 47.
+        if (opKind == 47 || opKind == 48) && 8 >= minPrec {
+            isAsKind := 46
+            if opKind == 48 {
+                isAsKind = 47
             }
 
-            if right < 0 {
+            st.Pos = st.Pos + 1
+            SkipExpressionContinuationNewlines(tokens, count, st)
+            st.SplitGreaterDepth = 0
+            isAsType := ParseExpressionTypeReferenceNode(tokens, count, st, argStack, nodes, children, 0)
+            if isAsType < 0 {
                 return -1
             }
 
-            leftSpanStart := nodes.SpanStarts[left]
-            rightSpanEnd := nodes.SpanStarts[right] + nodes.SpanLengths[right]
-            childRunStart := st.ChildCursor
+            isAsSpanStart := nodes.SpanStarts[left]
+            isAsSpanEnd := nodes.SpanStarts[isAsType] + nodes.SpanLengths[isAsType]
+            // THE PATTERN VARIABLE (`value is Type name`) LIVES IN THE VALUE SPAN. `as` never has one, and
+            // `is` has no other use for the slot, so the binding needs no extra child — which matters because
+            // a kind-46 child run is [value, typeRoot] and every scan walks child 0 as a value and child 1 as
+            // a TYPE. Absent, the slot stays (-1, 0), exactly as before.
+            //
+            // The name must sit on the SAME LINE as the end of the type: statements are newline-terminated,
+            // so an identifier opening the next line starts a new statement.
+            isAsBindingStart := -1
+            isAsBindingLength := 0
+            if isAsKind == 46 && st.Pos < count && tokens.Kinds[st.Pos] == 0 && !ParserSourceHasLineBreakBetween(st.Source, isAsSpanEnd, tokens.Starts[st.Pos]) {
+                isAsBindingStart = tokens.Starts[st.Pos]
+                isAsBindingLength = tokens.ValueLengths[st.Pos]
+                isAsSpanEnd = isAsBindingStart + isAsBindingLength
+                st.Pos = st.Pos + 1
+            }
+
+            isAsChildRun := st.ChildCursor
             AppendExpressionChild(st, children, left)
-            AppendExpressionChild(st, children, right)
-            left = EmitExpressionNode(st, nodes, 12, opStart, opLength, childRunStart, 2, leftSpanStart, rightSpanEnd - leftSpanStart)
+            AppendExpressionChild(st, children, isAsType)
+            left = EmitExpressionNode(st, nodes, isAsKind, isAsBindingStart, isAsBindingLength, isAsChildRun, 2, isAsSpanStart, isAsSpanEnd - isAsSpanStart)
+        } else {
+            prec := BinaryOpPrecedence(opKind)
+            if prec == 0 || prec < minPrec {
+                keepGoing = false
+            } else {
+                opStart := tokens.Starts[st.Pos]
+                opLength := tokens.ValueLengths[st.Pos]
+                st.Pos = st.Pos + 1
+                SkipExpressionContinuationNewlines(tokens, count, st)
+                // `x ?? throw e` — the FALLBACK of a null-coalesce may be a throw expression (kind 83),
+                // and `??` (116) is the only operator whose right operand may be: it is the one whose
+                // result the LEFT side already decides, so a fallback that produces nothing still leaves
+                // the expression with a type. Every other operator needs a value on both sides.
+                right := -1
+                if opKind == 116 && st.Pos < count && tokens.Kinds[st.Pos] == 37 {
+                    right = ParseThrowExpressionNode(tokens, count, st, argStack, nodes, children, depth + 1)
+                } else {
+                    right = ParseBinaryExpressionNode(tokens, count, st, argStack, nodes, children, prec + 1, depth + 1)
+                }
+
+                if right < 0 {
+                    return -1
+                }
+
+                leftSpanStart := nodes.SpanStarts[left]
+                rightSpanEnd := nodes.SpanStarts[right] + nodes.SpanLengths[right]
+                childRunStart := st.ChildCursor
+                AppendExpressionChild(st, children, left)
+                AppendExpressionChild(st, children, right)
+                left = EmitExpressionNode(st, nodes, 12, opStart, opLength, childRunStart, 2, leftSpanStart, rightSpanEnd - leftSpanStart)
+            }
         }
     }
 

@@ -579,7 +579,7 @@ func ParseFunctionParameterDefaultsCore(source: string, tokens: ParserTokenTable
     typeStack := new ParserArgumentStack(new int[](declarationCapacity))
     nodes := new ParserNodeTable(new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity))
     children := new ParserChildIndexTable(new int[](declarationCapacity))
-    st := new ParserState(0, 0, 0, 0, 0, 0)
+    st := new ParserState(0, 0, 0, 0, 0, 0, source)
 
     paramCount := 0
     foundDefault := 0
@@ -1048,7 +1048,7 @@ func ParseFunctionSignatureCore(tokens: ParserTokenTable, count: int, funcIndex:
     funcNameLength := 0
     returnRoot := -1
     conversionOperatorKind := 0
-    st := new ParserState(0, 0, 0, 0, 0, 0)
+    st := new ParserState(0, 0, 0, 0, 0, 0, tokens.Source ?? "")
     i := funcIndex + 1
     // `func*` (generator/iterator) carries a `*` (Star 90) between the keyword and the name. Skip it so
     // the name, type parameters, parameters, and return type parse exactly as an ordinary `func` does;
@@ -1417,7 +1417,7 @@ func ParseConstructorParameterDefaultsCore(source: string, tokens: ParserTokenTa
     typeStack := new ParserArgumentStack(new int[](declarationCapacity))
     nodes := new ParserNodeTable(new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity))
     children := new ParserChildIndexTable(new int[](declarationCapacity))
-    st := new ParserState(0, 0, 0, 0, 0, 0)
+    st := new ParserState(0, 0, 0, 0, 0, 0, source)
 
     paramCount := 0
     foundDefault := 0

@@ -1500,7 +1500,7 @@ func ParseDeclarationInitializerExpressionEndCore(source: string, tokens: Parser
     argStack := new ParserArgumentStack(new int[](declarationCapacity))
     nodes := new ParserExpressionNodeTable(new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity), new int[](declarationCapacity))
     children := new ParserChildIndexTable(new int[](declarationCapacity))
-    st := new ParserState(pos, 0, 0, 0, 0, 0)
+    st := new ParserState(pos, 0, 0, 0, 0, 0, source)
     valueRoot := ParseLambdaOrAssignmentExpressionNode(expressionTokens, count, st, argStack, nodes, children, 0)
     if valueRoot < 0 || st.Pos <= pos {
         return -1

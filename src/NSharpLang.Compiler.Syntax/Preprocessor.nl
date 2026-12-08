@@ -6,8 +6,17 @@ import System.Text
 
 class Preprocessor {
     static func ProcessSource(source: string, definedSymbols: IReadOnlySet<string>, fileName: string?, errors: List<CompilerError>): string {
-        result := new StringBuilder()
+        if source.IndexOf('#') < 0 {
+            return source
+        }
+
+        result := new StringBuilder(source.Length)
         stack := new Stack<Frame>()
+
+        // Track multi-line lexical regions across active lines so `#if`/`#else`/`#endif` inside
+        // block comments (`/* ... */`) or raw strings (`"""..."""`) are not treated as directives.
+        // 0 = normal code, 1 = block comment, 2 = raw string.
+        lexicalState := 0
 
         position := 0
         line := 1
@@ -35,10 +44,11 @@ class Preprocessor {
                 directiveStart = directiveStart + 1
             }
 
-            isDirective := directiveStart < lineEnd && source[directiveStart] == '#'
+            isDirective := lexicalState == 0 && directiveStart < lineEnd && source[directiveStart] == '#'
             if !isDirective {
                 if IsEmitting(stack) {
                     result.Append(source.Substring(lineStart, nextLineStart - lineStart))
+                    lexicalState = AdvanceLexicalState(source, lineStart, lineEnd, lexicalState)
                 } else {
                     AppendBlankSourceLine(result, source, lineStart, lineEnd, nextLineStart)
                 }
@@ -75,6 +85,128 @@ class Preprocessor {
         }
 
         return result.ToString()
+    }
+
+    static func AdvanceLexicalState(source: string, lineStart: int, lineEnd: int, state: int): int {
+        i := lineStart
+        while i < lineEnd {
+            if state == 1 {
+                if source[i] == '*' && i + 1 < lineEnd && source[i + 1] == '/' {
+                    state = 0
+                    i = i + 2
+                } else {
+                    i = i + 1
+                }
+            } else if state == 2 {
+                if source[i] == '"' && i + 2 < lineEnd && source[i + 1] == '"' && source[i + 2] == '"' {
+                    state = 0
+                    i = i + 3
+                } else {
+                    i = i + 1
+                }
+            } else {
+                ch := source[i]
+                if ch == '/' && i + 1 < lineEnd && source[i + 1] == '/' {
+                    break
+                } else if ch == '/' && i + 1 < lineEnd && source[i + 1] == '*' {
+                    state = 1
+                    i = i + 2
+                } else if ch == '$' && i + 1 < lineEnd && source[i + 1] == '"' {
+                    if i + 3 < lineEnd && source[i + 2] == '"' && source[i + 3] == '"' {
+                        state = 2
+                        i = i + 4
+                    } else {
+                        i = SkipQuotedStringOnLine(source, i + 1, lineEnd, true)
+                    }
+                } else if ch == '"' {
+                    if i + 2 < lineEnd && source[i + 1] == '"' && source[i + 2] == '"' {
+                        state = 2
+                        i = i + 3
+                    } else {
+                        i = SkipQuotedStringOnLine(source, i, lineEnd, false)
+                    }
+                } else if ch == '\'' {
+                    if i + 1 < lineEnd && source[i + 1] == '\\' {
+                        i = i + 2
+                        if i < lineEnd {
+                            i = i + 1
+                        }
+                        if i < lineEnd && source[i] == '\'' {
+                            i = i + 1
+                        }
+                    } else if i + 2 < lineEnd && source[i + 2] == '\'' {
+                        i = i + 3
+                    } else {
+                        i = i + 1
+                    }
+                } else {
+                    i = i + 1
+                }
+            }
+        }
+
+        return state
+    }
+
+    static func SkipQuotedStringOnLine(source: string, quotePos: int, lineEnd: int, isInterpolated: bool): int {
+        pos := quotePos + 1
+        interpolationDepth := 0
+        nestedStringDepth := 0
+        while pos < lineEnd {
+            ch := source[pos]
+            if isInterpolated {
+                if nestedStringDepth > 0 {
+                    if ch == '\\' {
+                        pos = pos + 1
+                        if pos < lineEnd {
+                            pos = pos + 1
+                        }
+                        continue
+                    }
+
+                    if ch == '"' {
+                        nestedStringDepth = nestedStringDepth - 1
+                    }
+
+                    pos = pos + 1
+                    continue
+                }
+
+                if ch == '{' {
+                    interpolationDepth = interpolationDepth + 1
+                    pos = pos + 1
+                    continue
+                }
+
+                if ch == '}' && interpolationDepth > 0 {
+                    interpolationDepth = interpolationDepth - 1
+                    pos = pos + 1
+                    continue
+                }
+
+                if ch == '"' && interpolationDepth > 0 {
+                    nestedStringDepth = nestedStringDepth + 1
+                    pos = pos + 1
+                    continue
+                }
+            }
+
+            if ch == '\\' {
+                pos = pos + 1
+                if pos < lineEnd {
+                    pos = pos + 1
+                }
+                continue
+            }
+
+            if ch == '"' {
+                return pos + 1
+            }
+
+            pos = pos + 1
+        }
+
+        return pos
     }
 
     static func Process(tokens: List<Token>, definedSymbols: IReadOnlySet<string>, fileName: string?, errors: List<CompilerError>): List<Token> {
@@ -263,7 +395,7 @@ class Preprocessor {
         }
 
         keywordStart := i
-        while i < raw.Length && char.IsLetter(raw[i]) {
+        while i < raw.Length && (char.IsLetterOrDigit(raw[i]) || raw[i] == '_') {
             i = i + 1
         }
 

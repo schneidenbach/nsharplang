@@ -5406,7 +5406,7 @@ class ColumnarParserRecovery {
         // `async` IS NOT AN EXPRESSION START IN GENERAL — it is a declaration modifier, and `return`
         // followed by `async func inner()` on the next line is a value-less return before a local
         // function. It starts one only when a LAMBDA follows it, which is the question asked here.
-        if !Check(TokenType.RightBrace) && !IsAtEnd() && (ParserTokenFacts.CanStartExpression(Current().Type) || StartsAsyncLambda()) {
+        if !Check(TokenType.RightBrace) && !IsAtEnd() && Current().Line == line && (ParserTokenFacts.CanStartExpression(Current().Type) || StartsAsyncLambda()) {
             value := ParseExprValue().Node
             if value == null {
                 return null
