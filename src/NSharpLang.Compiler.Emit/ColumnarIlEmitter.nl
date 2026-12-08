@@ -18245,10 +18245,30 @@ sealed class ColumnarIlEmitter {
                 }
 
                 // A `null` RESULT HAS NO TYPE OF ITS OWN: it takes the type the other arms agree on, as
-                // a C# switch expression's null arm does. It loads as the null reference and the arms
-                // are checked once all are emitted: the agreed type must be a reference type.
+                // a C# switch expression's null arm does. For a generic type parameter (`where T: class`),
+                // ECMA-335 requires `initobj !!T` (via `EmitDefaultValueOfType`) rather than bare `ldnull`
+                // so the verification stack carries `!!T` instead of an untyped null reference.
                 if (_nodes.Kind(UnwrapParenthesizedNode(resultNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
-                    _il.Emit(OpCodes.Ldnull)
+                    nullArmTarget := matchResultType ?? matchStorageType
+                    if (nullArmTarget == null) {
+                        for pc := 0; pc < caseCount; pc++ {
+                            probeResult := Child(idx, 2 + (2 * pc))
+                            if (_nodes.Kind(UnwrapParenthesizedNode(probeResult)) != ColumnarExpressionNodeKind.NullLiteralExpression) {
+                                let probeType: System.Type? = null
+                                if (TryGetPreflightExpressionType(probeResult, out probeType) && probeType != null && probeType.IsGenericParameter) {
+                                    nullArmTarget = probeType
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    if (nullArmTarget != null && nullArmTarget.IsGenericParameter) {
+                        if (!EmitDefaultValueOfType(nullArmTarget)) {
+                            return false
+                        }
+                    } else {
+                        _il.Emit(OpCodes.Ldnull)
+                    }
                     matchHasNullArm = true
                 } else {
                     let armResultType: System.Type? = null
@@ -24613,7 +24633,9 @@ sealed class ColumnarIlEmitter {
         if (nodeKind != ColumnarExpressionNodeKind.NullLiteralExpression || target.IsValueType) {
             return false
         }
-        _il.Emit(OpCodes.Ldnull)
+        if (!EmitDefaultValueOfType(target)) {
+            return false
+        }
         resolvedClrType = target
         return true
     }
