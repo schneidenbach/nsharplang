@@ -36,7 +36,6 @@ import NSharpLang.Compiler
 //      body. The door is that path's append-mode counterpart, and it prepares, seals and executes
 //      nothing.
 class ColumnarMethodBodyPlanner {
-
     static func PrintMethod(): MethodInfo? {
         return typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(object)])
     }

@@ -94,7 +94,6 @@ test "an async `main` completes with nothing or an `int` exit code, as C#'s CS50
     assert EntryPointDiagnostics("library", "import System.Threading.Tasks\n\nasync func main(): Task<string> {\n    await Task.Delay(1)\n    return \"x\"\n}\n").Count == 0
 }
 
-
 test "entry-point validation defers to syntax errors on recovered signatures" {
     assert EntryPointDiagnostics("exe", "func main(: string) { }\n", false).Count == 0
     assert EntryPointDiagnostics("exe", "func main(name:) { }\n", false).Count == 0

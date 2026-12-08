@@ -160,7 +160,6 @@ enum TokenType {
     Stackalloc,
     Unsafe,
     Scoped,
-    // The remaining compound assignments, appended so every earlier token keeps its ordinal.
     PercentAssign,
     BitwiseAndAssign,
     BitwiseOrAssign,
@@ -168,6 +167,7 @@ enum TokenType {
     LeftShiftAssign,
     RightShiftAssign
 }
+// The remaining compound assignments, appended so every earlier token keeps its ordinal.
 
 class Token {
     typeValue: TokenType

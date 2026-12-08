@@ -48,7 +48,7 @@ test "a cached project reference failure keeps the referenced diagnostic and its
     projectPath := Path.Combine(root, "project.yml")
     File.AppendAllText(projectPath, "dependencies:\n  - project: dependency/project.yml\n")
     context := new NSharpLang.Cli.ResolutionContext(null) { CacheProjectFailures: true }
-    options := new NSharpLang.Cli.ReferenceResolutionOptions() { WorkspaceContext: context }
+    options := new NSharpLang.Cli.ReferenceResolutionOptions { WorkspaceContext: context }
     config := ProjectFileParser.Parse(projectPath)
     CompilerFaultInjection.Arm(CompilerFault.EmitStage, member, false)
     try {

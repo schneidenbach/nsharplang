@@ -124,8 +124,7 @@ class ColumnarSourceOperatorResolver {
         // A reference upcast takes no IL. For equality between a base record and a derived record,
         // call the base operator with both references so it can compare their runtime record types
         // and values. Two operands already matching an explicit operator keep that selection.
-        if candidates.Count == 0 && (symbol == "==" || symbol == "!=") && leftOwner != null && rightOwner != null &&
-            leftOwner.IsRecord && leftOwner.IsReference && rightOwner.IsRecord && rightOwner.IsReference {
+        if candidates.Count == 0 && (symbol == "==" || symbol == "!=") && leftOwner != null && rightOwner != null && leftOwner.IsRecord && leftOwner.IsReference && rightOwner.IsRecord && rightOwner.IsReference {
             if ColumnarExtensionMethodResolver.ReferenceAssignableFrom(leftType, rightType) {
                 operandTypes[1] = leftType
                 AppendExactCandidates(leftOwner, leftType, leftClosed, methodName, operandTypes, candidates)

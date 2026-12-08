@@ -929,7 +929,6 @@ func ParseUnionDeclarationCore(tokens: ParserDeclarationTokenTable, count: int, 
     return caseCount
 }
 
-
 func ParseColumnarIndexerBodyEnd(source: string, tokens: ParserDeclarationTokenTable, count: int, index: int, typeSpan: ParserDeclarationResultTable): int {
     colon := ParseColumnarIndexerParameterCore(tokens, count, index, typeSpan)
     if colon < 0 || colon >= count || tokens.Kinds[colon] != 122 {

@@ -659,5 +659,4 @@ class ColumnarInterpolationSplitter {
     static func ColumnarInterpolatedStringIsAsciiDigit(ch: char): bool {
         return ch >= '0' && ch <= '9'
     }
-
 }

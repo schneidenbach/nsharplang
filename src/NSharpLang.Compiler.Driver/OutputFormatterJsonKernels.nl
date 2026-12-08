@@ -2,8 +2,8 @@ namespace NSharpLang.Compiler.CodeIntelligence
 
 import System.Collections.Generic
 import System.Text.Json
-import NSharpLang.Compiler
 import NSharpLang.Cli
+import NSharpLang.Compiler
 import NSharpLang.Compiler.Performance
 
 class OutputFormatterJsonKernels {

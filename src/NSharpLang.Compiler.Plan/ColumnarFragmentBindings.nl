@@ -10,6 +10,7 @@ import NSharpLang.Compiler
 // Live raw facts for recursive N# fragment planning. The legacy emitter may pass these existing
 // maps mechanically; N# alone decides lookup order, shadowing, and which bindings E0 can own.
 class ColumnarFragmentBindings {
+
     // Parsed interpolation holes use offsets relative to their own text.
     SiblingSourceOffset: int = 0
     ParameterOrdinals: Dictionary<string, int>
@@ -765,44 +766,7 @@ sealed class ColumnarPlanningMemoStamp {
         if !Object.ReferenceEquals(Nodes, nodes) || NodeRevision != nodes.ChildRevision || !Object.ReferenceEquals(Source, source) || Flags != FlagsOf(bindings) {
             return false
         }
-        return Counts[0] == bindings.ParameterOrdinals.Count &&
-            Counts[1] == bindings.ParameterTypes.Count &&
-            Counts[2] == bindings.Locals.Count &&
-            Counts[3] == bindings.PlanLocals.Count &&
-            Counts[4] == bindings.LiftedLocals.Count &&
-            Counts[5] == bindings.BoxedCaptures.Count &&
-            Counts[6] == bindings.CapturedInstanceFields.Count &&
-            Counts[7] == bindings.ReceiverMembers.Count &&
-            Counts[8] == bindings.TypeParameterCount() &&
-            Counts[9] == bindings.TupleNames.Count &&
-            Counts[10] == bindings.LabeledTypes.Count &&
-            Counts[11] == bindings.SiblingCallables.Count &&
-            Counts[12] == bindings.ExactSourceTypes.Count &&
-            Counts[13] == bindings.Enums.Count &&
-            Object.ReferenceEquals(Maps[0], bindings.ParameterOrdinals) &&
-            Object.ReferenceEquals(Maps[1], bindings.ParameterTypes) &&
-            Object.ReferenceEquals(Maps[2], bindings.Locals) &&
-            Object.ReferenceEquals(Maps[3], bindings.PlanLocals) &&
-            Object.ReferenceEquals(Maps[4], bindings.LiftedLocals) &&
-            Object.ReferenceEquals(Maps[5], bindings.BoxedCaptures) &&
-            Object.ReferenceEquals(Maps[6], bindings.CapturedInstanceFields) &&
-            Object.ReferenceEquals(Maps[7], bindings.ReceiverMembers) &&
-            Object.ReferenceEquals(Maps[8], bindings.TupleNames) &&
-            Object.ReferenceEquals(Maps[9], bindings.LabeledTypes) &&
-            Object.ReferenceEquals(Maps[10], bindings.SiblingCallables) &&
-            Object.ReferenceEquals(Maps[11], bindings.ExactSourceTypes) &&
-            Object.ReferenceEquals(Maps[12], (object)bindings.SourceTypeDefinitions) &&
-            Object.ReferenceEquals(Maps[13], (object)bindings.SourceUnionDefinitions) &&
-            Object.ReferenceEquals(Maps[14], bindings.CapturedReceiverField) &&
-            Object.ReferenceEquals(Maps[15], bindings.CurrentInstance) &&
-            Object.ReferenceEquals(Maps[16], bindings.EnclosingTypeDefinition) &&
-            Object.ReferenceEquals(Maps[17], bindings.TypeParameterMap()) &&
-            Object.ReferenceEquals(Maps[18], bindings.Enums) &&
-            Object.ReferenceEquals(Maps[19], bindings.StructuralTypeReferences) &&
-            Object.ReferenceEquals(Maps[20], bindings.IteratorMoveNextEmitter) &&
-            Object.ReferenceEquals(Maps[21], bindings.SemanticModel) &&
-            Object.ReferenceEquals(Maps[22], (object)bindings.GenericInterfaceConstraints) &&
-            Counts[14] == bindings.GenericInterfaceConstraints.Count
+        return Counts[0] == bindings.ParameterOrdinals.Count && Counts[1] == bindings.ParameterTypes.Count && Counts[2] == bindings.Locals.Count && Counts[3] == bindings.PlanLocals.Count && Counts[4] == bindings.LiftedLocals.Count && Counts[5] == bindings.BoxedCaptures.Count && Counts[6] == bindings.CapturedInstanceFields.Count && Counts[7] == bindings.ReceiverMembers.Count && Counts[8] == bindings.TypeParameterCount() && Counts[9] == bindings.TupleNames.Count && Counts[10] == bindings.LabeledTypes.Count && Counts[11] == bindings.SiblingCallables.Count && Counts[12] == bindings.ExactSourceTypes.Count && Counts[13] == bindings.Enums.Count && Object.ReferenceEquals(Maps[0], bindings.ParameterOrdinals) && Object.ReferenceEquals(Maps[1], bindings.ParameterTypes) && Object.ReferenceEquals(Maps[2], bindings.Locals) && Object.ReferenceEquals(Maps[3], bindings.PlanLocals) && Object.ReferenceEquals(Maps[4], bindings.LiftedLocals) && Object.ReferenceEquals(Maps[5], bindings.BoxedCaptures) && Object.ReferenceEquals(Maps[6], bindings.CapturedInstanceFields) && Object.ReferenceEquals(Maps[7], bindings.ReceiverMembers) && Object.ReferenceEquals(Maps[8], bindings.TupleNames) && Object.ReferenceEquals(Maps[9], bindings.LabeledTypes) && Object.ReferenceEquals(Maps[10], bindings.SiblingCallables) && Object.ReferenceEquals(Maps[11], bindings.ExactSourceTypes) && Object.ReferenceEquals(Maps[12], (object)bindings.SourceTypeDefinitions) && Object.ReferenceEquals(Maps[13], (object)bindings.SourceUnionDefinitions) && Object.ReferenceEquals(Maps[14], bindings.CapturedReceiverField) && Object.ReferenceEquals(Maps[15], bindings.CurrentInstance) && Object.ReferenceEquals(Maps[16], bindings.EnclosingTypeDefinition) && Object.ReferenceEquals(Maps[17], bindings.TypeParameterMap()) && Object.ReferenceEquals(Maps[18], bindings.Enums) && Object.ReferenceEquals(Maps[19], bindings.StructuralTypeReferences) && Object.ReferenceEquals(Maps[20], bindings.IteratorMoveNextEmitter) && Object.ReferenceEquals(Maps[21], bindings.SemanticModel) && Object.ReferenceEquals(Maps[22], (object)bindings.GenericInterfaceConstraints) && Counts[14] == bindings.GenericInterfaceConstraints.Count
     }
 
     static func MapsOf(bindings: ColumnarFragmentBindings): object?[] {

@@ -17,7 +17,6 @@ import System.Reflection.Emit
 // Arity 2 through 7 is built; a 1-tuple is not a tuple and a longer one needs the nested `TRest`
 // form, both of which decline here exactly as they do in the IL emitter.
 class ColumnarTupleLiteralPlanner {
-
     static func IsTupleLiteral(nodes: ColumnarNodeTable, node: int): bool {
         if nodes == null || node < 0 || node >= nodes.Kinds.Length {
             return false

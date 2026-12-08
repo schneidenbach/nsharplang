@@ -6475,8 +6475,7 @@ class ColumnarDirectCallPlanner {
         }
         // Only an answer the plain scratch produced may stand in for the subtree inside another
         // scratch: a branch-merge types through its own owner's scratch, whose schema rules differ.
-        standsIn := planned && resultType != null && !IsVoidType(resultType) && !resultType.IsByRef &&
-            !ColumnarConditionalPlanner.IsBranchMergeValue(nodes, source, node)
+        standsIn := planned && resultType != null && !IsVoidType(resultType) && !resultType.IsByRef && !ColumnarConditionalPlanner.IsBranchMergeValue(nodes, source, node)
         memo[key] = new ColumnarValueTypeDiscovery(planned, resultType, nestedOwnership, standsIn)
         return planned
     }
