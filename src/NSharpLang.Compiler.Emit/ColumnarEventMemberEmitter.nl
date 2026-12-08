@@ -259,13 +259,14 @@ class ColumnarEventMemberEmitter {
     // delegate from the value read, publish it with a compare-and-swap, and start over if somebody
     // else won the race. `combineOrRemove` is the only difference between `add_` and `remove_`.
     static func EmitAccessorBody(il: ILGenerator, backingField: FieldBuilder, handlerType: Type, isStatic: bool, combineOrRemove: MethodInfo) {
+        boundBackingField := ColumnarSourceSelfInstantiation.BindField(backingField)
         compareExchange := CompareExchangeMethod(handlerType)
         current := il.DeclareLocal(handlerType)
         comparand := il.DeclareLocal(handlerType)
         updated := il.DeclareLocal(handlerType)
         retry := il.DefineLabel()
 
-        EmitLoadBackingField(il, backingField, isStatic)
+        EmitLoadBackingField(il, boundBackingField, isStatic)
         il.Emit(OpCodes.Stloc, current)
         il.MarkLabel(retry)
         il.Emit(OpCodes.Ldloc, current)
@@ -275,7 +276,7 @@ class ColumnarEventMemberEmitter {
         il.Emit(OpCodes.Call, combineOrRemove)
         il.Emit(OpCodes.Castclass, handlerType)
         il.Emit(OpCodes.Stloc, updated)
-        EmitLoadBackingFieldAddress(il, backingField, isStatic)
+        EmitLoadBackingFieldAddress(il, boundBackingField, isStatic)
         il.Emit(OpCodes.Ldloc, updated)
         il.Emit(OpCodes.Ldloc, comparand)
         il.Emit(OpCodes.Call, compareExchange)
@@ -286,7 +287,7 @@ class ColumnarEventMemberEmitter {
         il.Emit(OpCodes.Ret)
     }
 
-    static func EmitLoadBackingField(il: ILGenerator, backingField: FieldBuilder, isStatic: bool) {
+    static func EmitLoadBackingField(il: ILGenerator, backingField: FieldInfo, isStatic: bool) {
         if isStatic {
             il.Emit(OpCodes.Ldsfld, backingField)
             return
@@ -296,7 +297,7 @@ class ColumnarEventMemberEmitter {
         il.Emit(OpCodes.Ldfld, backingField)
     }
 
-    static func EmitLoadBackingFieldAddress(il: ILGenerator, backingField: FieldBuilder, isStatic: bool) {
+    static func EmitLoadBackingFieldAddress(il: ILGenerator, backingField: FieldInfo, isStatic: bool) {
         if isStatic {
             il.Emit(OpCodes.Ldsflda, backingField)
             return

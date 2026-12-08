@@ -992,6 +992,28 @@ sealed class ColumnarIlEmitter {
         return ResolveClosedGenericCtor(nullableType, constructor)
     }
 
+    private static func TryResolveValueTupleField(tupleType: Type, fieldName: string, out field: FieldInfo, out fieldType: Type): bool {
+        field = null
+        fieldType = null
+        if (!RuntimeTypeShapeFacts.ContainsBuilderBoundType(tupleType)) {
+            resolvedField := tupleType.GetField(fieldName, BindingFlags.Public | BindingFlags.Instance)
+            if (resolvedField == null) {
+                return false
+            }
+            field = resolvedField
+            fieldType = resolvedField.FieldType
+            return true
+        }
+        openTuple := tupleType.GetGenericTypeDefinition()
+        openField := openTuple.GetField(fieldName, BindingFlags.Public | BindingFlags.Instance)
+        if (openField == null) {
+            return false
+        }
+        field = TypeBuilder.GetField(tupleType, openField)
+        fieldType = ColumnarClosedGenericMemberResolver.SubstituteInterfaceMemberType(openField.FieldType, tupleType)
+        return true
+    }
+
     private static func ResolveClosedGenericCtor(closedType: Type, openCtor: ConstructorInfo?): ConstructorInfo => ResolveClosedGenericCtor(closedType, openCtor, "open generic constructor")
 
     private static func ResolveClosedGenericCtor(closedType: Type, openCtor: ConstructorInfo?, lookup: string): ConstructorInfo {
@@ -4515,7 +4537,7 @@ sealed class ColumnarIlEmitter {
             true => OpCodes.Callvirt,
             _ => OpCodes.Call
         }
-        implicitCallMethod := method.Builder
+        implicitCallMethod := ColumnarSourceSelfInstantiation.Bind(method.Builder)
         implicitCallIl.Emit(implicitCallOpcode, implicitCallMethod)
         columnarResolvedType = method.ReturnType
         return true
@@ -6426,7 +6448,7 @@ sealed class ColumnarIlEmitter {
                 slotGetter := def.Builder.DefineMethod(ColumnarDeclarationPlanner.PropertyGetterName(fieldName), slotGetterAttributes, slotBackingField.FieldType, Type.EmptyTypes)
                 slotGetterIl := slotGetter.GetILGenerator()
                 slotGetterIl.Emit(OpCodes.Ldarg_0)
-                slotGetterIl.Emit(OpCodes.Ldfld, slotBackingField)
+                slotGetterIl.Emit(OpCodes.Ldfld, ColumnarSourceSelfInstantiation.BindField(slotBackingField))
                 slotGetterIl.Emit(OpCodes.Ret)
             }
         }
@@ -9474,6 +9496,13 @@ sealed class ColumnarIlEmitter {
             if (lockeeType.IsValueType || lockeeType == ColumnarTypeOfPlanner.RequiredVoidType()) {
                 return false
             }
+            if (lockeeType.IsGenericParameter) {
+                hasRefConstraint := (lockeeType.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) != GenericParameterAttributes.None
+                hasClassBase := lockeeType.BaseType != null && lockeeType.BaseType != typeof(object) && lockeeType.BaseType != typeof(ValueType)
+                if (!hasRefConstraint && !hasClassBase) {
+                    return false
+                }
+            }
             // value lockees are analyzer-rejected (NL320) — decline as a guard.
             if (_protectedResult == null && _returnType != ColumnarTypeOfPlanner.RequiredVoidType()) {
                 _protectedResult = _il.DeclareLocal(_returnType)
@@ -9481,6 +9510,9 @@ sealed class ColumnarIlEmitter {
             if (!_protectedDoneCreated) {
                 _protectedDone = _il.DefineLabel()
                 _protectedDoneCreated = true
+            }
+            if (lockeeType.IsGenericParameter) {
+                _il.Emit(OpCodes.Box, lockeeType)
             }
             lockLocal := _il.DeclareLocal(typeof(object))
             _il.Emit(OpCodes.Stloc, lockLocal)
@@ -9579,7 +9611,7 @@ sealed class ColumnarIlEmitter {
             if (printedType == ColumnarTypeOfPlanner.RequiredVoidType() || printedType.IsByRef || printedType.IsPointer) {
                 return Decline("emit.print.type", "print expression type is not printable", Child(idx, 0))
             }
-            if (printedType.IsValueType) {
+            if (printedType.IsValueType || printedType.IsGenericParameter) {
                 _il.Emit(OpCodes.Box, printedType)
             }
             ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(object)]), "CLR method WriteLine")
@@ -10711,12 +10743,9 @@ sealed class ColumnarIlEmitter {
                             if (!TryEmitAssignableValue(Child(expr, 1), reflectedWriteProperty.PropertyType, out reflectedPropertyValueType)) {
                                 return false
                             }
-                            // A value owner's setter is `call`ed on its address: `callvirt` needs an
-                            // object reference, and a value type has no override to dispatch to.
-                            reflectedSetterOpcode := OpCodes.Call
-                            if (reflectedSetter.IsVirtual && !writeChain.ReceiverType.IsValueType) {
-                                reflectedSetterOpcode = OpCodes.Callvirt
-                            }
+                            // A value owner's setter is `call`ed on its address; a reference
+                            // owner's setter is always `callvirt`ed so null receivers throw NRE.
+                            reflectedSetterOpcode := writeChain.ReceiverType.IsValueType ? OpCodes.Call : OpCodes.Callvirt
                             _il.Emit(reflectedSetterOpcode, reflectedSetter)
                             return true
                         }
@@ -10740,7 +10769,7 @@ sealed class ColumnarIlEmitter {
                     if (!TryEmitAssignableValue(Child(expr, 1), explicitThisFieldTarget.FieldType, out columnarDiscard17)) {
                         return false
                     }
-                    _il.Emit(OpCodes.Stfld, explicitThisFieldTarget)
+                    _il.Emit(OpCodes.Stfld, ColumnarSourceSelfInstantiation.BindField(explicitThisFieldTarget))
                     return true
                 }
                 let explicitThisInitBacking: System.Reflection.Emit.FieldBuilder = null
@@ -10750,7 +10779,7 @@ sealed class ColumnarIlEmitter {
                     if (!TryEmitAssignableValue(Child(expr, 1), explicitThisInitBacking.FieldType, out columnarInitDiscard0)) {
                         return false
                     }
-                    _il.Emit(OpCodes.Stfld, explicitThisInitBacking)
+                    _il.Emit(OpCodes.Stfld, ColumnarSourceSelfInstantiation.BindField(explicitThisInitBacking))
                     return true
                 }
                 let explicitThisPropertyTarget: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
@@ -11547,13 +11576,14 @@ sealed class ColumnarIlEmitter {
                 tupleFieldOrdinal := i + 1
                 tupleFieldOrdinalText := tupleFieldOrdinal.ToString()
                 tupleFieldName := "Item" + tupleFieldOrdinalText
-                field := tupleFieldOwner.GetField(tupleFieldName, BindingFlags.Public | BindingFlags.Instance)
-                if (field == null) {
+                let field: System.Reflection.FieldInfo? = null
+                let fieldType: System.Type? = null
+                if (!TryResolveValueTupleField(tupleFieldOwner, tupleFieldName, out field, out fieldType) || field == null || fieldType == null) {
                     return false
                 }
                 if (deconstructionAssigns) {
                     let existingTarget: System.Reflection.Emit.LocalBuilder? = null
-                    if (!_locals.TryGetValue(name, out existingTarget) || !TypesEquivalent(existingTarget.LocalType, field.FieldType)) {
+                    if (!_locals.TryGetValue(name, out existingTarget) || !TypesEquivalent(existingTarget.LocalType, fieldType)) {
                         return Decline("emit.deconstruction.assignment-target", "deconstruction assignment target '" + name + "' is not a local of the element's type", Child(idx, i))
                     }
                     _il.Emit(OpCodes.Ldloca, tupleLocal)
@@ -11565,7 +11595,7 @@ sealed class ColumnarIlEmitter {
                     return false
                 }
                 // redeclaration / shadow — own OR enclosing (NL316) — is not modelled.
-                nameLocal := _il.DeclareLocal(field.FieldType)
+                nameLocal := _il.DeclareLocal(fieldType)
                 _il.Emit(OpCodes.Ldloca, tupleLocal)
                 // value-type field load: address of the tuple, then ldfld.
                 _il.Emit(OpCodes.Ldfld, field)
@@ -11631,7 +11661,7 @@ sealed class ColumnarIlEmitter {
                     return false
                 }
                 if (assertMessageType != typeof(string)) {
-                    if (assertMessageType.IsValueType) {
+                    if (assertMessageType.IsValueType || assertMessageType.IsGenericParameter) {
                         _il.Emit(OpCodes.Box, assertMessageType)
                     }
                     ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, typeof(object).GetMethod(nameof(Object.ToString), Type.EmptyTypes), "CLR method ToString")
@@ -11707,6 +11737,13 @@ sealed class ColumnarIlEmitter {
     // default(T) on the stack: null for reference types, ldc zero for the primitive scalars,
     // initobj through a temp for other value types.
     private func TryEmitDefaultValue(columnarResolvedType: Type): bool {
+        if (columnarResolvedType.IsGenericParameter) {
+            genericTemp := _il.DeclareLocal(columnarResolvedType)
+            _il.Emit(OpCodes.Ldloca, genericTemp)
+            _il.Emit(OpCodes.Initobj, columnarResolvedType)
+            _il.Emit(OpCodes.Ldloc, genericTemp)
+            return true
+        }
         if (!columnarResolvedType.IsValueType) {
             _il.Emit(OpCodes.Ldnull)
             return true
@@ -11765,6 +11802,9 @@ sealed class ColumnarIlEmitter {
     //   acc += SimdReductions.Sum...(a, i, bound); i = max(i, bound)
     // False positives must be impossible; a non-match simply falls through to the scalar loop.
     private func TryEmitVectorizedReductionWhile(whileNode: int): bool {
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         let shape: NSharpLang.Compiler.Columnar.ColumnarReductionShape? = null
         if (!TryMatchWhileReduction(whileNode, out shape)) {
             return false
@@ -11773,6 +11813,9 @@ sealed class ColumnarIlEmitter {
     }
 
     private func TryEmitVectorizedReductionFor(conditionNode: int, iteratorStatementNode: int, bodyNode: int): bool {
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         let shape: NSharpLang.Compiler.Columnar.ColumnarReductionShape? = null
         if (!TryMatchForReduction(conditionNode, iteratorStatementNode, bodyNode, out shape)) {
             return false
@@ -11845,6 +11888,9 @@ sealed class ColumnarIlEmitter {
 
     private func TryBuildReductionShape(accumulatorNode: int, arrayNode: int, indexNode: int, boundNode: int, accumulatorName: string, arrayName: string, indexName: string, out shape: ColumnarReductionShape): bool {
         shape = null
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         if (accumulatorName == arrayName || accumulatorName == indexName || arrayName == indexName) {
             return false
         }
@@ -11953,6 +11999,9 @@ sealed class ColumnarIlEmitter {
     // with a unit-stride counted loop around it. The lowering is:
     //   count += SimdReductions.CountInRangeInt32(array, index, bound, lo, hi); index = max(index, bound)
     private func TryEmitVectorizedRangeCountWhile(whileNode: int): bool {
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         let shape: NSharpLang.Compiler.Columnar.ColumnarRangeCountShape? = null
         if (!TryMatchWhileRangeCount(whileNode, out shape)) {
             return false
@@ -11961,6 +12010,9 @@ sealed class ColumnarIlEmitter {
     }
 
     private func TryEmitVectorizedRangeCountFor(conditionNode: int, iteratorStatementNode: int, bodyNode: int): bool {
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         let shape: NSharpLang.Compiler.Columnar.ColumnarRangeCountShape? = null
         if (!TryMatchForRangeCount(conditionNode, iteratorStatementNode, bodyNode, out shape)) {
             return false
@@ -12209,6 +12261,9 @@ sealed class ColumnarIlEmitter {
     // Phase P-3 (columnar): lane-wise min/max reduction lowering, including the fused
     // single-pass MinMaxInt32 helper for exactly one min and one max reduction over the same int[] scan.
     private func TryEmitVectorizedMinMaxWhile(whileNode: int): bool {
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         let shape: NSharpLang.Compiler.Columnar.ColumnarMinMaxShape? = null
         if (!TryMatchWhileMinMax(whileNode, out shape)) {
             return false
@@ -12217,6 +12272,9 @@ sealed class ColumnarIlEmitter {
     }
 
     private func TryEmitVectorizedMinMaxFor(conditionNode: int, iteratorStatementNode: int, bodyNode: int): bool {
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         let shape: NSharpLang.Compiler.Columnar.ColumnarMinMaxShape? = null
         if (!TryMatchForMinMax(conditionNode, iteratorStatementNode, bodyNode, out shape)) {
             return false
@@ -12554,6 +12612,9 @@ sealed class ColumnarIlEmitter {
     //   previous = current
     // and the helper restores both count and the carried previous value.
     private func TryEmitVectorizedCountTransitionsWhile(whileNode: int): bool {
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         let shape: NSharpLang.Compiler.Columnar.ColumnarCountTransitionsShape? = null
         if (!TryMatchWhileCountTransitions(whileNode, out shape)) {
             return false
@@ -12562,6 +12623,9 @@ sealed class ColumnarIlEmitter {
     }
 
     private func TryEmitVectorizedCountTransitionsFor(conditionNode: int, iteratorStatementNode: int, bodyNode: int): bool {
+        if (_overflowCheckingEnabled || _protectedDepth > 0) {
+            return false
+        }
         let shape: NSharpLang.Compiler.Columnar.ColumnarCountTransitionsShape? = null
         if (!TryMatchForCountTransitions(conditionNode, iteratorStatementNode, bodyNode, out shape)) {
             return false
@@ -13800,10 +13864,7 @@ sealed class ColumnarIlEmitter {
         }
         if (innerType.IsValueType && !ColumnarTypeOfPlanner.IsSupportedNullable(innerType)) {
             liftedType := typeof(Nullable<int>).GetGenericTypeDefinition().MakeGenericType([innerType])
-            liftedCtor := liftedType.GetConstructor([innerType])
-            if (liftedCtor == null) {
-                return false
-            }
+            liftedCtor := ResolveNullableConstructor(liftedType)
             _il.Emit(OpCodes.Newobj, liftedCtor)
             _il.Emit(OpCodes.Br, finished)
             _il.MarkLabel(escape)
@@ -13845,10 +13906,10 @@ sealed class ColumnarIlEmitter {
             nullableLocal := _il.DeclareLocal(receiverType)
             _il.Emit(OpCodes.Stloc, nullableLocal)
             _il.Emit(OpCodes.Ldloca, nullableLocal)
-            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, receiverType.GetMethod("get_HasValue"), "CLR method get_HasValue")
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, ResolveNullableGetter(receiverType, "HasValue"), "CLR method get_HasValue")
             _il.Emit(OpCodes.Brfalse, escape)
             _il.Emit(OpCodes.Ldloca, nullableLocal)
-            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, receiverType.GetMethod("get_Value"), "CLR method get_Value")
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, ResolveNullableGetter(receiverType, "Value"), "CLR method get_Value")
             columnarResolvedType = receiverType.GetGenericArguments()[0]
             return true
         }
@@ -14953,11 +15014,19 @@ sealed class ColumnarIlEmitter {
             // value binding — `models.Person.Default` is member lookup on a local named `models`.
             let dottedStaticOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef = null
             if (enumReceiverName != null && enumReceiverRoot != null && enumReceiverName.Length > enumReceiverRoot.Length && !_locals.ContainsKey(enumReceiverRoot) && !_liftedLocals.ContainsKey(enumReceiverRoot) && !_paramOrdinals.ContainsKey(enumReceiverRoot) && !_siblings.ContainsKey(enumReceiverRoot) && _typeResolutionStructs.TryGetValue(enumReceiverName, out dottedStaticOwner)) {
+                dottedStaticFieldName := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
                 let dottedStaticFieldOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
                 let dottedStaticFieldRead: System.Reflection.FieldInfo? = null
                 let dottedStaticFieldType: System.Type = null
-                if (ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(dottedStaticOwner, ColumnarNodeTextFacts.Text(_nodes, _source, idx), out dottedStaticFieldOwner, out dottedStaticFieldRead, out dottedStaticFieldType) && dottedStaticFieldRead != null) {
-                    _il.Emit(OpCodes.Ldsfld, dottedStaticFieldRead)
+                if (ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(dottedStaticOwner, dottedStaticFieldName, out dottedStaticFieldOwner, out dottedStaticFieldRead, out dottedStaticFieldType) && dottedStaticFieldRead != null) {
+                    dottedLiteralValue := 0
+                    if dottedStaticFieldOwner != null && dottedStaticFieldOwner.StaticIntConstants.TryGetValue(dottedStaticFieldName, out dottedLiteralValue) {
+                        if !ColumnarFieldMetadataEmitter.TryEmitIntLiteralLoad(_il, dottedStaticFieldType, dottedLiteralValue) {
+                            return false
+                        }
+                    } else {
+                        _il.Emit(OpCodes.Ldsfld, dottedStaticFieldRead)
+                    }
                     columnarResolvedType = dottedStaticFieldType
                     return true
                 }
@@ -15052,7 +15121,7 @@ sealed class ColumnarIlEmitter {
                             if (!EmitMemberWriteLocator(directReadChain)) {
                                 return false
                             }
-                            _il.Emit(OpCodes.Ldfld, directReadField)
+                            _il.Emit(OpCodes.Ldfld, ColumnarSourceSelfInstantiation.BindField(directReadField))
                             columnarResolvedType = directReadField.FieldType
                             return true
                         }
@@ -15110,7 +15179,10 @@ sealed class ColumnarIlEmitter {
                     spanTemp := _il.DeclareLocal(structReceiverType)
                     _il.Emit(OpCodes.Stloc, spanTemp)
                     _il.Emit(OpCodes.Ldloca, spanTemp)
-                    ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, ColumnarEmitReflectionFacts.RequiredGetter(structReceiverType.GetProperty("Length"), "Length getter on a supported span-like type"), "CLR property getter Length")
+                    openSpanLike := structReceiverType.GetGenericTypeDefinition()
+                    openLengthGetter := ColumnarEmitReflectionFacts.RequiredGetter(openSpanLike.GetProperty("Length"), "Length getter on a supported span-like type")
+                    lengthGetter := ResolveClosedGenericMethod(structReceiverType, openLengthGetter, "Length getter")
+                    ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, lengthGetter, "CLR property getter Length")
                     columnarResolvedType = typeof(int)
                     return true
                 }
@@ -15118,12 +15190,13 @@ sealed class ColumnarIlEmitter {
             // `t.ItemN` on a ValueTuple -> ldfld the element (ItemN is a public instance FIELD of ValueTuple).
             // The receiver value (a value type) is already on the stack; ldfld reads the field from it.
             if (ColumnarTypeOfPlanner.IsSupportedValueTuple(structReceiverType)) {
-                itemField := structReceiverType.GetField(member, BindingFlags.Public | BindingFlags.Instance)
-                if (itemField == null) {
+                let itemField: System.Reflection.FieldInfo? = null
+                let itemFieldType: System.Type? = null
+                if (!TryResolveValueTupleField(structReceiverType, member, out itemField, out itemFieldType) || itemField == null || itemFieldType == null) {
                     return false
                 }
                 _il.Emit(OpCodes.Ldfld, itemField)
-                columnarResolvedType = itemField.FieldType
+                columnarResolvedType = itemFieldType
                 return true
             }
             if (structReceiverType == typeof(System.Version) && (member == "Major" || member == "Minor" || member == "Build" || member == "Revision")) {
@@ -16564,6 +16637,19 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = mustElement
                 return true
             }
+            if (mustType.IsGenericParameter) {
+                genericOk := _il.DefineLabel()
+                _il.Emit(OpCodes.Dup)
+                _il.Emit(OpCodes.Box, mustType)
+                _il.Emit(OpCodes.Brtrue, genericOk)
+                _il.Emit(OpCodes.Pop)
+                _il.Emit(OpCodes.Ldstr, "must unwrap failed: value was null")
+                ColumnarEmitReflectionFacts.EmitConstructor(_il, OpCodes.Newobj, typeof(InvalidOperationException).GetConstructor([typeof(string)]), "required CLR constructor with the emitted signature")
+                _il.Emit(OpCodes.Throw)
+                _il.MarkLabel(genericOk)
+                columnarResolvedType = mustType
+                return true
+            }
             if (!mustType.IsValueType) {
                 refOk := _il.DefineLabel()
                 _il.Emit(OpCodes.Dup)
@@ -16664,7 +16750,7 @@ sealed class ColumnarIlEmitter {
             if (ternaryThenIsNull) {
                 // The literal is emitted FIRST, so the other arm's type has to be known before the
                 // branch is written at all.
-                if (!TryGetPreflightExpressionType(ternaryElseNode, out ternaryNullArmType) || ternaryNullArmType == null || ternaryNullArmType.IsValueType) {
+                if (!TryGetPreflightExpressionType(ternaryElseNode, out ternaryNullArmType) || ternaryNullArmType == null || (ternaryNullArmType.IsValueType && !ternaryNullArmType.IsGenericParameter)) {
                     return false
                 }
             }
@@ -16677,7 +16763,13 @@ sealed class ColumnarIlEmitter {
             _il.Emit(OpCodes.Brfalse, ternaryElse)
             let ternaryThenType: System.Type? = null
             if (ternaryThenIsNull) {
-                _il.Emit(OpCodes.Ldnull)
+                if (ternaryNullArmType != null && ternaryNullArmType.IsGenericParameter) {
+                    if (!EmitDefaultValueOfType(ternaryNullArmType)) {
+                        return false
+                    }
+                } else {
+                    _il.Emit(OpCodes.Ldnull)
+                }
                 ternaryThenType = ternaryNullArmType
             } else {
                 if (!EmitExpression(ternaryThenNode, out ternaryThenType)) {
@@ -16687,10 +16779,16 @@ sealed class ColumnarIlEmitter {
             _il.Emit(OpCodes.Br, ternaryEnd)
             _il.MarkLabel(ternaryElse)
             if (ternaryElseIsNull) {
-                if (ternaryThenType == null || ternaryThenType.IsValueType) {
+                if (ternaryThenType == null || (ternaryThenType.IsValueType && !ternaryThenType.IsGenericParameter)) {
                     return false
                 }
-                _il.Emit(OpCodes.Ldnull)
+                if (ternaryThenType.IsGenericParameter) {
+                    if (!EmitDefaultValueOfType(ternaryThenType)) {
+                        return false
+                    }
+                } else {
+                    _il.Emit(OpCodes.Ldnull)
+                }
                 _il.MarkLabel(ternaryEnd)
                 columnarResolvedType = ternaryThenType
                 return true
@@ -17291,12 +17389,10 @@ sealed class ColumnarIlEmitter {
 
         let bclProperty: System.Reflection.PropertyInfo? = null
         if (TryGetSupportedBclReadableProperty(ownerType, member, out bclProperty)) {
-            _il.Emit(OpCodes.Ldloc, ownerLocal)
-            bclPropertyIl := _il
-            bclPropertyMethodForOpcode := bclProperty.GetMethod
-            bclPropertyOpCode := (must bclPropertyMethodForOpcode).IsVirtual ? OpCodes.Callvirt : OpCodes.Call
+            _il.Emit(ownerType.IsValueType ? OpCodes.Ldloca : OpCodes.Ldloc, ownerLocal)
             bclPropertyMethod := bclProperty.GetMethod
-            ColumnarEmitReflectionFacts.EmitMethod(bclPropertyIl, bclPropertyOpCode, bclPropertyMethod, "required CLR method for this emitted instruction")
+            bclPropertyOpCode := ownerType.IsValueType ? OpCodes.Call : OpCodes.Callvirt
+            ColumnarEmitReflectionFacts.EmitMethod(_il, bclPropertyOpCode, bclPropertyMethod, "required CLR method for this emitted instruction")
             memberType = bclProperty.PropertyType
             return StoreReadablePatternMember(memberType, out memberLocal)
         }
@@ -17346,6 +17442,8 @@ sealed class ColumnarIlEmitter {
         leadingCount := sliceIndex >= 0 ? sliceIndex : childCount
         trailingCount := sliceIndex >= 0 ? childCount - sliceIndex - 1 : 0
         minimumLength := leadingCount + trailingCount
+        _il.Emit(OpCodes.Ldloc, matchLocal)
+        _il.Emit(OpCodes.Brfalse, failLabel)
         lengthLocal := _il.DeclareLocal(typeof(int))
         _il.Emit(OpCodes.Ldloc, matchLocal)
         _il.Emit(OpCodes.Ldlen)
@@ -17367,13 +17465,6 @@ sealed class ColumnarIlEmitter {
             _il.MarkLabel(nextElement)
         }
 
-        if (sliceIndex >= 0) {
-            sliceNode := Child(patternNode, sliceIndex)
-            if (!EmitArrayListSliceBinding(sliceNode, matchValueType, elementType, matchLocal, lengthLocal, leadingCount, trailingCount)) {
-                return false
-            }
-        }
-
         for i := 0; i < trailingCount; i++ {
             nextElement := _il.DefineLabel()
             patternIndex := sliceIndex + 1 + i
@@ -17381,6 +17472,13 @@ sealed class ColumnarIlEmitter {
                 return false
             }
             _il.MarkLabel(nextElement)
+        }
+
+        if (sliceIndex >= 0) {
+            sliceNode := Child(patternNode, sliceIndex)
+            if (!EmitArrayListSliceBinding(sliceNode, matchValueType, elementType, matchLocal, lengthLocal, leadingCount, trailingCount)) {
+                return false
+            }
         }
 
         _il.Emit(OpCodes.Br, successLabel)
@@ -17493,21 +17591,26 @@ sealed class ColumnarIlEmitter {
             if (!EmitExpression(operandNode, out relType) || relType != matchValueType) {
                 return false
             }
-            // Plain ordered Clt/Cgt for ALL types (matches  exactly, incl. NaN/large ulong). `<`/`>` take the
-            // arm when the compare is TRUE; `<=`/`>=` are the negations — take when FALSE. Branch to successLabel
-            // when taken, else fall to the `Br failLabel`.
+            // Mirror EmitComparison: unsigned integrals use Clt_Un/Cgt_Un, and floats negate the
+            // unordered complement (Cgt_Un/Clt_Un) for <=/>= so NaN returns false on every relational test.
+            relUnsigned := matchValueType == typeof(ulong) || matchValueType == typeof(uint) || matchValueType == typeof(char) || matchValueType == typeof(byte) || matchValueType == typeof(ushort)
+            relFloat := matchValueType == typeof(double) || matchValueType == typeof(float)
+            relLt := relUnsigned ? OpCodes.Clt_Un : OpCodes.Clt
+            relGt := relUnsigned ? OpCodes.Cgt_Un : OpCodes.Cgt
+            relLtComplement := relFloat ? OpCodes.Clt_Un : relLt
+            relGtComplement := relFloat ? OpCodes.Cgt_Un : relGt
             columnarSwitchValue6 := ColumnarNodeTextFacts.Text(_nodes, _source, patternNode)
             if columnarSwitchValue6 == "<" {
-                _il.Emit(OpCodes.Clt)
+                _il.Emit(relLt)
                 _il.Emit(OpCodes.Brtrue, successLabel)
             } else if columnarSwitchValue6 == ">" {
-                _il.Emit(OpCodes.Cgt)
+                _il.Emit(relGt)
                 _il.Emit(OpCodes.Brtrue, successLabel)
             } else if columnarSwitchValue6 == "<=" {
-                _il.Emit(OpCodes.Cgt)
+                _il.Emit(relGtComplement)
                 _il.Emit(OpCodes.Brfalse, successLabel)
             } else if columnarSwitchValue6 == ">=" {
-                _il.Emit(OpCodes.Clt)
+                _il.Emit(relLtComplement)
                 _il.Emit(OpCodes.Brfalse, successLabel)
             } else {
                 return false
@@ -17929,20 +18032,39 @@ sealed class ColumnarIlEmitter {
     private func EmitAnonymousUnionTypeBindingPattern(patternNode: int, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
         let armType: System.Type? = null
         let bindName: string? = null
-        let isMethod: System.Reflection.MethodInfo? = null
-        let asMethod: System.Reflection.MethodInfo? = null
-        if (!TryResolveAnonymousUnionTypeBindingPattern(patternNode, matchValueType, out armType, out bindName) || !TryGetAnonymousUnionGenericMethod(matchValueType, "Is", armType, out isMethod) || !TryGetAnonymousUnionGenericMethod(matchValueType, "As", armType, out asMethod)) {
+        let indexGetter: System.Reflection.MethodInfo? = null
+        if (!TryResolveAnonymousUnionTypeBindingPattern(patternNode, matchValueType, out armType, out bindName) || !TryGetAnonymousUnionIndexGetter(matchValueType, out indexGetter)) {
             return false
         }
 
-        _il.Emit(OpCodes.Ldloca, matchLocal)
-        _il.Emit(OpCodes.Call, isMethod)
-        _il.Emit(OpCodes.Brfalse, failLabel)
+        arms := matchValueType.GetGenericArguments()
+        armIndex := -1
+        for i := 0; i < arms.Length; i++ {
+            if (TypesEquivalent(armType, arms[i])) {
+                armIndex = i
+                break
+            }
+        }
+        if (armIndex < 0) {
+            return false
+        }
 
+        let asMethod: System.Reflection.MethodInfo? = null
         if (bindName != "_") {
             if (ColumnarClosureBindingPlanner.IsVisibleBindingName(bindName, _locals, _paramOrdinals, _liftedLocals, _boxedCaptures, _enclosingBindingNames)) {
                 return false
             }
+            if (!TryGetAnonymousUnionGenericMethod(matchValueType, "As", armType, out asMethod)) {
+                return false
+            }
+        }
+
+        _il.Emit(OpCodes.Ldloca, matchLocal)
+        _il.Emit(OpCodes.Call, indexGetter)
+        _il.Emit(OpCodes.Ldc_I4, armIndex)
+        _il.Emit(OpCodes.Bne_Un, failLabel)
+
+        if (bindName != "_") {
             bindLocal := _il.DeclareLocal(armType)
             _il.Emit(OpCodes.Ldloca, matchLocal)
             _il.Emit(OpCodes.Call, asMethod)
@@ -18184,46 +18306,32 @@ sealed class ColumnarIlEmitter {
     // !(a < b)
 
     private func EmitArrayElementLoad(elementType: Type): void {
-        if (elementType == typeof(bool)) {
+        if (elementType == typeof(bool) || elementType == typeof(byte)) {
             _il.Emit(OpCodes.Ldelem_U1)
+        } else if (elementType == typeof(sbyte)) {
+            _il.Emit(OpCodes.Ldelem_I1)
+        } else if (elementType == typeof(short)) {
+            _il.Emit(OpCodes.Ldelem_I2)
+        } else if (elementType == typeof(char) || elementType == typeof(ushort)) {
+            _il.Emit(OpCodes.Ldelem_U2)
+        } else if (elementType == typeof(int)) {
+            _il.Emit(OpCodes.Ldelem_I4)
+        } else if (elementType == typeof(uint)) {
+            _il.Emit(OpCodes.Ldelem_U4)
+        } else if (elementType == typeof(long) || elementType == typeof(ulong)) {
+            _il.Emit(OpCodes.Ldelem_I8)
+        } else if (elementType == typeof(double)) {
+            _il.Emit(OpCodes.Ldelem_R8)
+        } else if (elementType == typeof(float)) {
+            _il.Emit(OpCodes.Ldelem_R4)
+        } else if (elementType == typeof(string)) {
+            _il.Emit(OpCodes.Ldelem_Ref)
+        } else if (elementType.IsGenericParameter) {
+            _il.Emit(OpCodes.Ldelem, elementType)
+        } else if (!elementType.IsValueType) {
+            _il.Emit(OpCodes.Ldelem_Ref)
         } else {
-            if (elementType == typeof(int)) {
-                _il.Emit(OpCodes.Ldelem_I4)
-            } else {
-                if (elementType == typeof(uint)) {
-                    _il.Emit(OpCodes.Ldelem_U4)
-                } else {
-                    if (elementType == typeof(long) || elementType == typeof(ulong)) {
-                        _il.Emit(OpCodes.Ldelem_I8)
-                    } else {
-                        if (elementType == typeof(char)) {
-                            _il.Emit(OpCodes.Ldelem_U2)
-                        } else {
-                            if (elementType == typeof(double)) {
-                                _il.Emit(OpCodes.Ldelem_R8)
-                            } else {
-                                if (elementType == typeof(float)) {
-                                    _il.Emit(OpCodes.Ldelem_R4)
-                                } else {
-                                    if (elementType == typeof(string)) {
-                                        _il.Emit(OpCodes.Ldelem_Ref)
-                                    } else {
-                                        if (elementType.IsGenericParameter) {
-                                            _il.Emit(OpCodes.Ldelem, elementType)
-                                        } else {
-                                            if (!elementType.IsValueType) {
-                                                _il.Emit(OpCodes.Ldelem_Ref)
-                                            } else {
-                                                _il.Emit(OpCodes.Ldelem, elementType)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            _il.Emit(OpCodes.Ldelem, elementType)
         }
     }
 
@@ -18359,7 +18467,7 @@ sealed class ColumnarIlEmitter {
                                 return false
                             }
                         }
-                        _il.Emit(OpCodes.Call, addressableStructMethod.Builder)
+                        _il.Emit(OpCodes.Call, ColumnarSourceSelfInstantiation.Bind(addressableStructMethod.Builder))
                         resolvedClrType = addressableStructMethod.ReturnType
                         return true
                     }
@@ -18436,7 +18544,7 @@ sealed class ColumnarIlEmitter {
             return false
         }
         receiverName := ColumnarNodeTextFacts.Text(_nodes, _source, receiver)
-        return !_locals.ContainsKey(receiverName) && !_liftedLocals.ContainsKey(receiverName) && !_paramOrdinals.ContainsKey(receiverName) && !_siblings.ContainsKey(receiverName) && !IsCurrentInstanceMemberName(receiverName) && !IsCurrentStaticMemberName(receiverName)
+        return !_locals.ContainsKey(receiverName) && !_liftedLocals.ContainsKey(receiverName) && (_boxedCaptures == null || !_boxedCaptures.ContainsKey(receiverName)) && !_paramOrdinals.ContainsKey(receiverName) && !_siblings.ContainsKey(receiverName) && !IsCurrentInstanceMemberName(receiverName) && !IsCurrentStaticMemberName(receiverName)
     }
 
     // A BARE IDENTIFIER IN RECEIVER POSITION IS A VALUE WHENEVER THE ENCLOSING TYPE DECLARES IT.
@@ -19023,30 +19131,73 @@ sealed class ColumnarIlEmitter {
 
         readOnlySpanByte := typeof(ReadOnlySpan<byte>)
         spanByte := typeof(Span<byte>)
-        slice := readOnlySpanByte.GetMethod("Slice", [typeof(int), typeof(int)])
+        srcSlice := readOnlySpanByte.GetMethod("Slice", [typeof(int), typeof(int)])
+        dstSlice := spanByte.GetMethod("Slice", [typeof(int), typeof(int)])
         copyTo := readOnlySpanByte.GetMethod("CopyTo", [spanByte])
-        if (slice == null || copyTo == null) {
+        argOutOfRangeCtor := typeof(ArgumentOutOfRangeException).GetConstructor([typeof(string)])
+        if (srcSlice == null || dstSlice == null || copyTo == null || argOutOfRangeCtor == null) {
             return false
         }
 
+        // Evaluate all 4 arguments in strict source order before validation and copy.
         if (!EmitDeclaredCallArgument(sourceNode, readOnlySpanByte, false)) {
             return false
         }
         sourceTemp := _il.DeclareLocal(readOnlySpanByte)
         _il.Emit(OpCodes.Stloc, sourceTemp)
-        _il.Emit(OpCodes.Ldloca, sourceTemp)
-        _il.Emit(OpCodes.Ldc_I4_0)
-        if (!EmitDeclaredCallArgument(Child(callIdx, 4), typeof(int), false)) {
-            return false
-        }
-        _il.Emit(OpCodes.Call, slice)
 
-        slicedTemp := _il.DeclareLocal(readOnlySpanByte)
-        _il.Emit(OpCodes.Stloc, slicedTemp)
-        _il.Emit(OpCodes.Ldloca, slicedTemp)
         if (!EmitDeclaredCallArgument(destinationNode, spanByte, false)) {
             return false
         }
+        dstTemp := _il.DeclareLocal(spanByte)
+        _il.Emit(OpCodes.Stloc, dstTemp)
+
+        if (!EmitDeclaredCallArgument(Child(callIdx, 3), typeof(int), false)) {
+            return false
+        }
+        dstSizeTemp := _il.DeclareLocal(typeof(int))
+        _il.Emit(OpCodes.Stloc, dstSizeTemp)
+
+        if (!EmitDeclaredCallArgument(Child(callIdx, 4), typeof(int), false)) {
+            return false
+        }
+        byteCountTemp := _il.DeclareLocal(typeof(int))
+        _il.Emit(OpCodes.Stloc, byteCountTemp)
+
+        // Validate dstSize >= 0, byteCount >= 0, and byteCount <= dstSize.
+        boundsBad := _il.DefineLabel()
+        boundsOk := _il.DefineLabel()
+        _il.Emit(OpCodes.Ldloc, dstSizeTemp)
+        _il.Emit(OpCodes.Ldc_I4_0)
+        _il.Emit(OpCodes.Blt, boundsBad)
+        _il.Emit(OpCodes.Ldloc, byteCountTemp)
+        _il.Emit(OpCodes.Ldc_I4_0)
+        _il.Emit(OpCodes.Blt, boundsBad)
+        _il.Emit(OpCodes.Ldloc, byteCountTemp)
+        _il.Emit(OpCodes.Ldloc, dstSizeTemp)
+        _il.Emit(OpCodes.Ble, boundsOk)
+        _il.MarkLabel(boundsBad)
+        _il.Emit(OpCodes.Ldstr, "sourceBytesToCopy")
+        _il.Emit(OpCodes.Newobj, argOutOfRangeCtor)
+        _il.Emit(OpCodes.Throw)
+        _il.MarkLabel(boundsOk)
+
+        _il.Emit(OpCodes.Ldloca, sourceTemp)
+        _il.Emit(OpCodes.Ldc_I4_0)
+        _il.Emit(OpCodes.Ldloc, byteCountTemp)
+        _il.Emit(OpCodes.Call, srcSlice)
+        slicedSrcTemp := _il.DeclareLocal(readOnlySpanByte)
+        _il.Emit(OpCodes.Stloc, slicedSrcTemp)
+
+        _il.Emit(OpCodes.Ldloca, dstTemp)
+        _il.Emit(OpCodes.Ldc_I4_0)
+        _il.Emit(OpCodes.Ldloc, dstSizeTemp)
+        _il.Emit(OpCodes.Call, dstSlice)
+        slicedDstTemp := _il.DeclareLocal(spanByte)
+        _il.Emit(OpCodes.Stloc, slicedDstTemp)
+
+        _il.Emit(OpCodes.Ldloca, slicedSrcTemp)
+        _il.Emit(OpCodes.Ldloc, slicedDstTemp)
         _il.Emit(OpCodes.Call, copyTo)
         resolvedClrType = ColumnarTypeOfPlanner.RequiredVoidType()
         return true
@@ -21125,7 +21276,8 @@ sealed class ColumnarIlEmitter {
         if (TypesEquivalent(valueType, targetType) && (targetType == typeof(int) || targetType == typeof(long) || targetType == typeof(uint) || targetType == typeof(ulong) || targetType == typeof(double) || targetType == typeof(float))) {
             scalarIl := _il
             scalarUnsigned := targetType == typeof(uint) || targetType == typeof(ulong)
-            scalarOpCode := op == "+" ? OpCodes.Add : op == "-" ? OpCodes.Sub : op == "*" ? OpCodes.Mul : scalarUnsigned ? OpCodes.Div_Un : OpCodes.Div
+            scalarChecked := _overflowCheckingEnabled && (targetType == typeof(int) || targetType == typeof(long) || targetType == typeof(uint) || targetType == typeof(ulong))
+            scalarOpCode := op == "+" ? (scalarChecked ? (scalarUnsigned ? OpCodes.Add_Ovf_Un : OpCodes.Add_Ovf) : OpCodes.Add) : op == "-" ? (scalarChecked ? (scalarUnsigned ? OpCodes.Sub_Ovf_Un : OpCodes.Sub_Ovf) : OpCodes.Sub) : op == "*" ? (scalarChecked ? (scalarUnsigned ? OpCodes.Mul_Ovf_Un : OpCodes.Mul_Ovf) : OpCodes.Mul) : scalarUnsigned ? OpCodes.Div_Un : OpCodes.Div
             scalarIl.Emit(scalarOpCode)
             return true
         }
@@ -21351,9 +21503,18 @@ sealed class ColumnarIlEmitter {
         if (!leftKnown && !rightKnown) {
             return false
         }
+        if (leftKnown && rightKnown) {
+            expectedLeft := leftLifted ? leftType.GetGenericArguments()[0] : leftType
+            expectedRight := rightLifted ? rightType.GetGenericArguments()[0] : rightType
+            if (!TypesEquivalent(expectedLeft, expectedRight)) {
+                return false
+            }
+        }
 
         leftLocal: LocalBuilder? = null
+        leftValueLocal: LocalBuilder? = null
         rightLocal: LocalBuilder? = null
+        rightValueLocal: LocalBuilder? = null
 
         emittedLeft: System.Type? = null
         if (!EmitExpressionPreservingNullable(leftNode, out emittedLeft) || emittedLeft == null) {
@@ -21364,8 +21525,9 @@ sealed class ColumnarIlEmitter {
             leftElement = emittedLeft.GetGenericArguments()[0]
             leftLocal = _il.DeclareLocal(emittedLeft)
             _il.Emit(OpCodes.Stloc, leftLocal)
-            _il.Emit(OpCodes.Ldloca, leftLocal)
-            _il.Emit(OpCodes.Call, ResolveNullableMethod(emittedLeft, "GetValueOrDefault", []))
+        } else {
+            leftValueLocal = _il.DeclareLocal(emittedLeft)
+            _il.Emit(OpCodes.Stloc, leftValueLocal)
         }
 
         emittedRight: System.Type? = null
@@ -21377,29 +21539,111 @@ sealed class ColumnarIlEmitter {
             rightElement = emittedRight.GetGenericArguments()[0]
             rightLocal = _il.DeclareLocal(emittedRight)
             _il.Emit(OpCodes.Stloc, rightLocal)
-            _il.Emit(OpCodes.Ldloca, rightLocal)
-            _il.Emit(OpCodes.Call, ResolveNullableMethod(emittedRight, "GetValueOrDefault", []))
+        } else {
+            rightValueLocal = _il.DeclareLocal(emittedRight)
+            _il.Emit(OpCodes.Stloc, rightValueLocal)
         }
         if (!TypesEquivalent(leftElement, rightElement)) {
             return false
         }
-        if (!EmitLiftedEqualityElementComparison(leftElement, rightElement)) {
-            return false
-        }
 
-        if (leftLocal != null) {
-            _il.Emit(OpCodes.Ldloca, leftLocal)
-            _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedLeft, "HasValue"))
-        }
-        if (rightLocal != null) {
-            _il.Emit(OpCodes.Ldloca, rightLocal)
-            _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedRight, "HasValue"))
-        }
-        if (leftLocal != null && rightLocal != null) {
+        if (IsLiftedEqualityElement(leftElement)) {
+            if (leftLocal != null) {
+                _il.Emit(OpCodes.Ldloca, leftLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableMethod(emittedLeft, "GetValueOrDefault", []))
+            } else {
+                _il.Emit(OpCodes.Ldloc, leftValueLocal)
+            }
+            if (rightLocal != null) {
+                _il.Emit(OpCodes.Ldloca, rightLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableMethod(emittedRight, "GetValueOrDefault", []))
+            } else {
+                _il.Emit(OpCodes.Ldloc, rightValueLocal)
+            }
             _il.Emit(OpCodes.Ceq)
-        }
-        if (leftLocal != null || rightLocal != null) {
-            _il.Emit(OpCodes.And)
+
+            if (leftLocal != null) {
+                _il.Emit(OpCodes.Ldloca, leftLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedLeft, "HasValue"))
+            }
+            if (rightLocal != null) {
+                _il.Emit(OpCodes.Ldloca, rightLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedRight, "HasValue"))
+            }
+            if (leftLocal != null && rightLocal != null) {
+                _il.Emit(OpCodes.Ceq)
+            }
+            if (leftLocal != null || rightLocal != null) {
+                _il.Emit(OpCodes.And)
+            }
+        } else {
+            // For user-defined op_Equality and open generic T, check HasValue FIRST so op_Equality
+            // is never called on null operands and (S?)null == (S?)null evaluates to true.
+            if (leftLocal != null && rightLocal != null) {
+                hasValueMatch := _il.DefineLabel()
+                bothPresent := _il.DefineLabel()
+                done := _il.DefineLabel()
+                _il.Emit(OpCodes.Ldloca, leftLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedLeft, "HasValue"))
+                _il.Emit(OpCodes.Ldloca, rightLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedRight, "HasValue"))
+                _il.Emit(OpCodes.Beq, hasValueMatch)
+                _il.Emit(OpCodes.Ldc_I4_0)
+                _il.Emit(OpCodes.Br, done)
+                _il.MarkLabel(hasValueMatch)
+                _il.Emit(OpCodes.Ldloca, leftLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedLeft, "HasValue"))
+                _il.Emit(OpCodes.Brtrue, bothPresent)
+                _il.Emit(OpCodes.Ldc_I4_1)
+                _il.Emit(OpCodes.Br, done)
+                _il.MarkLabel(bothPresent)
+                _il.Emit(OpCodes.Ldloca, leftLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableMethod(emittedLeft, "GetValueOrDefault", []))
+                _il.Emit(OpCodes.Ldloca, rightLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableMethod(emittedRight, "GetValueOrDefault", []))
+                if (!EmitLiftedEqualityElementComparison(leftElement, rightElement)) {
+                    return false
+                }
+                _il.MarkLabel(done)
+            } else if (leftLocal != null) {
+                leftPresent := _il.DefineLabel()
+                done := _il.DefineLabel()
+                _il.Emit(OpCodes.Ldloca, leftLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedLeft, "HasValue"))
+                _il.Emit(OpCodes.Brtrue, leftPresent)
+                _il.Emit(OpCodes.Ldc_I4_0)
+                _il.Emit(OpCodes.Br, done)
+                _il.MarkLabel(leftPresent)
+                _il.Emit(OpCodes.Ldloca, leftLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableMethod(emittedLeft, "GetValueOrDefault", []))
+                _il.Emit(OpCodes.Ldloc, rightValueLocal)
+                if (!EmitLiftedEqualityElementComparison(leftElement, rightElement)) {
+                    return false
+                }
+                _il.MarkLabel(done)
+            } else if (rightLocal != null) {
+                rightPresent := _il.DefineLabel()
+                done := _il.DefineLabel()
+                _il.Emit(OpCodes.Ldloca, rightLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(emittedRight, "HasValue"))
+                _il.Emit(OpCodes.Brtrue, rightPresent)
+                _il.Emit(OpCodes.Ldc_I4_0)
+                _il.Emit(OpCodes.Br, done)
+                _il.MarkLabel(rightPresent)
+                _il.Emit(OpCodes.Ldloc, leftValueLocal)
+                _il.Emit(OpCodes.Ldloca, rightLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableMethod(emittedRight, "GetValueOrDefault", []))
+                if (!EmitLiftedEqualityElementComparison(leftElement, rightElement)) {
+                    return false
+                }
+                _il.MarkLabel(done)
+            } else {
+                _il.Emit(OpCodes.Ldloc, leftValueLocal)
+                _il.Emit(OpCodes.Ldloc, rightValueLocal)
+                if (!EmitLiftedEqualityElementComparison(leftElement, rightElement)) {
+                    return false
+                }
+            }
         }
 
         if (op == "!=") {
@@ -21979,6 +22223,12 @@ sealed class ColumnarIlEmitter {
             return true
         }
         if (op == "<<" || op == ">>") {
+            shiftMask: sbyte = (sbyte)31
+            if (opType == typeof(long) || opType == typeof(ulong)) {
+                shiftMask = (sbyte)63
+            }
+            _il.Emit(OpCodes.Ldc_I4_S, shiftMask)
+            _il.Emit(OpCodes.And)
             shiftEmitter := _il
             shiftOpcode := op == "<<" ? OpCodes.Shl : unsigned ? OpCodes.Shr_Un : OpCodes.Shr
             shiftEmitter.Emit(shiftOpcode)
@@ -22116,33 +22366,35 @@ sealed class ColumnarIlEmitter {
             return false
         }
 
+        mixedUnsigned := opType == typeof(uint) || opType == typeof(ulong)
+        mixedChecked := _overflowCheckingEnabled && (opType == typeof(int) || opType == typeof(long) || opType == typeof(uint) || opType == typeof(ulong))
         if (op == "+") {
-            _il.Emit(OpCodes.Add)
+            _il.Emit(mixedChecked ? (mixedUnsigned ? OpCodes.Add_Ovf_Un : OpCodes.Add_Ovf) : OpCodes.Add)
             resolvedClrType = opType
             return true
         }
         if (op == "-") {
-            _il.Emit(OpCodes.Sub)
+            _il.Emit(mixedChecked ? (mixedUnsigned ? OpCodes.Sub_Ovf_Un : OpCodes.Sub_Ovf) : OpCodes.Sub)
             resolvedClrType = opType
             return true
         }
         if (op == "*") {
-            _il.Emit(OpCodes.Mul)
+            _il.Emit(mixedChecked ? (mixedUnsigned ? OpCodes.Mul_Ovf_Un : OpCodes.Mul_Ovf) : OpCodes.Mul)
             resolvedClrType = opType
             return true
         }
         if (op == "/") {
-            _il.Emit(OpCodes.Div)
+            _il.Emit(mixedUnsigned ? OpCodes.Div_Un : OpCodes.Div)
             resolvedClrType = opType
             return true
         }
         if (op == "%") {
-            _il.Emit(OpCodes.Rem)
+            _il.Emit(mixedUnsigned ? OpCodes.Rem_Un : OpCodes.Rem)
             resolvedClrType = opType
             return true
         }
         if (op == "<" || op == ">" || op == "<=" || op == ">=") {
-            EmitComparison(op, false, opType == typeof(double) || opType == typeof(float))
+            EmitComparison(op, mixedUnsigned, opType == typeof(double) || opType == typeof(float))
             resolvedClrType = typeof(bool)
             return true
         }
@@ -22258,6 +22510,20 @@ sealed class ColumnarIlEmitter {
         }
 
         return false
+    }
+
+    private static func TryGetAnonymousUnionIndexGetter(unionType: Type, out getter: MethodInfo): bool {
+        getter = null
+        if (!ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(unionType)) {
+            return false
+        }
+
+        openIndex := typeof(NSharpLang.Runtime.Union<int, int>).GetGenericTypeDefinition().GetProperty("Index", BindingFlags.Public | BindingFlags.Instance)
+        if (openIndex == null || openIndex.GetGetMethod() == null) {
+            return false
+        }
+        getter = ResolveClosedGenericMethod(unionType, openIndex.GetGetMethod(), "Union.Index getter")
+        return true
     }
 
     private func TryEmitSupportedBclPropertyAssignment(receiverNode: int, member: string, valueNode: int): bool {
@@ -22604,6 +22870,13 @@ sealed class ColumnarIlEmitter {
         if (nodeKind != ColumnarExpressionNodeKind.NullLiteralExpression || target.IsValueType) {
             return false
         }
+        if (target.IsGenericParameter) {
+            if (!EmitDefaultValueOfType(target)) {
+                return false
+            }
+            resolvedClrType = target
+            return true
+        }
         _il.Emit(OpCodes.Ldnull)
         resolvedClrType = target
         return true
@@ -22701,6 +22974,7 @@ sealed class ColumnarIlEmitter {
 
     private func TryEmitArrayLiteralAsType(node: int, target: Type, out resolvedClrType: Type): bool {
         resolvedClrType = null
+        node = UnwrapParenthesizedNode(node)
         if (!CanUseArrayLiteralAsType(node, target)) {
             return false
         }
@@ -22931,46 +23205,28 @@ sealed class ColumnarIlEmitter {
     }
 
     private func EmitArrayElementStore(elementType: Type): bool {
-        if (elementType == typeof(bool)) {
+        if (elementType == typeof(bool) || elementType == typeof(byte) || elementType == typeof(sbyte)) {
             _il.Emit(OpCodes.Stelem_I1)
+        } else if (elementType == typeof(char) || elementType == typeof(short) || elementType == typeof(ushort)) {
+            _il.Emit(OpCodes.Stelem_I2)
+        } else if (elementType == typeof(int) || elementType == typeof(uint)) {
+            _il.Emit(OpCodes.Stelem_I4)
+        } else if (elementType == typeof(long) || elementType == typeof(ulong)) {
+            _il.Emit(OpCodes.Stelem_I8)
+        } else if (elementType == typeof(double)) {
+            _il.Emit(OpCodes.Stelem_R8)
+        } else if (elementType == typeof(float)) {
+            _il.Emit(OpCodes.Stelem_R4)
+        } else if (elementType == typeof(string)) {
+            _il.Emit(OpCodes.Stelem_Ref)
+        } else if (elementType.IsGenericParameter) {
+            _il.Emit(OpCodes.Stelem, elementType)
+        } else if (!elementType.IsValueType) {
+            _il.Emit(OpCodes.Stelem_Ref)
+        } else if (elementType is TypeBuilder || ColumnarTypeOfPlanner.IsSupportedType(elementType)) {
+            _il.Emit(OpCodes.Stelem, elementType)
         } else {
-            if (elementType == typeof(int) || elementType == typeof(uint)) {
-                _il.Emit(OpCodes.Stelem_I4)
-            } else {
-                if (elementType == typeof(long) || elementType == typeof(ulong)) {
-                    _il.Emit(OpCodes.Stelem_I8)
-                } else {
-                    if (elementType == typeof(char)) {
-                        _il.Emit(OpCodes.Stelem_I2)
-                    } else {
-                        if (elementType == typeof(double)) {
-                            _il.Emit(OpCodes.Stelem_R8)
-                        } else {
-                            if (elementType == typeof(float)) {
-                                _il.Emit(OpCodes.Stelem_R4)
-                            } else {
-                                if (elementType == typeof(string)) {
-                                    _il.Emit(OpCodes.Stelem_Ref)
-                                } else {
-                                    if (elementType.IsGenericParameter) {
-                                        _il.Emit(OpCodes.Stelem, elementType)
-                                    } else {
-                                        if (!elementType.IsValueType) {
-                                            _il.Emit(OpCodes.Stelem_Ref)
-                                        } else {
-                                            if (elementType is TypeBuilder || ColumnarTypeOfPlanner.IsSupportedType(elementType)) {
-                                                _il.Emit(OpCodes.Stelem, elementType)
-                                            } else {
-                                                return false
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            return false
         }
         return true
     }
@@ -23018,7 +23274,12 @@ sealed class ColumnarIlEmitter {
             if (!ConstantConversionFacts.IsLiteralZero(text, negative)) {
                 return false
             }
-            _il.Emit(OpCodes.Ldc_I4_0)
+            enumUnderlying := ResolveEnumUnderlyingType(target)
+            if (enumUnderlying == typeof(long) || enumUnderlying == typeof(ulong)) {
+                _il.Emit(OpCodes.Ldc_I8, 0L)
+            } else {
+                _il.Emit(OpCodes.Ldc_I4_0)
+            }
             resolvedClrType = target
             return true
         }
@@ -23112,9 +23373,10 @@ sealed class ColumnarIlEmitter {
                         return false
                     }
 
+                    boundThisField := ColumnarSourceSelfInstantiation.BindField(thisField)
                     _il.Emit(OpCodes.Ldarg_0)
                     _il.Emit(OpCodes.Dup)
-                    _il.Emit(OpCodes.Ldfld, thisField)
+                    _il.Emit(OpCodes.Ldfld, boundThisField)
                     oldValue: LocalBuilder? = null
                     if (keepValue) {
                         oldValue = _il.DeclareLocal(targetType)
@@ -23122,7 +23384,7 @@ sealed class ColumnarIlEmitter {
                         _il.Emit(OpCodes.Stloc, oldValue)
                     }
                     EmitPostfixStep(targetType, ColumnarNodeTextFacts.Text(_nodes, _source, idx))
-                    _il.Emit(OpCodes.Stfld, thisField)
+                    _il.Emit(OpCodes.Stfld, boundThisField)
                     if (oldValue != null) {
                         _il.Emit(OpCodes.Ldloc, oldValue)
                     }
@@ -23364,14 +23626,8 @@ sealed class ColumnarIlEmitter {
             return false
         }
         ownerIsValue := chain.ReceiverType != null && !IsReferenceWriteLink(chain.ReceiverType)
-        getterOpcode := OpCodes.Call
-        if (getter.IsVirtual && !ownerIsValue) {
-            getterOpcode = OpCodes.Callvirt
-        }
-        setterOpcode := OpCodes.Call
-        if (setter.IsVirtual && !ownerIsValue) {
-            setterOpcode = OpCodes.Callvirt
-        }
+        getterOpcode := ownerIsValue ? OpCodes.Call : OpCodes.Callvirt
+        setterOpcode := ownerIsValue ? OpCodes.Call : OpCodes.Callvirt
         _il.Emit(OpCodes.Dup)
         _il.Emit(getterOpcode, getter)
         if (isStep) {
@@ -23892,6 +24148,23 @@ sealed class ColumnarIlEmitter {
     private static func IsSzArrayType(resolvedClrType: Type): bool => ColumnarTypeEquivalenceFacts.IsSzArrayType(resolvedClrType)
 
     private static func TryGetElementType(resolvedClrType: Type): Type? => ColumnarTypeEquivalenceFacts.TryGetElementType(resolvedClrType)
+
+    private func ResolveEnumUnderlyingType(enumType: Type): Type {
+        if (enumType is TypeBuilder || RuntimeTypeShapeFacts.IsEnumBuilder(enumType)) {
+            return typeof(int)
+        }
+        try {
+            underlying := enumType.GetEnumUnderlyingType()
+            if (underlying != null) {
+                return underlying
+            }
+        } catch ex: NotSupportedException {
+            return typeof(int)
+        } catch ex: NotImplementedException {
+            return typeof(int)
+        }
+        return typeof(int)
+    }
 
     private func IsKnownEnumType(resolvedClrType: Type): bool {
         if (RuntimeTypeShapeFacts.IsEnumType(resolvedClrType)) {
@@ -25056,10 +25329,15 @@ sealed class ColumnarIlEmitter {
             return true
         }
 
-        // A USER-DEFINED OPERATOR A REFERENCED TYPE DECLARES PRODUCES WHAT ITS METHOD RETURNS. The
-        // emission arm (`TryEmitRuntimeUserDefinedBinary`) selects it from the same two operand types, so
-        // `a - b` over two `DateTime`s is a `TimeSpan` here too -- and `Math.Abs((a - b).TotalDays)` can
-        // type its argument instead of declining the whole local.
+        // A USER-DEFINED OPERATOR A SOURCE OR REFERENCED TYPE DECLARES PRODUCES WHAT ITS METHOD
+        // RETURNS. The emission arms (`TryEmitSourceUserDefinedBinary` / `TryEmitRuntimeUserDefinedBinary`)
+        // select it from the same two operand types, so `b1 == b2` over a source class with `operator ==`
+        // and `a - b` over two `DateTime`s both type cleanly here.
+        sourceOperator := ColumnarSourceOperatorResolver.ResolveBinary(op, leftType, rightType, _typeResolutionStructs.Values)
+        if (sourceOperator.IsSelected && sourceOperator.Method != null) {
+            columnarResolvedType = sourceOperator.ReturnType
+            return true
+        }
         if (!(ColumnarRuntimeOperatorResolver.IsIlPrimitiveOperandType(leftType) && ColumnarRuntimeOperatorResolver.IsIlPrimitiveOperandType(rightType))) {
             runtimeOperator := ColumnarRuntimeOperatorResolver.ResolveBinary(op, leftType, rightType)
             if (runtimeOperator.IsSelected && runtimeOperator.Method != null) {
@@ -30761,7 +31039,7 @@ sealed class ColumnarIlEmitter {
                     return false
                 }
                 _il.Emit(OpCodes.Ldarg_0)
-                _il.Emit(OpCodes.Ldflda, bareField)
+                _il.Emit(OpCodes.Ldflda, ColumnarSourceSelfInstantiation.BindField(bareField))
                 return true
             }
             return false
@@ -30793,19 +31071,11 @@ sealed class ColumnarIlEmitter {
         if (TryEmitUserDefinedConversion(sourceType, targetType, true)) {
             return true
         }
-        if (IsKnownEnumType(targetType)) {
-            if (IsKnownEnumType(sourceType)) {
-                sourceType = typeof(int)
-            }
-            if (!ColumnarNumericFacts.IsIntPromotable(sourceType)) {
-                return false
-            }
-            return true
-        }
         if (ColumnarReferenceCoercionPlanner.TryEmitExternalInterfaceUpcast(sourceType, targetType, _structRegistry, _il)) {
             return true
         }
-        if (!ColumnarNumericFacts.IsCastableScalar(targetType)) {
+        targetIsEnum := IsKnownEnumType(targetType)
+        if (!targetIsEnum && !ColumnarNumericFacts.IsCastableScalar(targetType)) {
             if (sourceType == typeof(object)) {
                 targetBuilder := targetType as TypeBuilder
                 if (targetBuilder != null) {
@@ -30880,43 +31150,33 @@ sealed class ColumnarIlEmitter {
             }
             return false
         }
-        // UNBOXING TO A SCALAR is the mirror of the boxing conversion above, and it has the same
+        // UNBOXING TO A SCALAR OR ENUM is the mirror of the boxing conversion above, and it has the same
         // three legal sources C# gives it: `object`, `System.ValueType`, and an interface the
         // boxed type implements. `unbox.any` is the opcode for all three, and it is the same one
         // the non-scalar target arm already emits for a source-defined struct.
-        if (targetType.IsValueType && !(must sourceType).IsValueType && !sourceType.IsGenericParameter && (sourceType == typeof(object) || sourceType == typeof(ValueType) || sourceType.IsInterface)) {
+        if ((targetType.IsValueType || targetIsEnum) && !(must sourceType).IsValueType && !sourceType.IsGenericParameter && (sourceType == typeof(object) || sourceType == typeof(ValueType) || sourceType.IsInterface)) {
             _il.Emit(OpCodes.Unbox_Any, targetType)
             return true
         }
-        // An i4-underlying enum operand is its int on the stack, so `enum as <numeric>` is a cast FROM int:
-        // enum->int is identity (no opcode), enum->long/double/etc. widens exactly like int->long/double. The
-        // N# backend path emits the same (the underlying-int value, then the same numeric conversion).
-        if (IsKnownEnumType(sourceType)) {
-            sourceType = typeof(int)
-        }
-        if (!ColumnarNumericFacts.IsCastableScalar(sourceType)) {
+        effectiveSource := IsKnownEnumType(sourceType) ? ResolveEnumUnderlyingType(sourceType) : sourceType
+        effectiveTarget := targetIsEnum ? ResolveEnumUnderlyingType(targetType) : targetType
+        if (!ColumnarNumericFacts.IsCastableScalar(effectiveSource) || !ColumnarNumericFacts.IsCastableScalar(effectiveTarget)) {
             return false
         }
-        // Emit the conversion only when the stack representation differs (char->int and same-type casts
-        // are no-ops). The opcode is TARGET-driven, matching the N# backend path (TryGetNumericConversionOpcode):
-        // -> double = conv.r8, -> float = conv.r4, -> long = conv.i8, -> char = conv.u2, -> int = conv.i4.
-        // float/double->int truncates toward zero exactly as the N# backend path's conv.i4 does (same opcode).
-        if (sourceType != targetType) {
+        if (effectiveSource != effectiveTarget) {
             // DECIMAL casts route through System.Decimal's conversion operators (not conv opcodes):
             // TO decimal = op_Implicit(int/long/...)/op_Explicit(double/float); FROM decimal =
             // op_Explicit(decimal)->target — the exact IL emit.
-            if (targetType == typeof(decimal) || sourceType == typeof(decimal)) {
-                conversionName := targetType == typeof(decimal) && sourceType != typeof(double) && sourceType != typeof(float) ? "op_Implicit" : "op_Explicit"
-                fromType := targetType == typeof(decimal) ? (ColumnarNumericFacts.IsIntPromotable(sourceType) && sourceType != typeof(char) ? typeof(int) : sourceType) : typeof(decimal)
-                // (small-int sources are already extended i4 — fromType above maps them to the
-                // int operator; char keeps its own op_Implicit(char).)
+            if (effectiveTarget == typeof(decimal) || effectiveSource == typeof(decimal)) {
+                conversionName := effectiveTarget == typeof(decimal) && effectiveSource != typeof(double) && effectiveSource != typeof(float) ? "op_Implicit" : "op_Explicit"
+                fromType := effectiveTarget == typeof(decimal) ? (ColumnarNumericFacts.IsIntPromotable(effectiveSource) && effectiveSource != typeof(char) ? typeof(int) : effectiveSource) : typeof(decimal)
                 decimalConversion: MethodInfo? = null
                 for m in typeof(decimal).GetMethods(BindingFlags.Public | BindingFlags.Static) {
                     if (m.Name != conversionName) {
                         continue
                     }
                     ps := m.GetParameters()
-                    if (ps.Length == 1 && ps[0].ParameterType == fromType && m.ReturnType == (targetType == typeof(decimal) ? typeof(decimal) : targetType)) {
+                    if (ps.Length == 1 && ps[0].ParameterType == fromType && m.ReturnType == (effectiveTarget == typeof(decimal) ? typeof(decimal) : effectiveTarget)) {
                         decimalConversion = m
                         break
                     }
@@ -30927,60 +31187,94 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Call, decimalConversion)
                 return true
             }
-            if (targetType == typeof(double)) {
+            sourceIsUnsigned := effectiveSource == typeof(byte) || effectiveSource == typeof(ushort) || effectiveSource == typeof(char) || effectiveSource == typeof(uint) || effectiveSource == typeof(ulong)
+            if (effectiveTarget == typeof(double)) {
+                if (effectiveSource == typeof(uint) || effectiveSource == typeof(ulong)) {
+                    _il.Emit(OpCodes.Conv_R_Un)
+                }
                 _il.Emit(OpCodes.Conv_R8)
-            } else {
-                // any numeric -> double (widen)
-                if (targetType == typeof(float)) {
-                    _il.Emit(OpCodes.Conv_R4)
-                } else {
-                    // any numeric -> float
-                    if (targetType == typeof(long)) {
-                        _il.Emit(OpCodes.Conv_I8)
+            } else if (effectiveTarget == typeof(float)) {
+                if (effectiveSource == typeof(uint) || effectiveSource == typeof(ulong)) {
+                    _il.Emit(OpCodes.Conv_R_Un)
+                }
+                _il.Emit(OpCodes.Conv_R4)
+            } else if (effectiveTarget == typeof(long)) {
+                if (_overflowCheckingEnabled) {
+                    if (effectiveSource == typeof(ulong)) {
+                        _il.Emit(OpCodes.Conv_Ovf_I8_Un)
+                    } else if (effectiveSource == typeof(double) || effectiveSource == typeof(float)) {
+                        _il.Emit(OpCodes.Conv_Ovf_I8)
+                    } else if (effectiveSource == typeof(uint)) {
+                        _il.Emit(OpCodes.Conv_U8)
                     } else {
-                        // i4-slot/double/float -> long (sign-extend)
-                        if (targetType == typeof(ulong)) {
-                            uncheckedUInt64Emitter := _il
-                            uncheckedUInt64Opcode := sourceType == typeof(uint) ? OpCodes.Conv_U8 : OpCodes.Conv_I8
-                            uncheckedUInt64Emitter.Emit(uncheckedUInt64Opcode)
-                        } else {
-                            // N# unchecked: int sign-extends, uint zero-extends
-                            if (targetType == typeof(char)) {
-                                _il.Emit(OpCodes.Conv_U2)
-                            } else {
-                                // -> char (truncate)
-                                if (targetType == typeof(byte)) {
-                                    _il.Emit(OpCodes.Conv_U1)
-                                } else {
-                                    // -> byte (truncate)
-                                    if (targetType == typeof(sbyte)) {
-                                        _il.Emit(OpCodes.Conv_I1)
-                                    } else {
-                                        // -> sbyte (truncate)
-                                        if (targetType == typeof(short)) {
-                                            _il.Emit(OpCodes.Conv_I2)
-                                        } else {
-                                            // -> short (truncate)
-                                            if (targetType == typeof(ushort)) {
-                                                _il.Emit(OpCodes.Conv_U2)
-                                            } else {
-                                                // -> ushort (truncate)
-                                                if (targetType == typeof(uint) || targetType == typeof(int)) {
-                                                    // -> int/uint: i8/r8/r4 sources truncate to the i4 slot; i4-slot sources are identity
-                                                    // (N# unchecked emits nothing for int<->uint<->small-int slot-mates).
-                                                    if (sourceType == typeof(long) || sourceType == typeof(ulong) || sourceType == typeof(double) || sourceType == typeof(float)) {
-                                                        uncheckedInt32Emitter := _il
-                                                        uncheckedInt32Opcode := targetType == typeof(uint) ? OpCodes.Conv_U4 : OpCodes.Conv_I4
-                                                        uncheckedInt32Emitter.Emit(uncheckedInt32Opcode)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        _il.Emit(OpCodes.Conv_I8)
                     }
+                } else if (effectiveSource == typeof(uint)) {
+                    _il.Emit(OpCodes.Conv_U8)
+                } else if (effectiveSource != typeof(ulong)) {
+                    _il.Emit(OpCodes.Conv_I8)
+                }
+            } else if (effectiveTarget == typeof(ulong)) {
+                if (_overflowCheckingEnabled) {
+                    if (effectiveSource == typeof(uint) || effectiveSource == typeof(byte) || effectiveSource == typeof(ushort) || effectiveSource == typeof(char)) {
+                        _il.Emit(OpCodes.Conv_U8)
+                    } else {
+                        _il.Emit(OpCodes.Conv_Ovf_U8)
+                    }
+                } else if (effectiveSource == typeof(uint) || effectiveSource == typeof(byte) || effectiveSource == typeof(ushort) || effectiveSource == typeof(char) || effectiveSource == typeof(double) || effectiveSource == typeof(float)) {
+                    _il.Emit(OpCodes.Conv_U8)
+                } else if (effectiveSource != typeof(long)) {
+                    _il.Emit(OpCodes.Conv_I8)
+                }
+            } else if (effectiveTarget == typeof(char) || effectiveTarget == typeof(ushort)) {
+                if (_overflowCheckingEnabled) {
+                    if (effectiveSource == typeof(uint) || effectiveSource == typeof(ulong)) {
+                        _il.Emit(OpCodes.Conv_Ovf_U2_Un)
+                    } else if (effectiveSource != typeof(byte) && effectiveSource != typeof(char) && effectiveSource != typeof(ushort)) {
+                        _il.Emit(OpCodes.Conv_Ovf_U2)
+                    }
+                } else if (effectiveSource != typeof(byte) && effectiveSource != typeof(char) && effectiveSource != typeof(ushort)) {
+                    _il.Emit(OpCodes.Conv_U2)
+                }
+            } else if (effectiveTarget == typeof(byte)) {
+                if (_overflowCheckingEnabled) {
+                    _il.Emit(sourceIsUnsigned ? OpCodes.Conv_Ovf_U1_Un : OpCodes.Conv_Ovf_U1)
+                } else {
+                    _il.Emit(OpCodes.Conv_U1)
+                }
+            } else if (effectiveTarget == typeof(sbyte)) {
+                if (_overflowCheckingEnabled) {
+                    _il.Emit(sourceIsUnsigned ? OpCodes.Conv_Ovf_I1_Un : OpCodes.Conv_Ovf_I1)
+                } else {
+                    _il.Emit(OpCodes.Conv_I1)
+                }
+            } else if (effectiveTarget == typeof(short)) {
+                if (_overflowCheckingEnabled) {
+                    if (effectiveSource != typeof(sbyte) && effectiveSource != typeof(byte)) {
+                        _il.Emit(sourceIsUnsigned ? OpCodes.Conv_Ovf_I2_Un : OpCodes.Conv_Ovf_I2)
+                    }
+                } else if (effectiveSource != typeof(sbyte) && effectiveSource != typeof(byte)) {
+                    _il.Emit(OpCodes.Conv_I2)
+                }
+            } else if (effectiveTarget == typeof(uint)) {
+                if (_overflowCheckingEnabled) {
+                    if (effectiveSource == typeof(ulong)) {
+                        _il.Emit(OpCodes.Conv_Ovf_U4_Un)
+                    } else if (effectiveSource != typeof(byte) && effectiveSource != typeof(ushort) && effectiveSource != typeof(char)) {
+                        _il.Emit(OpCodes.Conv_Ovf_U4)
+                    }
+                } else if (effectiveSource == typeof(long) || effectiveSource == typeof(ulong) || effectiveSource == typeof(double) || effectiveSource == typeof(float)) {
+                    _il.Emit(OpCodes.Conv_U4)
+                }
+            } else if (effectiveTarget == typeof(int)) {
+                if (_overflowCheckingEnabled) {
+                    if (effectiveSource == typeof(uint) || effectiveSource == typeof(ulong)) {
+                        _il.Emit(OpCodes.Conv_Ovf_I4_Un)
+                    } else if (effectiveSource == typeof(long) || effectiveSource == typeof(double) || effectiveSource == typeof(float)) {
+                        _il.Emit(OpCodes.Conv_Ovf_I4)
+                    }
+                } else if (effectiveSource == typeof(long) || effectiveSource == typeof(ulong) || effectiveSource == typeof(double) || effectiveSource == typeof(float)) {
+                    _il.Emit(OpCodes.Conv_I4)
                 }
             }
         }
@@ -31811,17 +32105,16 @@ sealed class ColumnarIlEmitter {
         if (ColumnarInterpolationSplitter.TrySplitEquality(text, out equalityLeftText, out equalityOperator, out equalityRightText)) {
             let equalityLeft: NSharpLang.Compiler.Columnar.ColumnarInterpolationHolePlan? = null
             let equalityRight: NSharpLang.Compiler.Columnar.ColumnarInterpolationHolePlan? = null
-            if (!TryResolveInterpolationChainPlan(equalityLeftText, true, out equalityLeft) || !TryResolveInterpolationChainPlan(equalityRightText, true, out equalityRight) || equalityLeft.ValueType == null || equalityRight.ValueType == null || !TypesEquivalent(equalityLeft.ValueType, equalityRight.ValueType) || !IsSupportedInterpolationEqualityType(equalityLeft.ValueType)) {
-                return false
+            if (TryResolveInterpolationChainPlan(equalityLeftText, true, out equalityLeft) && TryResolveInterpolationChainPlan(equalityRightText, true, out equalityRight) && equalityLeft != null && equalityRight != null && equalityLeft.ValueType != null && equalityRight.ValueType != null && TypesEquivalent(equalityLeft.ValueType, equalityRight.ValueType) && IsSupportedInterpolationEqualityType(equalityLeft.ValueType)) {
+                equalityPlan := new ColumnarInterpolationHolePlan()
+                equalityPlan.BinaryOperator = equalityOperator
+                equalityPlan.BinaryLeft = equalityLeft
+                equalityPlan.BinaryRight = equalityRight
+                equalityPlan.ValueType = typeof(bool)
+                equalityPlan.Format = format
+                plan = equalityPlan
+                return true
             }
-            equalityPlan := new ColumnarInterpolationHolePlan()
-            equalityPlan.BinaryOperator = equalityOperator
-            equalityPlan.BinaryLeft = equalityLeft
-            equalityPlan.BinaryRight = equalityRight
-            equalityPlan.ValueType = typeof(bool)
-            equalityPlan.Format = format
-            plan = equalityPlan
-            return true
         }
 
         // The integer-additive constant FOLD is decided by the N# splitter owner
@@ -32209,67 +32502,16 @@ sealed class ColumnarIlEmitter {
         if (TypesEquivalent(sourceType, targetType)) {
             return true
         }
-        if (targetType == typeof(decimal) || sourceType == typeof(decimal)) {
+        effectiveSource := IsKnownEnumType(sourceType) ? ResolveEnumUnderlyingType(sourceType) : sourceType
+        effectiveTarget := IsKnownEnumType(targetType) ? ResolveEnumUnderlyingType(targetType) : targetType
+        if (effectiveTarget == typeof(decimal) || effectiveSource == typeof(decimal)) {
             return false
         }
-        if (IsKnownEnumType(targetType)) {
-            enumSource := IsKnownEnumType(sourceType) ? typeof(int) : sourceType
-            return ColumnarNumericFacts.IsIntPromotable(enumSource)
-        }
-        if (!ColumnarNumericFacts.IsCastableScalar(targetType)) {
-            return false
-        }
-        scalarSource := IsKnownEnumType(sourceType) ? typeof(int) : sourceType
-        return ColumnarNumericFacts.IsCastableScalar(scalarSource)
+        return ColumnarNumericFacts.IsCastableScalar(effectiveSource) && ColumnarNumericFacts.IsCastableScalar(effectiveTarget)
     }
 
     private func EmitInterpolationCast(sourceType: Type, targetType: Type): void {
-        if (TypesEquivalent(sourceType, targetType) || IsKnownEnumType(targetType)) {
-            return
-        }
-        if (IsKnownEnumType(sourceType)) {
-            sourceType = typeof(int)
-        }
-        if (sourceType == targetType) {
-            return
-        }
-        if (targetType == typeof(double)) {
-            _il.Emit(OpCodes.Conv_R8)
-        } else {
-            if (targetType == typeof(float)) {
-                _il.Emit(OpCodes.Conv_R4)
-            } else {
-                if (targetType == typeof(long)) {
-                    _il.Emit(OpCodes.Conv_I8)
-                } else {
-                    if (targetType == typeof(ulong)) {
-                        _il.Emit(OpCodes.Conv_U8)
-                    } else {
-                        if (targetType == typeof(uint)) {
-                            _il.Emit(OpCodes.Conv_U4)
-                        } else {
-                            if (targetType == typeof(char) || targetType == typeof(ushort)) {
-                                _il.Emit(OpCodes.Conv_U2)
-                            } else {
-                                if (targetType == typeof(byte)) {
-                                    _il.Emit(OpCodes.Conv_U1)
-                                } else {
-                                    if (targetType == typeof(sbyte)) {
-                                        _il.Emit(OpCodes.Conv_I1)
-                                    } else {
-                                        if (targetType == typeof(short)) {
-                                            _il.Emit(OpCodes.Conv_I2)
-                                        } else {
-                                            _il.Emit(OpCodes.Conv_I4)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        TryEmitCastConversion(sourceType, targetType)
     }
 
     private func EmitInterpolationEquality(op: string, operandType: Type): void {
@@ -32320,9 +32562,12 @@ sealed class ColumnarIlEmitter {
         }
         typeBuilder := columnarResolvedType as TypeBuilder
         if (typeBuilder != null) {
+            if (ColumnarSourceOperatorResolver.ResolveBinary("==", columnarResolvedType, columnarResolvedType, _typeResolutionStructs.Values).IsSelected || ColumnarSourceOperatorResolver.ResolveBinary("!=", columnarResolvedType, columnarResolvedType, _typeResolutionStructs.Values).IsSelected || ColumnarRuntimeOperatorResolver.ResolveBinary("==", columnarResolvedType, columnarResolvedType).HasCandidates || ColumnarRuntimeOperatorResolver.ResolveBinary("!=", columnarResolvedType, columnarResolvedType).HasCandidates) {
+                return false
+            }
             referenceDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, typeBuilder)
             if (referenceDef != null && referenceDef.IsReference) {
-                return true
+                return !referenceDef.IsRecord
             }
             recordDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, typeBuilder)
             return recordDef != null && !recordDef.IsReference && recordDef.IsRecord && recordDef.RecordEquals != null
@@ -32354,7 +32599,7 @@ sealed class ColumnarIlEmitter {
         if (!TypesEquivalent(leftType, rightType) && !ColumnarReferenceConversionFacts.TryEmitReferenceConversion(leftType, rightType) && !ColumnarReferenceConversionFacts.TryEmitReferenceConversion(rightType, leftType)) {
             return false
         }
-        return !ColumnarRuntimeOperatorResolver.ResolveBinary("==", leftType, rightType).HasCandidates
+        return !ColumnarRuntimeOperatorResolver.ResolveBinary("==", leftType, rightType).HasCandidates && !ColumnarSourceOperatorResolver.ResolveBinary("==", leftType, rightType, _typeResolutionStructs.Values).IsSelected
     }
 
     private func IsReferenceEqualityOperand(operandType: Type): bool {
@@ -32792,7 +33037,7 @@ sealed class ColumnarIlEmitter {
             // definition that created its accessors; this walk is metadata's half of the same search,
             // and skipping the builder rungs is what lets a source class whose base is external reach
             // the base's events without crashing the compiler.
-            if (walk as TypeBuilder == null && walk as EnumBuilder == null) {
+            if (walk as TypeBuilder == null && walk as EnumBuilder == null && !RuntimeTypeShapeFacts.ContainsBuilderBoundType(walk)) {
                 candidate := walk.GetEvent(eventName, flags)
                 if (candidate != null) {
                     return candidate
@@ -32807,6 +33052,9 @@ sealed class ColumnarIlEmitter {
     // its type is still a `TypeBuilder`, so the accessors come from the definition that made them.
     private func FindSourceEventOnChain(ownerType: Type, eventName: string, staticOnly: bool): ColumnarEventDef {
         ownerBuilder := ownerType as TypeBuilder
+        if (ownerBuilder == null && ColumnarTypeOfPlanner.IsClosedSourceGeneric(ownerType)) {
+            ownerBuilder = ownerType.GetGenericTypeDefinition() as TypeBuilder
+        }
         if (ownerBuilder == null) {
             return null
         }
@@ -33006,7 +33254,8 @@ sealed class ColumnarIlEmitter {
         // whole prefix resolves to a TYPE is a static subscription with no receiver at all.
         let ownerType: System.Type? = null
         let receiverLocal: System.Reflection.Emit.LocalBuilder? = null
-        if (targetKind == ColumnarExpressionNodeKind.BaseMemberExpression) {
+        isBaseTarget := targetKind == ColumnarExpressionNodeKind.BaseMemberExpression
+        if (isBaseTarget) {
             if (_currentStruct == null || !_currentStruct.IsReference) {
                 return Decline("emit.on.base-receiver", "`on base.<Event>` needs an enclosing reference type", targetNode)
             }
@@ -33018,7 +33267,7 @@ sealed class ColumnarIlEmitter {
                 return Decline("emit.on.base-receiver", "the enclosing type has no base type to subscribe through", targetNode)
             }
             ownerType = baseType
-            receiverLocal = _il.DeclareLocal(_currentStruct.Builder)
+            receiverLocal = _il.DeclareLocal(ColumnarSourceSelfInstantiation.Of(_currentStruct.Builder))
             _il.Emit(OpCodes.Ldarg_0)
             _il.Emit(OpCodes.Stloc, receiverLocal)
         } else if (targetKind == ColumnarExpressionNodeKind.IdentifierExpression) {
@@ -33034,7 +33283,7 @@ sealed class ColumnarIlEmitter {
                 if (!_currentStruct.IsReference) {
                     return Decline("emit.on.value-type-receiver", "an instance event cannot be bound through a value-type receiver", targetNode)
                 }
-                receiverLocal = _il.DeclareLocal(ownerType)
+                receiverLocal = _il.DeclareLocal(ColumnarSourceSelfInstantiation.Of(ownerType))
                 _il.Emit(OpCodes.Ldarg_0)
                 _il.Emit(OpCodes.Stloc, receiverLocal)
             }
@@ -33069,9 +33318,15 @@ sealed class ColumnarIlEmitter {
         let removeMethod: System.Reflection.MethodInfo? = null
         sourceEvent := FindSourceEventOnChain(ownerType, eventName, receiverLocal == null)
         if (sourceEvent != null) {
-            handlerType = sourceEvent.HandlerType
-            addMethod = ColumnarSourceSelfInstantiation.BindOn(ColumnarSourceSelfInstantiation.Of(ownerType), sourceEvent.Add)
-            removeMethod = ColumnarSourceSelfInstantiation.BindOn(ColumnarSourceSelfInstantiation.Of(ownerType), sourceEvent.Remove)
+            if (ColumnarTypeOfPlanner.IsClosedSourceGeneric(ownerType) && sourceEvent.Add.DeclaringType == ownerType.GetGenericTypeDefinition()) {
+                handlerType = ColumnarClosedGenericMemberResolver.SubstituteInterfaceMemberType(sourceEvent.HandlerType, ownerType)
+                addMethod = ColumnarSourceSelfInstantiation.BindOn(ownerType, sourceEvent.Add)
+                removeMethod = ColumnarSourceSelfInstantiation.BindOn(ownerType, sourceEvent.Remove)
+            } else {
+                handlerType = sourceEvent.HandlerType
+                addMethod = ColumnarSourceSelfInstantiation.Bind(sourceEvent.Add)
+                removeMethod = ColumnarSourceSelfInstantiation.Bind(sourceEvent.Remove)
+            }
         } else {
             eventInfo := FindEventOnChain(ownerType, eventName, receiverLocal == null)
             if (eventInfo == null) {
@@ -33115,26 +33370,37 @@ sealed class ColumnarIlEmitter {
         handlerLocal := _il.DeclareLocal(handlerType)
         _il.Emit(OpCodes.Stloc, handlerLocal)
 
-        if (receiverLocal != null) {
-            _il.Emit(OpCodes.Ldloc, receiverLocal)
-        }
-        _il.Emit(OpCodes.Ldloc, handlerLocal)
-        _il.Emit(addMethod.IsStatic ? OpCodes.Call : OpCodes.Callvirt, addMethod)
-
-        // THE REMOVE ACCESSOR, BOUND TO THIS RECEIVER, as an `Action<THandler>` the handle keeps. A
-        // virtual accessor takes `ldvirtftn` over the receiver so an override on the runtime type wins,
-        // which is the same dispatch the `add_` above just used.
-        actionType := typeof(Action<int>).GetGenericTypeDefinition().MakeGenericType([handlerType])
-        actionCtor := actionType.GetConstructor([typeof(object), typeof(IntPtr)])
-        if (actionCtor == null) {
+        // THE REMOVE ACCESSOR, BOUND TO THIS RECEIVER, as an `Action<THandler>` the handle keeps.
+        // Construct both `Action<THandler>` and `NSharpEventSubscription<THandler>` BEFORE calling
+        // `addMethod`, so a failure or decline during construction cannot leave a leaked subscription.
+        // For `base.<Event>`, both `add` and `remove` bind non-virtually (`call` and `ldftn`).
+        openAction := typeof(Action<int>).GetGenericTypeDefinition()
+        actionType := openAction.MakeGenericType([handlerType])
+        openActionCtor := openAction.GetConstructor([typeof(object), typeof(IntPtr)])
+        if (openActionCtor == null) {
             return Decline("emit.on.remove-delegate", "Action<T> has no (object, IntPtr) constructor", idx)
         }
+        actionCtor := ResolveClosedGenericCtor(actionType, openActionCtor, "Action<T> constructor")
+
+        let openSubscription: System.Type? = null
+        if (!ColumnarTypeOfPlanner.TryResolveRuntimeGenericDefinition("NSharpLang.Runtime.NSharpEventSubscription`1", "NSharpLang.Runtime", out openSubscription)) {
+            return Decline("emit.on.runtime-handle", "the N# runtime's event-subscription handle type could not be resolved", idx)
+        }
+        subscriptionType := openSubscription.MakeGenericType([handlerType])
+        openSubArg := openSubscription.GetGenericArguments()[0]
+        openSubAction := openAction.MakeGenericType([openSubArg])
+        openSubCtor := openSubscription.GetConstructor([openSubAction, openSubArg])
+        if (openSubCtor == null) {
+            return Decline("emit.on.runtime-handle", "the N# runtime's event-subscription handle has no (Action<T>, T) constructor", idx)
+        }
+        subscriptionCtor := ResolveClosedGenericCtor(subscriptionType, openSubCtor, "NSharpEventSubscription<T> constructor")
+
         if (receiverLocal == null) {
             _il.Emit(OpCodes.Ldnull)
             _il.Emit(OpCodes.Ldftn, removeMethod)
         } else {
             _il.Emit(OpCodes.Ldloc, receiverLocal)
-            if (removeMethod.IsVirtual && !removeMethod.IsFinal) {
+            if (!isBaseTarget && removeMethod.IsVirtual && !removeMethod.IsFinal) {
                 _il.Emit(OpCodes.Dup)
                 _il.Emit(OpCodes.Ldvirtftn, removeMethod)
             } else {
@@ -33143,17 +33409,13 @@ sealed class ColumnarIlEmitter {
         }
         _il.Emit(OpCodes.Newobj, actionCtor)
         _il.Emit(OpCodes.Ldloc, handlerLocal)
-
-        let openSubscription: System.Type? = null
-        if (!ColumnarTypeOfPlanner.TryResolveRuntimeGenericDefinition("NSharpLang.Runtime.NSharpEventSubscription`1", "NSharpLang.Runtime", out openSubscription)) {
-            return Decline("emit.on.runtime-handle", "the N# runtime's event-subscription handle type could not be resolved", idx)
-        }
-        subscriptionType := openSubscription.MakeGenericType([handlerType])
-        subscriptionCtor := subscriptionType.GetConstructor([actionType, handlerType])
-        if (subscriptionCtor == null) {
-            return Decline("emit.on.runtime-handle", "the N# runtime's event-subscription handle has no (Action<T>, T) constructor", idx)
-        }
         _il.Emit(OpCodes.Newobj, subscriptionCtor)
+
+        if (receiverLocal != null) {
+            _il.Emit(OpCodes.Ldloc, receiverLocal)
+        }
+        _il.Emit(OpCodes.Ldloc, handlerLocal)
+        _il.Emit((addMethod.IsStatic || isBaseTarget) ? OpCodes.Call : OpCodes.Callvirt, addMethod)
         // THE STATIC TYPE IS THE NON-GENERIC ROOT, which is what makes every `on` result and every `off`
         // target one type — the same identity `Analyzer` gives the expression, so the two halves of the
         // feature cannot disagree about what a handle is.
@@ -33909,6 +34171,11 @@ sealed class ColumnarIlEmitter {
                 currentStruct,
                 selectedDefinition.Builder
             )
+        } else {
+            selfOwner := ColumnarSourceSelfInstantiation.Of(currentStruct.Builder)
+            if ColumnarTypeOfPlanner.IsClosedSourceGeneric(selfOwner) {
+                chosenCtor = TypeBuilder.GetConstructor(selfOwner, selectedDefinition.Builder)
+            }
         }
         return true
     }

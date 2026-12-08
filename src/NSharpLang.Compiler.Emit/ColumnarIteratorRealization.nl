@@ -854,7 +854,7 @@ class ColumnarIteratorRealization {
         sm.AddInterfaceImplementation(typeof(IAsyncDisposable))
 
         fields := new FieldInfo[](shape.FieldCount)
-        continuationField: FieldInfo = null
+        continuationIndex := -1
         i := 0
         while i < shape.FieldCount {
             fieldType: Type = null
@@ -891,7 +891,7 @@ class ColumnarIteratorRealization {
             fieldHandle: FieldInfo = fieldBuilder
             fields[i] = fieldHandle
             if role == ColumnarIteratorPlanner.ContinuationFieldRole() {
-                continuationField = fields[i]
+                continuationIndex = i
             }
             i = i + 1
         }
@@ -928,7 +928,7 @@ class ColumnarIteratorRealization {
         ColumnarEmitReflectionFacts.EmitConstructor(ctorIl, OpCodes.Call, objectCtor, "System.Object parameterless constructor")
         ctorIl.Emit(OpCodes.Ldarg_0)
         ctorIl.Emit(OpCodes.Ldarg_1)
-        ctorIl.Emit(OpCodes.Stfld, fields[0])
+        ctorIl.Emit(OpCodes.Stfld, memberFields[0])
         ctorIl.Emit(OpCodes.Ldarg_0)
         ctorIl.Emit(OpCodes.Ldarg_0)
         coreHandle := memberCore
@@ -938,7 +938,7 @@ class ColumnarIteratorRealization {
         actionConstructorTypes[1] = typeof(IntPtr)
         actionCtor := typeof(Action).GetConstructor(actionConstructorTypes)
         ColumnarEmitReflectionFacts.EmitConstructor(ctorIl, OpCodes.Newobj, actionCtor, "System.Action(object, IntPtr) delegate constructor")
-        ctorIl.Emit(OpCodes.Stfld, continuationField)
+        ctorIl.Emit(OpCodes.Stfld, memberFields[continuationIndex])
         ctorIl.Emit(OpCodes.Ret)
 
         ctorHandle: ConstructorInfo = memberCtor
