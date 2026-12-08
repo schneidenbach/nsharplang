@@ -275,7 +275,7 @@ func DevSinceWords(run: ProcessRun): string {
 
 test "dev since selects each Compiler.Core slice directory's own subsystem" {
     slices: string[] = ["Semantics"]
-    expected: string[] = ["Analyzer estate"]
+    expected: string[] = ["Analyzer compiler-self-contracts estate metamorphic-invariants scaling-and-soundness-guards"]
     index := 0
     while index < slices.Length {
         run := DevSinceRun("src/NSharpLang.Compiler.Core/" + slices[index] + "/Probe.nl")
@@ -305,7 +305,7 @@ test "dev since treats a change to the carved Compiler.Model project as central 
 test "dev since selects the carved Compiler.Syntax project's subsystem, and runs everything for its build configuration" {
     run := DevSinceRun("src/NSharpLang.Compiler.Syntax/Probe.nl")
     assert run.ExitCode == 0, run.Report()
-    assert DevSinceWords(run) == "Columnar estate", "selected '" + DevSinceWords(run) + "': " + run.Report()
+    assert DevSinceWords(run) == "Columnar compiler-self-contracts estate metamorphic-invariants scaling-and-soundness-guards", "selected '" + DevSinceWords(run) + "': " + run.Report()
     assert !run.Stderr.Contains("EVERYTHING (fail-safe)"), run.Report()
 
     for configuration in ["project.yml", "NSharpLang.Compiler.Syntax.csproj", "global.json"] {
@@ -319,7 +319,7 @@ test "dev since selects the carved Compiler.Syntax project's subsystem, and runs
 test "dev since selects the carved Compiler.Tooling project's subsystem, and runs everything for its build configuration" {
     run := DevSinceRun("src/NSharpLang.Compiler.Tooling/Probe.nl")
     assert run.ExitCode == 0, run.Report()
-    assert DevSinceWords(run) == "estate", "selected '" + DevSinceWords(run) + "': " + run.Report()
+    assert DevSinceWords(run) == "estate metamorphic-invariants", "selected '" + DevSinceWords(run) + "': " + run.Report()
     assert !run.Stderr.Contains("EVERYTHING (fail-safe)"), run.Report()
 
     for configuration in ["project.yml", "NSharpLang.Compiler.Tooling.csproj", "global.json"] {
@@ -333,7 +333,7 @@ test "dev since selects the carved Compiler.Tooling project's subsystem, and run
 test "dev since selects the carved Compiler.Plan project's subsystem, and runs everything for its build configuration" {
     run := DevSinceRun("src/NSharpLang.Compiler.Plan/Probe.nl")
     assert run.ExitCode == 0, run.Report()
-    assert DevSinceWords(run) == "Columnar estate", "selected '" + DevSinceWords(run) + "': " + run.Report()
+    assert DevSinceWords(run) == "Columnar compiler-self-contracts csharp-differential-oracle estate il-shape-contracts ilverify-torture-matrix metadata-abi-contracts", "selected '" + DevSinceWords(run) + "': " + run.Report()
     assert !run.Stderr.Contains("EVERYTHING (fail-safe)"), run.Report()
 
     for configuration in ["project.yml", "NSharpLang.Compiler.Plan.csproj", "global.json"] {
@@ -347,7 +347,7 @@ test "dev since selects the carved Compiler.Plan project's subsystem, and runs e
 test "dev since selects the carved Compiler.Emit project's subsystem, and runs everything for its build configuration" {
     run := DevSinceRun("src/NSharpLang.Compiler.Emit/Probe.nl")
     assert run.ExitCode == 0, run.Report()
-    assert DevSinceWords(run) == "Columnar estate", "selected '" + DevSinceWords(run) + "': " + run.Report()
+    assert DevSinceWords(run) == "Columnar compiler-self-contracts csharp-differential-oracle estate il-shape-contracts ilverify-torture-matrix metadata-abi-contracts", "selected '" + DevSinceWords(run) + "': " + run.Report()
     assert !run.Stderr.Contains("EVERYTHING (fail-safe)"), run.Report()
 
     for configuration in ["project.yml", "NSharpLang.Compiler.Emit.csproj", "global.json"] {
@@ -361,7 +361,7 @@ test "dev since selects the carved Compiler.Emit project's subsystem, and runs e
 test "dev since selects the carved Compiler.CodeIntel project's subsystem, and runs everything for its build configuration" {
     run := DevSinceRun("src/NSharpLang.Compiler.CodeIntel/Probe.nl")
     assert run.ExitCode == 0, run.Report()
-    assert DevSinceWords(run) == "LanguageServer completion doc estate query", "selected '" + DevSinceWords(run) + "': " + run.Report()
+    assert DevSinceWords(run) == "LanguageServer completion doc estate metamorphic-invariants query", "selected '" + DevSinceWords(run) + "': " + run.Report()
     assert !run.Stderr.Contains("EVERYTHING (fail-safe)"), run.Report()
 
     for configuration in ["project.yml", "NSharpLang.Compiler.CodeIntel.csproj", "global.json"] {
@@ -375,7 +375,7 @@ test "dev since selects the carved Compiler.CodeIntel project's subsystem, and r
 test "dev since selects the carved Compiler.Driver project's subsystem, and runs everything for its build configuration" {
     run := DevSinceRun("src/NSharpLang.Compiler.Driver/Probe.nl")
     assert run.ExitCode == 0, run.Report()
-    assert DevSinceWords(run) == "cli daemon estate", "selected '" + DevSinceWords(run) + "': " + run.Report()
+    assert DevSinceWords(run) == "cli compiler-self-contracts daemon estate metamorphic-invariants", "selected '" + DevSinceWords(run) + "': " + run.Report()
     assert !run.Stderr.Contains("EVERYTHING (fail-safe)"), run.Report()
 
     for configuration in ["project.yml", "NSharpLang.Compiler.Driver.csproj", "global.json"] {

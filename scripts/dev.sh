@@ -377,38 +377,38 @@ derive_slices_from_diff() {
             src/NSharpLang.Compiler.Syntax/project.yml|src/NSharpLang.Compiler.Syntax/*.csproj|src/NSharpLang.Compiler.Syntax/global.json)
                 full=1; reasons="$reasons
   - $f (Compiler.Syntax build config)" ;;
-            src/NSharpLang.Compiler.Syntax/*)              terms="$terms estate Columnar" ;;
+            src/NSharpLang.Compiler.Syntax/*)              terms="$terms estate Columnar compiler-self-contracts metamorphic-invariants scaling-and-soundness-guards" ;;
             # Driver is its own project, rows included, ABOVE Core. Its build configuration is the
             # compiler's build configuration (and the SDK's task assembly): central.
             src/NSharpLang.Compiler.Driver/project.yml|src/NSharpLang.Compiler.Driver/*.csproj|src/NSharpLang.Compiler.Driver/global.json)
                 full=1; reasons="$reasons
   - $f (Compiler.Driver build config)" ;;
-            src/NSharpLang.Compiler.Driver/*)              terms="$terms estate cli daemon" ;;
+            src/NSharpLang.Compiler.Driver/*)              terms="$terms estate cli daemon compiler-self-contracts metamorphic-invariants" ;;
             # Tooling is its own project, rows included, ABOVE Core and below Driver. Its build
             # configuration is the compiler's build configuration: central.
             src/NSharpLang.Compiler.Tooling/project.yml|src/NSharpLang.Compiler.Tooling/*.csproj|src/NSharpLang.Compiler.Tooling/global.json)
                 full=1; reasons="$reasons
   - $f (Compiler.Tooling build config)" ;;
-            src/NSharpLang.Compiler.Tooling/*)             terms="$terms estate" ;;
+            src/NSharpLang.Compiler.Tooling/*)             terms="$terms estate metamorphic-invariants" ;;
             # CodeIntel is its own project, rows included, ABOVE Core and below Tooling. Its build
             # configuration is the compiler's build configuration: central.
             src/NSharpLang.Compiler.CodeIntel/project.yml|src/NSharpLang.Compiler.CodeIntel/*.csproj|src/NSharpLang.Compiler.CodeIntel/global.json)
                 full=1; reasons="$reasons
   - $f (Compiler.CodeIntel build config)" ;;
-            src/NSharpLang.Compiler.CodeIntel/*)           terms="$terms estate completion query doc LanguageServer" ;;
+            src/NSharpLang.Compiler.CodeIntel/*)           terms="$terms estate completion query doc LanguageServer metamorphic-invariants" ;;
             # Emit is its own project, rows included, ABOVE Plan and below CodeIntel. Its build
             # configuration is the compiler's build configuration: central.
             src/NSharpLang.Compiler.Emit/project.yml|src/NSharpLang.Compiler.Emit/*.csproj|src/NSharpLang.Compiler.Emit/global.json)
                 full=1; reasons="$reasons
   - $f (Compiler.Emit build config)" ;;
-            src/NSharpLang.Compiler.Emit/*)                terms="$terms estate Columnar" ;;
+            src/NSharpLang.Compiler.Emit/*)                terms="$terms estate Columnar compiler-self-contracts il-shape-contracts ilverify-torture-matrix csharp-differential-oracle metadata-abi-contracts" ;;
             # Plan is its own project, rows included, ABOVE Core and below Emit. Its build
             # configuration is the compiler's build configuration: central.
             src/NSharpLang.Compiler.Plan/project.yml|src/NSharpLang.Compiler.Plan/*.csproj|src/NSharpLang.Compiler.Plan/global.json)
                 full=1; reasons="$reasons
   - $f (Compiler.Plan build config)" ;;
-            src/NSharpLang.Compiler.Plan/*)                terms="$terms estate Columnar" ;;
-            src/NSharpLang.Compiler.Core/Semantics/*)      terms="$terms estate Analyzer" ;;
+            src/NSharpLang.Compiler.Plan/*)                terms="$terms estate Columnar compiler-self-contracts il-shape-contracts ilverify-torture-matrix csharp-differential-oracle metadata-abi-contracts" ;;
+            src/NSharpLang.Compiler.Core/Semantics/*)      terms="$terms estate Analyzer compiler-self-contracts scaling-and-soundness-guards metamorphic-invariants" ;;
             src/NSharpLang.Compiler.Core/*)
                 full=1; reasons="$reasons
   - $f (shared compiler file)" ;;
@@ -417,8 +417,8 @@ derive_slices_from_diff() {
                 full=1; reasons="$reasons
   - $f (shared compiler file)" ;;
             # --- sibling projects ---
-            src/NSharpLang.LanguageServer/*)           terms="$terms LanguageServer lsp" ;;
-            src/NSharpLang.Cli/*)                      terms="$terms cli daemon compilation-backend parity" ;;
+            src/NSharpLang.LanguageServer/*)           terms="$terms LanguageServer lsp metamorphic-invariants" ;;
+            src/NSharpLang.Cli/*)                      terms="$terms cli daemon compilation-backend parity compiler-self-contracts metamorphic-invariants" ;;
             src/NSharpLang.Playground*/*)              terms="$terms playground" ;;
             # --- a changed native project: run that project ---
             tests/native/*/*)

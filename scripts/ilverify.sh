@@ -280,6 +280,13 @@ if [ "$BUILD_NATIVE_TESTS" = "1" ]; then
     build_native_test "census source events" "$REPO_ROOT/tests/native/census-source-events" "$REPO_ROOT/tests/native/census-source-events/bin/Debug/net10.0/tests/NSharpLang.CensusSourceEvents.Tests.dll" || BUILD_FAILED=1
     build_native_test "external operands" "$REPO_ROOT/tests/native/census-external-operands" "$REPO_ROOT/tests/native/census-external-operands/bin/Debug/net10.0/tests/NSharpLang.CensusExternalOperands.Tests.dll" || BUILD_FAILED=1
     build_native_test "type-parameter receivers" "$REPO_ROOT/tests/native/census-type-parameter-receivers" "$REPO_ROOT/tests/native/census-type-parameter-receivers/bin/Debug/net10.0/tests/NSharpLang.CensusTypeParameterReceivers.Tests.dll" || BUILD_FAILED=1
+    build_native_test "compiler self contracts" "$REPO_ROOT/tests/native/compiler-self-contracts" "$REPO_ROOT/tests/native/compiler-self-contracts/bin/Debug/net10.0/tests/NSharpLang.CompilerSelfContracts.Tests.dll" || BUILD_FAILED=1
+    build_native_test "il shape contracts" "$REPO_ROOT/tests/native/il-shape-contracts" "$REPO_ROOT/tests/native/il-shape-contracts/bin/Debug/net10.0/tests/NSharpLang.IlShapeContracts.Tests.dll" || BUILD_FAILED=1
+    build_native_test "ilverify torture matrix" "$REPO_ROOT/tests/native/ilverify-torture-matrix" "$REPO_ROOT/tests/native/ilverify-torture-matrix/bin/Debug/net10.0/tests/NSharpLang.IlVerifyTortureMatrix.Tests.dll" || BUILD_FAILED=1
+    build_native_test "csharp differential oracle" "$REPO_ROOT/tests/native/csharp-differential-oracle" "$REPO_ROOT/tests/native/csharp-differential-oracle/bin/Debug/net10.0/tests/NSharpLang.CSharpDifferentialOracle.Tests.dll" || BUILD_FAILED=1
+    build_native_test "metadata abi contracts" "$REPO_ROOT/tests/native/metadata-abi-contracts" "$REPO_ROOT/tests/native/metadata-abi-contracts/bin/Debug/net10.0/tests/NSharpLang.MetadataAbiContracts.Tests.dll" || BUILD_FAILED=1
+    build_native_test "metamorphic invariants" "$REPO_ROOT/tests/native/metamorphic-invariants" "$REPO_ROOT/tests/native/metamorphic-invariants/bin/Debug/net10.0/tests/NSharpLang.MetamorphicInvariants.Tests.dll" || BUILD_FAILED=1
+    build_native_test "scaling and soundness guards" "$REPO_ROOT/tests/native/scaling-and-soundness-guards" "$REPO_ROOT/tests/native/scaling-and-soundness-guards/bin/Debug/net10.0/tests/NSharpLang.ScalingAndSoundnessGuards.Tests.dll" || BUILD_FAILED=1
 fi
 if [ "$BUILD_FAILED" = "1" ]; then
     fail "One or more nlc builds failed; cannot run IL verification."

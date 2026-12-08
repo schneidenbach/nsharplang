@@ -542,9 +542,9 @@ test "compile-time bench: the skipped source directories are exactly the twelve 
 // Wave 2's member-lookup, closure, and nullable/record projects and PR #271's generic-call
 // regression suites are included in this freshly measured merged-tree corpus. Historical project
 // ordinals are branch-local and overlap, so the count below comes from walking the merged tree.
-test "compile-time bench: the merged tree has 219 project.yml projects under examples, tests and templates" {
+test "compile-time bench: the merged tree has 226 project.yml projects under examples, tests and templates" {
     projects := BenchCollectCorpusProjects(BenchRepositoryRoot())
-    assert projects.Count == 219
+    assert projects.Count == 226
     advancedFeatureProjects := 0
     templateProjects := 0
     i := 1
@@ -658,6 +658,13 @@ test "compile-time bench: the merged tree has 219 project.yml projects under exa
     assert BenchListContains(projects, "tests/native/complete-source-generic-args")
     assert BenchListContains(projects, "tests/native/constructed-generic-interop")
     assert BenchListContains(projects, "tests/native/external-generic-construction")
+    assert BenchListContains(projects, "tests/native/compiler-self-contracts")
+    assert BenchListContains(projects, "tests/native/il-shape-contracts")
+    assert BenchListContains(projects, "tests/native/ilverify-torture-matrix")
+    assert BenchListContains(projects, "tests/native/csharp-differential-oracle")
+    assert BenchListContains(projects, "tests/native/metadata-abi-contracts")
+    assert BenchListContains(projects, "tests/native/metamorphic-invariants")
+    assert BenchListContains(projects, "tests/native/scaling-and-soundness-guards")
     assert BenchListContains(projects, "tests/native/census-field-initializers")
     assert BenchListContains(projects, "tests/native/external-generic-methods")
     assert BenchListContains(projects, "tests/native/generic-static-members")
