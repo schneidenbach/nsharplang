@@ -232,12 +232,45 @@ func AdtErrorText(errors: List<CompilerError>): string {
     return text
 }
 
-// The ASP.NET shared framework beside the running runtime, at the runtime's own version.
+// The ASP.NET shared framework beside the running runtime, preferring the runtime's own version
+// and falling back to the highest installed patch sharing its major.minor prefix.
 func AdtAspNetDirectory(): string {
     runtimeDirectory := Path.TrimEndingDirectorySeparator(RuntimeEnvironment.GetRuntimeDirectory())
     version := Path.GetFileName(runtimeDirectory)
     shared := Path.GetDirectoryName(Path.GetDirectoryName(runtimeDirectory) ?? "") ?? ""
-    candidate := Path.Combine(Path.Combine(shared, "Microsoft.AspNetCore.App"), version)
+    aspNetRoot := Path.Combine(shared, "Microsoft.AspNetCore.App")
+    candidate := Path.Combine(aspNetRoot, version)
+    if Directory.Exists(candidate) {
+        return candidate
+    }
+
+    firstDot := version.IndexOf('.')
+    secondDot := firstDot >= 0 ? version.IndexOf('.', firstDot + 1) : -1
+    if secondDot > 0 && Directory.Exists(aspNetRoot) {
+        prefix := version.Substring(0, secondDot + 1)
+        bestPath := ""
+        bestPatch := -1
+        for directory in Directory.GetDirectories(aspNetRoot) {
+            name := Path.GetFileName(directory)
+            if name == null || !name.StartsWith(prefix, StringComparison.Ordinal) {
+                continue
+            }
+            tail := name.Substring(prefix.Length)
+            dash := tail.IndexOf('-')
+            if dash >= 0 {
+                tail = tail.Substring(0, dash)
+            }
+            patch := 0
+            if int.TryParse(tail, out patch) && patch > bestPatch {
+                bestPatch = patch
+                bestPath = directory
+            }
+        }
+        if bestPath.Length > 0 {
+            return bestPath
+        }
+    }
+
     assert Directory.Exists(candidate), candidate
     return candidate
 }
