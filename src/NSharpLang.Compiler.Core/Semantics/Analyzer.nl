@@ -1730,10 +1730,11 @@ class Analyzer: IDisposable {
                 LoopSequence.SupplyLoop(current, null)
                 step = LoopSequence.NextLoopStep(current)
             } else {
+                activeStep := step
                 answer: TypeInfo? = null
-                kind := step.Kind
+                kind := activeStep.Kind
                 if kind == 5 {
-                    nestedIf := step.Body as IfStatement
+                    nestedIf := activeStep.Body as IfStatement
                     if nestedIf != null {
                         Scopes.NoteLine(nestedIf.Line)
                         suspended.Add(current)
@@ -1743,37 +1744,37 @@ class Analyzer: IDisposable {
                     }
                 }
                 if kind == 1 {
-                    answer = AnalyzeExpression((must step.Node))
+                    answer = AnalyzeExpression((must activeStep.Node))
                 }
                 if kind == 2 {
-                    PushScope(new Scope(ScopeKind.Block), step.Line, step.Column)
+                    PushScope(new Scope(ScopeKind.Block), activeStep.Line, activeStep.Column)
                 }
                 if kind == 3 {
-                    DeclarationPolicy.DeclareSymbol((must step.Name), step.CarriedType, step.Line, step.Column, null, true)
+                    DeclarationPolicy.DeclareSymbol((must activeStep.Name), activeStep.CarriedType, activeStep.Line, activeStep.Column, null, true)
                 }
                 if kind == 4 {
-                    Scopes.RecordVariable(SemanticModel, (must step.Name), step.CarriedType)
+                    Scopes.RecordVariable(SemanticModel, (must activeStep.Name), activeStep.CarriedType)
                 }
                 if kind == 5 {
-                    AnalyzeStatement((must step.Body))
+                    AnalyzeStatement((must activeStep.Body))
                 }
                 if kind == 6 {
                     PopScope()
                 }
                 if kind == 7 {
-                    iteratorNarrowings := step.Narrowings
+                    iteratorNarrowings := activeStep.Narrowings
                     if iteratorNarrowings != null {
-                        PushScope(new Scope(ScopeKind.Block), step.Line, step.Column)
+                        PushScope(new Scope(ScopeKind.Block), activeStep.Line, activeStep.Column)
                         FlowNarrowing.ApplyNarrowingsToScope(iteratorNarrowings)
                     }
-                    DriveExpressionStatement(ExpressionStatements.BeginForIterator((must step.Node)))
+                    DriveExpressionStatement(ExpressionStatements.BeginForIterator((must activeStep.Node)))
                     if iteratorNarrowings != null {
                         PopScope()
                     }
                 }
                 if kind == 8 {
-                    Scopes.NoteLine(step.Line)
-                    DriveStatementSequence(StatementSequence.BeginList((must step.Statements)))
+                    Scopes.NoteLine(activeStep.Line)
+                    DriveStatementSequence(StatementSequence.BeginList((must activeStep.Statements)))
                 }
                 LoopSequence.SupplyLoop(current, answer)
                 step = LoopSequence.NextLoopStep(current)
