@@ -11,7 +11,7 @@ import NSharpLang.Compiler.Ast
 // than five spellings of one. An ANONYMOUS UNION is covered arm-by-arm through ASSIGNABILITY (a
 // `string` pattern covers a `string` arm), a DECLARED UNION case-by-case through NAMES, an ENUM
 // member-by-member through names AND literal values, a NULLABLE by the two-element set
-// {null, present}, and everything else by the mere presence of a catch-all. The order of the five
+// {null, present}, and everything else by its VALUES (`AnalyzerMatchValueSpace`). The order of the five
 // tests is behaviour: an anonymous union is asked FIRST, and a declared union is asked before the
 // generic instantiation of one, because a closed `Result<int>` is a `GenericTypeInfo` that only
 // becomes a union once its definition is resolved.
@@ -205,8 +205,11 @@ class AnalyzerMatchExhaustiveness {
             return
         }
 
-        // Everything else has no closed set of alternatives to enumerate, so the only thing that can
-        // make it exhaustive is an unguarded catch-all. The FIRST one wins and the walk stops.
+        // Everything else has no declared cases, so its alternatives are its VALUES: `true`/`false`,
+        // an integer range, the literals a `string` arm spells and the rest. An unguarded catch-all
+        // settles it at once; otherwise the value-space walk looks for a value no unguarded arm
+        // matches, and one it finds is NL501 — a `match` that can fall through would throw at run
+        // time, which is exactly what the construct promises never happens.
         for matchCase in matchExpression.Cases {
             if matchCase.Guard != null {
                 continue
@@ -218,6 +221,39 @@ class AnalyzerMatchExhaustiveness {
                 return
             }
         }
+
+        CheckValueSpace(matchExpression, valueType)
+    }
+
+    // A scrutinee whose type the analysis could not settle is already reported elsewhere, so it
+    // gets no second, guessed diagnostic here.
+    func CheckValueSpace(matchExpression: MatchExpression, valueType: TypeInfo) {
+        if BuiltInTypes.IsUnknown(valueType) || BuiltInTypes.Is(valueType, BuiltInTypes.Never) {
+            return
+        }
+
+        valueSpace := new AnalyzerMatchValueSpace(typeResolverValue, assignabilityValue)
+        uncovered := valueSpace.FindUncoveredValue(matchExpression, valueType)
+        if uncovered == null {
+            matchExpression.IsExhaustive = true
+            return
+        }
+
+        typeText := TypeText(valueType)
+        if uncovered == "_" {
+            // A FLOATING-POINT SCRUTINEE HAS ONE VALUE NO RELATIONAL ARM CAN NAME: `NaN` compares
+            // false with everything, so `< 1.0` and `>= 1.0` between them still leave it unmatched —
+            // the same gap C# reports as CS8509 ("e.g. 'double.NaN'").
+            floatingHint := ""
+            if typeText == "double" || typeText == "float" {
+                floatingHint = " (relational arms never match NaN)"
+            }
+
+            diagnosticsValue.Report(ErrorCode.NonExhaustiveMatch, "This match on '" + typeText + "' doesn't cover every value — a value none of its arms names is not matched" + floatingHint, matchExpression.Line, matchExpression.Column, "Add a wildcard `_` arm (or a binding such as `other => ...`) for the values the other arms do not name.", MatchKeywordLength())
+            return
+        }
+
+        diagnosticsValue.Report(ErrorCode.NonExhaustiveMatch, "This match on '" + typeText + "' doesn't cover every value — missing: " + uncovered, matchExpression.Line, matchExpression.Column, "Add an arm for `" + uncovered + "`, or a wildcard `_` arm. A `when` guard never counts toward coverage, because it can be false.", MatchKeywordLength())
     }
 
     // AN ARM WRITTEN AFTER A CATCH-ALL IS DEAD CODE, AND THE COMPILER NEVER MENTIONED IT.
@@ -277,52 +313,56 @@ class AnalyzerMatchExhaustiveness {
         return 1
     }
 
-    // A NULLABLE scrutinee has exactly two alternatives and the arms are read for both. A `null`
-    // literal covers the absent case; an undotted binding, a type test, an object, positional or
-    // list pattern covers the present one — and an undotted binding covers BOTH only when it is
-    // `_`, which returns immediately.
+    // A NULLABLE scrutinee has two alternatives, `null` and a present value, and the arms are read for
+    // both. A `null` literal covers the absent case; `_` covers both and returns at once. The PRESENT
+    // case is the inner type's own question — `(int, int)?` is covered by `null` plus arms that cover
+    // every `(int, int)`, not by any one positional arm — so every other unguarded arm is handed to the
+    // value-space walk over the inner type. An arm only a non-null value can match (a binding, `not
+    // null`, a type test the inner type always passes) covers it outright there.
     func CheckNullable(matchExpression: MatchExpression, nullableType: NullableTypeInfo) {
         coversNull := false
-        coversPresent := false
+        presentPatterns := new List<Pattern>()
 
         for matchCase in matchExpression.Cases {
             if matchCase.Guard != null {
                 continue
             }
 
-            pattern := matchCase.Pattern
+            pattern := AnalyzerMatchValueSpace.Ungroup(matchCase.Pattern)
 
             identifier := pattern as IdentifierPattern
-            if identifier != null {
-                if identifier.Name == "_" {
-                    matchExpression.IsExhaustive = true
-                    return
-                }
+            if identifier != null && identifier.Name == "_" {
+                matchExpression.IsExhaustive = true
+                return
+            }
 
-                if !identifier.Name.Contains('.') {
-                    coversPresent = true
-                }
-
-                continue
+            if MatchesNull(pattern) {
+                coversNull = true
             }
 
             literal := pattern as LiteralPattern
-            if literal != null {
-                nullLiteral := literal.Literal as NullLiteralExpression
-                if nullLiteral != null {
-                    coversNull = true
+            if literal == null || !(literal.Literal is NullLiteralExpression) {
+                presentPatterns.Add(pattern)
+            }
+        }
+
+        innerType := nullableType.InnerType
+        presentWitness: string? = null
+        coversPresent := presentPatterns.Count > 0
+        if IsUnionLike(innerType) {
+            // A UNION's cases are named by case and type patterns the value-space walk does not read,
+            // so a nullable union keeps the coarse reading: one present-value arm of a shape that can
+            // match a case.
+            coversPresent = false
+            for presentPattern in presentPatterns {
+                if CoarselyCoversPresent(presentPattern) {
+                    coversPresent = true
                 }
-
-                continue
             }
-
-            typePattern := pattern as TypePattern
-            objectPattern := pattern as ObjectPattern
-            positionalPattern := pattern as PositionalPattern
-            listPattern := pattern as ListPattern
-            if typePattern != null || objectPattern != null || positionalPattern != null || listPattern != null {
-                coversPresent = true
-            }
+        } else if coversPresent && !BuiltInTypes.IsUnknown(innerType) {
+            valueSpace := new AnalyzerMatchValueSpace(typeResolverValue, assignabilityValue)
+            presentWitness = valueSpace.FindUncoveredValueOf(presentPatterns, innerType)
+            coversPresent = presentWitness == null
         }
 
         if coversNull && coversPresent {
@@ -335,11 +375,66 @@ class AnalyzerMatchExhaustiveness {
             missing.Add("null")
         }
         if !coversPresent {
-            missing.Add("present " + TypeText(nullableType.InnerType))
+            presentText := "present " + TypeText(innerType)
+            if presentWitness != null && presentWitness != "_" && presentPatterns.Count > 0 {
+                presentText = presentText + " (such as " + presentWitness + ")"
+            }
+
+            missing.Add(presentText)
         }
 
         missingText := string.Join(" and ", missing)
         diagnosticsValue.Report(ErrorCode.NonExhaustiveMatch, "This nullable match doesn't cover " + missingText + " — handle both 'null' and a non-null value arm", matchExpression.Line, matchExpression.Column, "Use `null => ...` for the absent case and `value => ...` to bind the non-null value.", MatchKeywordLength())
+    }
+
+    // Patterns that have no value to test (bindings, property tests and type tests) fail on
+    // null. Logical patterns preserve that outcome when used inside an arm.
+    static func MatchesNull(pattern: Pattern): bool {
+        pattern = AnalyzerMatchValueSpace.Ungroup(pattern)
+        literal := pattern as LiteralPattern
+        if literal != null {
+            return literal.Literal is NullLiteralExpression
+        }
+
+        identifier := pattern as IdentifierPattern
+        if identifier != null {
+            return identifier.Name == "_"
+        }
+
+        either := pattern as OrPattern
+        if either != null {
+            return MatchesNull(either.Left) || MatchesNull(either.Right)
+        }
+
+        both := pattern as AndPattern
+        if both != null {
+            return MatchesNull(both.Left) && MatchesNull(both.Right)
+        }
+
+        negation := pattern as NotPattern
+        if negation != null {
+            return !MatchesNull(negation.Pattern)
+        }
+
+        return false
+    }
+
+    func IsUnionLike(candidate: TypeInfo): bool {
+        if candidate is AnonymousUnionTypeInfo {
+            return true
+        }
+
+        substitution: Dictionary<string, TypeInfo>? = null
+        return ResolveDeclaredUnionType(candidate, out substitution) != null
+    }
+
+    static func CoarselyCoversPresent(pattern: Pattern): bool {
+        identifier := pattern as IdentifierPattern
+        if identifier != null {
+            return !identifier.Name.Contains('.')
+        }
+
+        return pattern is TypePattern || pattern is ObjectPattern || pattern is PositionalPattern || pattern is ListPattern
     }
 
     // An ANONYMOUS UNION is covered by ASSIGNABILITY rather than by name: one `TypePattern` may

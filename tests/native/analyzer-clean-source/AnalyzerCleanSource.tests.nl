@@ -11626,36 +11626,38 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL202` at 11:49+5 — t
     assert AcCodeAnchor(rich, "TypeMismatch") == "NL202@11:49+5"
 }
 
-test "020 s32 analyzer diagnostics: the fixture reports `NL505` at 5:28+12; the plain route underlines 1 column where production underlines 12 — the deleted method drove the ONE-ARGUMENT route through `AssertHasError` (was AnalyzerTests.MatchExpression_GuardNotBool_Error)" {
+test "020 s32 analyzer diagnostics: the fixture reports `NL505` at 5:28+12, and — its only arm being guarded — `NL501` on the `match` keyword naming `0` (GitHub #305); the plain route underlines 1 column where production underlines 12 — the deleted method drove the ONE-ARGUMENT route through `AssertHasError` (was AnalyzerTests.MatchExpression_GuardNotBool_Error)" {
     source := "\n            func Main() {\n                x := 5\n                result := match x {\n                    n when \"not a bool\" => \"value\"\n                }\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == "NL505:GuardNotBoolean@5:28+1;"
+    assert AcCensus(analysis) == "NL505:GuardNotBoolean@5:28+1;NL501:NonExhaustiveMatch@4:27+5;"
     assert AcHasErrors(analysis) == "True"
-    assert AcErrorCount(analysis) == 1
+    assert AcErrorCount(analysis) == 2
     assert AcRow(analysis, 0) == "GuardNotBoolean|A match guard must be a boolean, but this expression is 'string'|Guard expression must be boolean type|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcSnippet(analysis, 0) == "<null>"
     assert AcTypes(analysis, 0) == "<null>|<null>"
     assert AcExplanation(analysis, 0) == "<null>"
-    assert AcRow(analysis, 1) == "<no-such-error>"
+    assert AcRow(analysis, 1) == "NonExhaustiveMatch|This match on 'int' doesn't cover every value — missing: 0|Add an arm for `0`, or a wildcard `_` arm. A `when` guard never counts toward coverage, because it can be false.|Error"
+    assert AcRow(analysis, 2) == "<no-such-error>"
     assert AcCodeCount(analysis, "GuardNotBoolean") == 1
     assert AcCodeErrorCount(analysis, "GuardNotBoolean") == 1
     assert AcCodeRow(analysis, "GuardNotBoolean") == "GuardNotBoolean|A match guard must be a boolean, but this expression is 'string'|Guard expression must be boolean type|Error"
     assert AcCodeAnchor(analysis, "GuardNotBoolean") == "NL505@5:28+1"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == "NL505:GuardNotBoolean@5:28+12;"
+    assert AcCensus(rich) == "NL505:GuardNotBoolean@5:28+12;NL501:NonExhaustiveMatch@4:27+5;"
     assert AcHasErrors(rich) == "True"
-    assert AcErrorCount(rich) == 1
+    assert AcErrorCount(rich) == 2
     assert AcRow(rich, 0) == "GuardNotBoolean|A match guard must be a boolean, but this expression is 'string'|Guard expression must be boolean type|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcSnippet(rich, 0) == "                    n when \"not a bool\" => \"value\""
     assert AcTypes(rich, 0) == "<null>|<null>"
     assert AcExplanation(rich, 0) == "<null>"
-    assert AcRow(rich, 1) == "<no-such-error>"
+    assert AcRow(rich, 1) == "NonExhaustiveMatch|This match on 'int' doesn't cover every value — missing: 0|Add an arm for `0`, or a wildcard `_` arm. A `when` guard never counts toward coverage, because it can be false.|Error"
+    assert AcRow(rich, 2) == "<no-such-error>"
     assert AcCodeCount(rich, "GuardNotBoolean") == 1
     assert AcCodeErrorCount(rich, "GuardNotBoolean") == 1
     assert AcCodeRow(rich, "GuardNotBoolean") == "GuardNotBoolean|A match guard must be a boolean, but this expression is 'string'|Guard expression must be boolean type|Error"
@@ -15550,21 +15552,24 @@ test "020 s33 analyzer clean source: `DuckInterface_StructImplementsInterface_Va
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s33 analyzer clean source: `DuckInterface_RecordImplementsInterface_Valid` parses to 1 interface + 1 record + 2 functions and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_RecordImplementsInterface_Valid)" {
+test "020 s33 analyzer clean source: `DuckInterface_RecordImplementsInterface_Valid` parses to 1 interface + 1 record + 2 functions and BOTH routes report NO ERROR — only the `NL354` WARNING that the record's `func ToString()` hides `object.ToString()` instead of overriding it (GitHub #302); the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_RecordImplementsInterface_Valid)" {
     source := "\n            duck interface IPrintable {\n                func ToString(): string\n            }\n\n            record Person {\n                Name: string\n                Age: int\n\n                func ToString(): string {\n                    return Name\n                }\n            }\n\n            func Print(p: IPrintable) {\n            }\n\n            func Main() {\n                person := new Person { Name: \"John\", Age: 30 }\n                Print(person)\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=0;InterfaceDeclaration:IPrintable;RecordDeclaration:Person;FunctionDeclaration:Print;FunctionDeclaration:Main;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
+    // The plain route anchors the member at its `func` keyword (column 17); the rich route reads the
+    // source and moves it onto the name, as every member-name report does.
+    assert AcCensus(analysis) == "NL354:HidesInheritedMember@10:17+8;"
     assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcErrorCount(analysis) == 1
+    assert AcCodeErrorCount(analysis, "HidesInheritedMember") == 0
+    assert AcRow(analysis, 1) == "<no-such-error>"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
+    assert AcCensus(rich) == "NL354:HidesInheritedMember@10:22+8;"
     assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcErrorCount(rich) == 1
+    assert AcRow(rich, 1) == "<no-such-error>"
 }
 
 test "020 s33 analyzer clean source: `DuckInterface_MultipleMethodsAllImplemented_Valid` parses to 1 interface + 1 class + 2 functions and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DuckInterface_MultipleMethodsAllImplemented_Valid)" {
@@ -15984,21 +15989,20 @@ test "020 s34 analyzer clean source: `MatchExpression_PatternBinding_CorrectType
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s34 analyzer clean source: `MatchExpression_LiteralPatterns_NoExhaustivenessCheck` parses to 1 function and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.MatchExpression_LiteralPatterns_NoExhaustivenessCheck)" {
+test "020 s34 analyzer clean source: `MatchExpression_LiteralPatterns_NoExhaustivenessCheck` — an `int` match with only `1` and `2` arms is now `NL501` on the `match` keyword NAMING `0`, on BOTH routes; the deleted claim was `HasErrors == false`, which let the match throw at run time (GitHub #305) (was AnalyzerTests.MatchExpression_LiteralPatterns_NoExhaustivenessCheck)" {
     source := "\n            func Main() {\n                x := 5\n                result := match x {\n                    1 => \"one\",\n                    2 => \"two\"\n                }\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=0;FunctionDeclaration:Main;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
-    assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcCensus(analysis) == "NL501:NonExhaustiveMatch@4:27+5;"
+    assert AcHasErrors(analysis) == "True"
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == "NonExhaustiveMatch|This match on 'int' doesn't cover every value — missing: 0|Add an arm for `0`, or a wildcard `_` arm. A `when` guard never counts toward coverage, because it can be false.|Error"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
-    assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcCensus(rich) == "NL501:NonExhaustiveMatch@4:27+5;"
+    assert AcHasErrors(rich) == "True"
+    assert AcErrorCount(rich) == 1
 }
 
 test "020 s34 analyzer clean source: `MatchExpression_IdentifierPattern_BindsVariable` parses to 1 function and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.MatchExpression_IdentifierPattern_BindsVariable)" {
@@ -16035,21 +16039,19 @@ test "020 s34 analyzer clean source: `ListPattern_IReadOnlyListPattern_Valid` pa
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s34 analyzer clean source: `RelationalPattern_NumericWidening_IsValid` parses to 1 function and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.RelationalPattern_NumericWidening_IsValid)" {
+test "020 s34 analyzer clean source: `RelationalPattern_NumericWidening_IsValid` — `< 0` / `>= 0` tile a `long` and stay SILENT, while `< 1` / `>= 1` on a `double` leave `NaN` unmatched and are `NL501` at 6:10, on BOTH routes; the int literals still widen to the scrutinee's type (was AnalyzerTests.RelationalPattern_NumericWidening_IsValid)" {
     source := "func Main(value: long, ratio: double): int {\n    a := match value {\n        < 0 => 1,\n        >= 0 => 2\n    }\n    b := match ratio {\n        < 1 => 3,\n        >= 1 => 4\n    }\n    return a + b\n}"
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=0;FunctionDeclaration:Main;"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
-    assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcCensus(analysis) == "NL501:NonExhaustiveMatch@6:10+5;"
+    assert AcHasErrors(analysis) == "True"
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == "NonExhaustiveMatch|This match on 'double' doesn't cover every value — a value none of its arms names is not matched (relational arms never match NaN)|Add a wildcard `_` arm (or a binding such as `other => ...`) for the values the other arms do not name.|Error"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
-    assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcCensus(rich) == "NL501:NonExhaustiveMatch@6:10+5;"
+    assert AcErrorCount(rich) == 1
 }
 
 test "020 s34 analyzer clean source: `MatchExpression_WithGuard_Valid` parses to 1 function and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.MatchExpression_WithGuard_Valid)" {

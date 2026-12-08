@@ -583,7 +583,15 @@ What changes when a member is a slot:
 - **An abstract member has no storage**, so it takes no initializer, and only an abstract class may
   declare one. A concrete class that inherits it must override it ([NL324](./errors/NL324.md)).
 - **`override` needs a base property with a setter.** A bare member overrides both accessors, so a
-  get-only base (`Exception.Message`) cannot be overridden this way.
+  get-only base (`Exception.Message`) cannot be overridden this way. Override its getter with a
+  computed member instead — `override Message: string => "…"` — and every reader that sees the value
+  as an `Exception` (a `catch`, a logger, `ToString()`) gets the override.
+- **An override keeps the property's type.** `override Name: int => 3` over `virtual Name: string`
+  is a type mismatch ([NL202](./errors/NL202.md), C#'s CS1715): the CLR would bind it as a separate
+  property, and every read through the base type would still return the base value. Only a nullable
+  reference annotation (`string` over `string?`) may differ.
+- **A getter-only override of an `abstract` get/set property is refused** ([NL324](./errors/NL324.md)):
+  the abstract setter would have no body. Override both accessors, or keep the class abstract.
 - **An `override` with no accessibility word takes the slot's**, as a method override does: a
   `protected virtual` member's override is `protected`.
 - **A `record` may declare `virtual` members.** No N# type derives from a record, but its CLR type is
@@ -750,6 +758,12 @@ class Dog : Animal {
     }
 }
 ```
+
+`override` is what replaces the inherited slot. A method with the same name and parameters but no
+`override` — most often `func ToString(): string` or `func Equals(other: object?): bool` — declares a
+**second** method beside the inherited one: string interpolation, a `Dictionary` key and any call
+through the base type or `object` still reach the original. N# warns about that with
+[NL354](./errors/NL354.md).
 
 ### A base from a referenced assembly
 
@@ -2582,7 +2596,7 @@ struct Outcome<TOk, TErr>: IEquatable<Outcome<TOk, TErr>> {
         return EqualityComparer<TOk>.Default.Equals(ok, other.ok)
     }
 
-    func GetHashCode(): int {
+    override func GetHashCode(): int {
         return HashCode.Combine(state, ok)
     }
 }
@@ -2623,7 +2637,7 @@ struct Plain: IEquatable<Plain> {
     tag: string
 
     func Equals(other: Plain): bool => value == other.value
-    func GetHashCode(): int => value
+    override func GetHashCode(): int => value
 }
 
 class Item: IComparable<Item> {

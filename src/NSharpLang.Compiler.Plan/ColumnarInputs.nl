@@ -260,6 +260,11 @@ class ColumnarPropertyInput {
     // setter's return type, which is how every CLR language spells an init-only accessor.
     IsRequired: bool
     IsInitOnly: bool
+    // The inheritance word the declaration wrote, in `ColumnarAutoPropertyEmitter`'s numbering:
+    // 0 none, 1 `virtual`, 2 `abstract`, 3 `override`, 4 `sealed override`. The accessors take the
+    // slot attributes that word means, so an `override Message: string => …` replaces the base's
+    // `get_Message` rather than declaring a second, unrelated one.
+    InheritanceKind: int
     Name: string
     TypeCanonical: string
     Getter: ColumnarFunctionInput
@@ -273,6 +278,7 @@ class ColumnarPropertyInput {
         HasMsBuildOutputAttribute = hasMsBuildOutputAttribute
         IsRequired = isRequired
         IsInitOnly = isInitOnly
+        InheritanceKind = 0
         Name = name
         TypeCanonical = typeCanonical
         Getter = getter

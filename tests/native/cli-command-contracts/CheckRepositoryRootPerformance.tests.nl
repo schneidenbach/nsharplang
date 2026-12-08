@@ -636,8 +636,7 @@ test "nlc check checks every repository project once, keeps diagnostics stable, 
     // Generic-call inference and Wave 2's member lookup, closure, and nullable/record work are all
     // represented here. The expected count was remeasured by walking this merged tree; branch-local
     // issue counts overlap and are not added together.
-    // The lane adds four native roots and their regression sources.
-    assert expectedRoots.Count == 263, "repository project-root census changed: " + expectedRoots.Count.ToString()
+    assert expectedRoots.Count == 266, "repository project-root census changed: " + expectedRoots.Count.ToString()
     projects := root.GetProperty("projects")
     assert projects.GetArrayLength() == expectedRoots.Count, "workspace returned " + projects.GetArrayLength().ToString() + " member results for " + expectedRoots.Count.ToString() + " discovered project roots"
 
@@ -679,7 +678,7 @@ test "nlc check checks every repository project once, keeps diagnostics stable, 
     assert checkedFiles == discoveredFiles, "workspace checkedFiles does not equal the independently discovered source-file census"
     // This total was independently remeasured from the merged filesystem, with each source file
     // assigned to its deepest discovered project and that project's excludes applied.
-    assert checkedFiles == 2139, "repository checked-source-file census changed: " + checkedFiles.ToString()
+    assert checkedFiles == 2149, "repository checked-source-file census changed: " + checkedFiles.ToString()
     assert root.GetProperty("checkedFiles").GetInt32() == checkedFiles, "workspace checkedFiles does not equal the sum of its member rows"
     assert root.GetProperty("summary").GetProperty("errors").GetInt32() == memberErrors, "workspace error summary did not aggregate member diagnostics"
     assert root.GetProperty("summary").GetProperty("warnings").GetInt32() == memberWarnings, "workspace warning summary did not aggregate member diagnostics"

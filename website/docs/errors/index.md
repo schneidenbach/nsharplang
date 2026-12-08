@@ -140,6 +140,7 @@ These are not style rules; style is `nlc format`'s job and produces no diagnosti
 | [`NL351`](./NL351.md) | A `yield` or `await` inside a `lock` statement. |
 | [`NL352`](./NL352.md) | An `await` inside a catch filter. |
 | [`NL353`](./NL353.md) | An `await` outside an async function or lambda. |
+| [`NL354`](./NL354.md) | A member that hides an inherited virtual member instead of overriding it (warning). |
 
 ## Calls — `NL4xx`
 
@@ -156,6 +157,7 @@ These are not style rules; style is `nlc format`'s job and produces no diagnosti
 | [`NL413`](./NL413.md) | A member, local or parameter named before `(` whose value is not a delegate. |
 | [`NL414`](./NL414.md) | A call that two overloads match equally well. |
 | [`NL415`](./NL415.md) | A type named before `(` like a function, where N# wants `new`. |
+| [`NL416`](./NL416.md) | A `main` whose signature the runtime cannot use as an entry point. |
 
 ## Patterns — `NL5xx`
 

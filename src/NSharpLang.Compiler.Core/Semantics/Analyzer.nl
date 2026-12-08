@@ -1049,6 +1049,11 @@ class Analyzer: IDisposable {
             declarationEnumerator.Dispose()
         }
 
+        // Every top-level type is declared now, so the entry point's parameter and result types
+        // resolve against the whole file.
+        entryPointRules := new AnalyzerEntryPointRules(Diagnostics, Spans, TypeResolver, DeclarationContext)
+        entryPointRules.Validate(unit.Declarations)
+
         DeclarationWalkers.CollectTestScaffolding(unit.Declarations)
 
         analysisDeclarationEnumerator := unit.Declarations.GetEnumerator()
@@ -2577,6 +2582,7 @@ class Analyzer: IDisposable {
     // the workspace, so it applies this before each analysis rather than once.
     func ApplyLanguageSettings(config: ProjectConfig) {
         DeclarationContext.SetAsyncDefaultFamily(AsyncTaskFamilyFacts.ForLanguage(config.Language))
+        DeclarationContext.SetProducesExecutable(CompilationReferenceResolverKernels.IsExecutableOutputType(config.OutputType))
     }
 
     AsyncDefaultFamily: AsyncTaskFamily => DeclarationContext.AsyncDefaultFamily

@@ -491,7 +491,8 @@ func ColumnarStructFieldFlagIsSealed(flags: int): bool {
 
 // Property prefix flags share the existing integer output column: bit 0 is static, bit 1 is the
 // exact MSBuild RequiredAttribute marker, bit 2 is the exact MSBuild OutputAttribute marker, bit 3
-// is the `required` word and bit 4 the `init` word. Naming the reads here keeps the host from
+// is the `required` word, bit 4 the `init` word, and bits 5-8 `virtual`, `abstract`, `override` and
+// `sealed`. Naming the reads here keeps the host from
 // duplicating the packed representation.
 func ColumnarStructPropertyFlagIsStatic(flags: int): bool {
     return (flags & 1) != 0
@@ -512,6 +513,23 @@ func ColumnarStructPropertyFlagIsRequired(flags: int): bool {
 
 func ColumnarStructPropertyFlagIsInitOnly(flags: int): bool {
     return (flags & 16) != 0
+}
+
+// Bits 5-8: the inheritance words written in front of a property declaration.
+func ColumnarStructPropertyFlagIsVirtual(flags: int): bool {
+    return (flags & 32) != 0
+}
+
+func ColumnarStructPropertyFlagIsAbstract(flags: int): bool {
+    return (flags & 64) != 0
+}
+
+func ColumnarStructPropertyFlagIsOverride(flags: int): bool {
+    return (flags & 128) != 0
+}
+
+func ColumnarStructPropertyFlagIsSealed(flags: int): bool {
+    return (flags & 256) != 0
 }
 
 func ColumnarStructMethodUnsupportedStatus(source: string, tokens: ColumnarStructTokenTable, outputs: ColumnarStructOutputTable, methodCount: int): int {
@@ -988,7 +1006,7 @@ func ColumnarStructPropertyMemberNamesDistinct(source: string, tokens: ColumnarS
 
     i := 0
     while i < propCount {
-        if outputs.PropStaticFlags[i] < 0 || outputs.PropStaticFlags[i] > 31 {
+        if outputs.PropStaticFlags[i] < 0 || outputs.PropStaticFlags[i] > 511 {
             return 0
         }
 
@@ -1053,7 +1071,7 @@ func ColumnarStructPropertyMemberNamesDistinct(source: string, tokens: ColumnarS
 
         j := i + 1
         while j < propCount {
-            if outputs.PropStaticFlags[j] < 0 || outputs.PropStaticFlags[j] > 31 {
+            if outputs.PropStaticFlags[j] < 0 || outputs.PropStaticFlags[j] > 511 {
                 return 0
             }
 

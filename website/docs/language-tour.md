@@ -91,6 +91,21 @@ func main() {
 }
 ```
 
+### The entry point: `main`
+
+A program starts at its top-level `func main`. The runtime accepts only a few shapes for it, and any
+other is a compile-time error ([NL416](./errors/NL416.md)) rather than a crash at start-up:
+
+| Shape | Meaning |
+|---|---|
+| `func main()` | No arguments, exit code 0. |
+| `func main(args: string[])` | The command-line arguments. |
+| `func main(): int` / `func main(args: string[]): int` | The returned value is the process exit code. |
+| `async func main()` / `async func main(args: string[])` | Awaited to completion; a `Task<int>` result is the exit code. |
+
+`main` cannot be generic and takes no other parameters. A library project has no entry point, so
+there a `main` is an ordinary function of any shape.
+
 ### Named arguments
 
 Any argument may be written with the name of the parameter it is for, `name: value`. The name binds

@@ -14,7 +14,7 @@ struct Point(x: double, y: double) {
     X: double = x
     Y: double = y
 
-    func ToString(): string {
+    override func ToString(): string {
         return $"Point({X}, {Y})"
     }
 }

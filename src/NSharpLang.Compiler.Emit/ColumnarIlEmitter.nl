@@ -7230,7 +7230,11 @@ sealed class ColumnarIlEmitter {
                     if (!InterfaceValueSlotAccepts(propertySlotType, propType)) {
                         return DeclineStatic("emit.declaration.interface-value-member", "'" + structs[s].Name + "." + prop.Name + "' fills an interface value slot, so it must have the slot's own type", structs[s].Name, -1, 0)
                     }
-                    propertyGetterAttributes = (MethodAttributes)((int)accessorAttributes | ColumnarInterfaceSlotFillMethodAttributes())
+                    // A dispatched getter (`virtual`/`override`) is already a slot an interface
+                    // accepts; adding NewSlot|Final would cut an `override` loose from its base.
+                    if prop.InheritanceKind == ColumnarAutoPropertyEmitter.PlainProperty() {
+                        propertyGetterAttributes = (MethodAttributes)((int)accessorAttributes | ColumnarInterfaceSlotFillMethodAttributes())
+                    }
                 }
                 propertyType := propType
                 let propertySetterName: string? = null

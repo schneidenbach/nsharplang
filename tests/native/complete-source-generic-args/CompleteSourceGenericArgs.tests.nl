@@ -40,7 +40,7 @@ struct Plain: IEquatable<Plain> {
         return value == other.value
     }
 
-    func GetHashCode(): int {
+    override func GetHashCode(): int {
         return value
     }
 }
@@ -104,7 +104,7 @@ struct Outcome<TOk, TErr>: IEquatable<Outcome<TOk, TErr>> {
         return true
     }
 
-    func GetHashCode(): int {
+    override func GetHashCode(): int {
         return state
     }
 }
@@ -123,7 +123,7 @@ class Outer {
             return other != null && id == other.id
         }
 
-        func GetHashCode(): int {
+        override func GetHashCode(): int {
             return id
         }
     }

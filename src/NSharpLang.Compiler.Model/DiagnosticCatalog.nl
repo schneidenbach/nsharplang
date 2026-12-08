@@ -161,6 +161,7 @@ class DiagnosticCatalog {
         AddCompiler(descriptors, ErrorCode.SuspensionInLock)
         AddCompiler(descriptors, ErrorCode.AwaitInCatchFilter)
         AddCompiler(descriptors, ErrorCode.AwaitOutsideAsync)
+        AddCompiler(descriptors, ErrorCode.HidesInheritedMember)
 
         AddCompiler(descriptors, ErrorCode.WrongArgumentCount)
         AddCompiler(descriptors, ErrorCode.NoMatchingOverload)
@@ -173,6 +174,7 @@ class DiagnosticCatalog {
         AddCompiler(descriptors, ErrorCode.MemberNotCallable)
         AddCompiler(descriptors, ErrorCode.AmbiguousCall)
         AddCompiler(descriptors, ErrorCode.TypeNotCallable)
+        AddCompiler(descriptors, ErrorCode.InvalidEntryPoint)
 
         AddCompiler(descriptors, ErrorCode.NonExhaustiveMatch)
         AddCompiler(descriptors, ErrorCode.UnreachablePattern)
@@ -214,8 +216,10 @@ class DiagnosticCatalog {
         severity := DiagnosticSeverity.Error
         // NL907 is advice about a keyword that does no work — a redundant `must`, a `.Value` that can
         // throw. Both describe programs that are CORRECT, and flow state is not visible from a
-        // declaration, so neither may refuse a build.
-        if code == ErrorCode.ReferenceLoadFailure || code == ErrorCode.NullabilityWarning || code == ErrorCode.RefArgumentForInWarning {
+        // declaration, so neither may refuse a build. NL354 is C#'s CS0114: a member that HIDES an
+        // inherited virtual one is a legal program whose author probably meant `override`, so it is
+        // said loudly but does not stop the build.
+        if code == ErrorCode.ReferenceLoadFailure || code == ErrorCode.NullabilityWarning || code == ErrorCode.RefArgumentForInWarning || code == ErrorCode.HidesInheritedMember {
             severity = DiagnosticSeverity.Warning
         }
 
@@ -236,11 +240,11 @@ class DiagnosticCatalog {
             return DiagnosticCategory.Semantic
         }
 
-        if value == Convert.ToInt32(ErrorCode.AwaitOutsideAsync) {
+        if code == ErrorCode.AwaitOutsideAsync || code == ErrorCode.HidesInheritedMember {
             return DiagnosticCategory.Semantic
         }
 
-        if value >= Convert.ToInt32(ErrorCode.WrongArgumentCount) && value <= Convert.ToInt32(ErrorCode.TypeNotCallable) || code == ErrorCode.RefArgumentForInWarning {
+        if value >= Convert.ToInt32(ErrorCode.WrongArgumentCount) && value <= Convert.ToInt32(ErrorCode.InvalidEntryPoint) || code == ErrorCode.RefArgumentForInWarning {
             return DiagnosticCategory.Function
         }
 

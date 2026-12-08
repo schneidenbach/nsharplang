@@ -2430,6 +2430,7 @@ class ColumnarParserRecovery {
     // null when any present sub-part declined. The SAME entry serves the top-level `func` declaration
     // (Parser.cs routes both through ParseFunctionDeclaration).
     func ParseMethodMember(modifiers: Modifiers, attributes: List<AttributeNode>, attrsOk: bool): NSharpLang.Compiler.Ast.FunctionDeclaration? {
+        errorCountBeforeSignature := Errors.Count
         line := Current().Line
         column := Current().Column
 
@@ -2560,6 +2561,8 @@ class ColumnarParserRecovery {
             declined = true
         }
 
+        signatureRecovered := Errors.Count != errorCountBeforeSignature
+
         // Body (Parser.cs :493): an expression body, a block body, or NOTHING (abstract / interface method).
         body: BlockStatement? = null
         expressionBody: Expression? = null
@@ -2587,6 +2590,7 @@ class ColumnarParserRecovery {
         functionNode.OperatorKeywordSpan = operatorKeywordSpan
         functionNode.OperatorSymbolSpan = operatorSymbolSpan
         functionNode.ReturnLifetime = returnLifetime
+        functionNode.SignatureRecovered = signatureRecovered
         functionNode.ParameterListEndLine = parameterListEndLine
         return functionNode
     }

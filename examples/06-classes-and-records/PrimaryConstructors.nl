@@ -26,7 +26,7 @@ struct Point(x: double, y: double) {
         return Math.Atan2(y, x)
     }
 
-    func ToString(): string {
+    override func ToString(): string {
         return $"Point({x}, {y})"
     }
 }
