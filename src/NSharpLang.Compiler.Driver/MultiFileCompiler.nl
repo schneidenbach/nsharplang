@@ -6,6 +6,7 @@ import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Linq
+import System.Runtime.ExceptionServices
 import System.Runtime.InteropServices
 import System.Text.Json
 import System.Threading
@@ -24,10 +25,13 @@ class MultiFileCompiler {
     private class MultiFileCompilerEmissionThreadState {
         Emitted: bool
         Diagnostic: ColumnarDeclineDiagnostic?
+        // A fatal or cancellation exception on the emission thread, rethrown on the calling thread.
+        Fatal: ExceptionDispatchInfo?
 
         constructor() {
             Emitted = false
             Diagnostic = null
+            Fatal = null
         }
     }
 
@@ -1070,9 +1074,14 @@ class MultiFileCompiler {
 
         invalid := false
         for outcome in outcomes {
+            // A parse that threw makes the reuse path give up and the full compilation parse again,
+            // which reports the fault; a fatal or cancellation exception is not given up on.
+            workerFailure := outcome.Failure
+            if workerFailure != null && CompilerFault.IsNotConverted(workerFailure) {
+                ExceptionDispatchInfo.Capture(workerFailure).Throw()
+            }
             if outcome.Failure != null || outcome.Result == null || outcome.Result.Errors.Count > 0 || outcome.PreprocessorErrors.Count > 0 {
                 invalid = true
-                break
             }
         }
         if invalid {
@@ -1416,7 +1425,8 @@ class MultiFileCompiler {
             failure := outcome.Failure
             if failure != null {
                 CompilerPhaseTimings.End(analysisMark)
-                throw failure
+                // Rethrown with the worker's own stack: `throw failure` would restart it here.
+                ExceptionDispatchInfo.Capture(failure).Throw()
             }
             if !reused[mergeIndex] && useIncrementalProjectBindings {
                 bindings := outcome.Bindings
@@ -1572,7 +1582,7 @@ class MultiFileCompiler {
                 for failedState in states {
                     workerFailure := failedState.Failure
                     if workerFailure != null {
-                        throw workerFailure
+                        ExceptionDispatchInfo.Capture(workerFailure).Throw()
                     }
                 }
                 throw new InvalidOperationException("Parallel analysis produced no outcome for '" + files[slot] + "'.")
@@ -1809,7 +1819,8 @@ class MultiFileCompiler {
                     decline.FileName,
                     decline.Line,
                     decline.Column,
-                    decline.SpanLength
+                    decline.SpanLength,
+                    decline.Fault
                 ))
             }
 
@@ -1918,7 +1929,8 @@ class MultiFileCompiler {
                     decline.FileName,
                     decline.Line,
                     decline.Column,
-                    decline.SpanLength
+                    decline.SpanLength,
+                    decline.Fault
                 ))
             }
             RecordEmission(emissionKey, errorsBeforeEmission)
@@ -2230,6 +2242,10 @@ class MultiFileCompiler {
         key.Add("output-schema", IncrementalBuildStamp.CheckResultSchemaVersion.ToString())
         key.Add("summary-format", IncrementalFileSummary.FormatVersion.ToString())
         key.Add("output-mode", outputMode.ToString())
+        if outputMode == 2 {
+            // The text stamp contains rendered diagnostics, including the opt-in stack.
+            key.AddBool("text-stack-trace", CompilerFault.StackTraceRequested())
+        }
         key.Add("backend-option", backendOption)
         key.AddBool("use-built-references", useBuiltReferences)
         key.Add("lint-policy", "check-full-v1")
@@ -2822,6 +2838,10 @@ class MultiFileCompiler {
         thread.Name = "nsharp-columnar-emit"
         thread.Start()
         thread.Join()
+        fatal := state.Fatal
+        if fatal != null {
+            fatal.Throw()
+        }
         decline = state.Diagnostic ?? ColumnarDeclineDiagnostic.Empty
         return state.Emitted
     }
@@ -2846,19 +2866,23 @@ class MultiFileCompiler {
                 state.Diagnostic = BuildColumnarDeclineDiagnostic()
             }
         } catch ex: Exception {
-            // A FAULT IN THE CODE GENERATOR IS A DECLINE THAT NAMES A MEMBER, NEVER A STACK TRACE.
-            // The walk that threw has already unwound by the time this frame runs, so the only thing
-            // left that says WHERE in the program the compiler gave up is the member scope the emission
-            // thread was inside. A reader handed "The specified method cannot be dynamic or global and
-            // must be declared on a generic type definition" with no member cannot find the shape that
-            // produced it; a decline carrying the member and its source span can be reduced in minutes.
-            ColumnarDeclineTrace.Record(
-                "emit.internal-error",
-                "the code generator failed on this member: " + ex.Message,
-                -1,
-                0,
-                ColumnarDeclineTrace.CurrentMemberName()
-            )
+            // THE EMISSION THREAD'S FAULT BOUNDARY: an exception outside any one body (type
+            // definition, Reflection.Emit's own `CreateType`, the assembly writer) is a compiler bug,
+            // reported as NL924 with the member scope the thread was inside, the stage read from the
+            // exception's own stack, its type and its whole trace. A reader handed "The specified
+            // method cannot be dynamic or global and must be declared on a generic type definition"
+            // with no member cannot find the shape that produced it.
+            //
+            // A fatal or cancellation exception is not a diagnostic: it is carried to the calling
+            // thread and rethrown there with its stack intact, because an exception escaping a
+            // background thread would end the process instead of reaching the caller.
+            if CompilerFault.IsNotConverted(ex) {
+                state.Fatal = ExceptionDispatchInfo.Capture(ex)
+                state.Emitted = false
+                return
+            }
+            stage := CompilerFault.StageFromStack(ex, CompilerFault.EmitStage)
+            ColumnarDeclineTrace.RecordFault(CompilerFault.FromException(stage, ColumnarDeclineTrace.CurrentMemberName(), ex), -1, 0)
             state.Emitted = false
             state.Diagnostic = BuildColumnarDeclineDiagnostic()
         } finally {
@@ -2937,9 +2961,17 @@ class MultiFileCompiler {
             return new ColumnarDeclineDiagnostic("the code generator declined without recording where; please report this with the project that produced it", null, 0, 0, 1)
         }
 
+        // AN INTERNAL COMPILER ERROR OUTRANKS EVERY DECLINE: a stage that threw has a bug in it, and
+        // whatever the walk declined before or after is not the reason the build stopped.
         primary := records[0]
+        for candidate in records {
+            if candidate.Fault != null {
+                primary = candidate
+                break
+            }
+        }
         memberName := primary.MemberName
-        if (string.IsNullOrEmpty(memberName)) {
+        if (primary.Fault == null && string.IsNullOrEmpty(memberName)) {
             for i := records.Count - 1; i >= 0; i-- {
                 if (!string.IsNullOrEmpty(records[i].MemberName)) {
                     memberName = records[i].MemberName
@@ -2964,10 +2996,21 @@ class MultiFileCompiler {
             }
         }
 
-        reason := string.IsNullOrEmpty(memberName) ? primary : new ColumnarDeclineReason(primary.SiteId, primary.Message, primary.SpanStart, primary.SpanLength, memberName, primary.SourceFileId, primary.HasSourceFileId)
+        reason := string.IsNullOrEmpty(memberName) ? primary : new ColumnarDeclineReason(primary.SiteId, primary.Message, primary.SpanStart, primary.SpanLength, memberName, primary.SourceFileId, primary.HasSourceFileId, primary.Fault)
         detailFileName: string? = null
         if fileName != null {
             detailFileName = Path.GetFileName(fileName)
+        }
+        fault := primary.Fault
+        if fault != null {
+            return new ColumnarDeclineDiagnostic(
+                ColumnarEmissionDiagnostics.InternalCompilerErrorMessage(fault, detailFileName, line, column),
+                fileName,
+                line,
+                column,
+                Math.Max(1, primary.SpanLength),
+                fault
+            )
         }
         detail := ColumnarDeclineReasonFacts.FormatDetail(reason, detailFileName, line, column)
         return new ColumnarDeclineDiagnostic(

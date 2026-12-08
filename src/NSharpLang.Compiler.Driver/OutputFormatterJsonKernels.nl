@@ -2,6 +2,7 @@ namespace NSharpLang.Compiler.CodeIntelligence
 
 import System.Collections.Generic
 import System.Text.Json
+import NSharpLang.Compiler
 import NSharpLang.Cli
 import NSharpLang.Compiler.Performance
 
@@ -730,6 +731,23 @@ class OutputFormatterJsonKernels {
             payload["docsUrl"] = result.DocsUrl ?? ""
         }
 
+        // An NL924 internal compiler error's fault, stack trace included, ALWAYS: a JSON consumer
+        // filing the report has no other way to get the stack. Absent on every other diagnostic.
+        internalError := result.InternalError
+        if internalError != null {
+            payload["internalError"] = BuildInternalError(internalError)
+        }
+
+        return payload
+    }
+
+    static func BuildInternalError(fault: CompilerFault): Dictionary<string, object> {
+        payload := new Dictionary<string, object>()
+        payload["stage"] = fault.Stage
+        payload["member"] = fault.MemberName
+        payload["exceptionType"] = fault.ExceptionType
+        payload["exceptionMessage"] = fault.ExceptionMessage
+        payload["stackTrace"] = fault.Trace
         return payload
     }
 

@@ -108,8 +108,11 @@ class PackCommand {
 
             return 0
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             if outputMode == 1 {
-                Console.WriteLine(PackCommandKernels.ErrorJson(PackCommandKernels.GetFailedJsonMessage(ex.Message)))
+                Console.WriteLine(PackCommandKernels.ErrorJson(PackCommandKernels.GetFailedJsonMessage(CompilerFault.CommandFailureText(ex))))
                 return 1
             }
 

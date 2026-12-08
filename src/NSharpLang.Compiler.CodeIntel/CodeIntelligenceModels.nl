@@ -1,5 +1,7 @@
 namespace NSharpLang.Compiler.CodeIntelligence
 
+import NSharpLang.Compiler
+
 enum SymbolKind {
     Function,
     Class,
@@ -264,6 +266,7 @@ class DiagnosticResult {
     expectedTypeValue: string?
     actualTypeValue: string?
     docsUrlValue: string?
+    internalErrorValue: CompilerFault?
 
     Code: string {
         get {
@@ -388,6 +391,17 @@ class DiagnosticResult {
         }
         set {
             docsUrlValue = value
+        }
+    }
+
+    // Set only on an NL924 internal compiler error: the stage, member, exception and stack trace the
+    // fault boundary kept. JSON output carries it as `internalError`.
+    InternalError: CompilerFault? {
+        get {
+            return internalErrorValue
+        }
+        set {
+            internalErrorValue = value
         }
     }
 

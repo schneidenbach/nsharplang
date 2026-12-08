@@ -140,7 +140,7 @@ class ColumnarDirectCallConstructedConversions {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 

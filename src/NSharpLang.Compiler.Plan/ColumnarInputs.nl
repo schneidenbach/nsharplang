@@ -127,6 +127,19 @@ class ColumnarFunctionInput {
     NativeImportLibraryName: string
     NativeImportEntryPoint: string
     LocalFunctions: List<ColumnarLocalFunctionInput>?
+    // THE MEMBER THIS BODY BELONGS TO AS THE SOURCE NAMES IT, when that is not `Name`: a property
+    // accessor's `Name` is its metadata method (`get_Level`), and a diagnostic names the property
+    // (`Level`), the way the parse stage, which reads the whole property declaration, already does.
+    SourceMemberName: string?
+
+    // The name a diagnostic gives the member this body belongs to.
+    func DiagnosticName(): string {
+        sourceMemberName := SourceMemberName
+        if sourceMemberName != null && sourceMemberName.Length > 0 {
+            return sourceMemberName
+        }
+        return Name
+    }
 
     // The declaration planner owns the override request. It is not a Reflection.Emit attribute:
     // this is the source modifier bit carried by the parser input.

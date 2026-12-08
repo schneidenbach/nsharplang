@@ -92,7 +92,10 @@ class LintCommand {
 
             return LintCommandKernels.GetExitCode(hadErrors, summary.Errors)
         } catch ex: Exception {
-            return EmitError(useJson, LintCommandKernels.GetFailedMessage(ex.Message), projectRoot)
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return EmitError(useJson, LintCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)), projectRoot)
         }
     }
 
@@ -168,15 +171,18 @@ class LintCommand {
                 outcome.Diagnostics.Add(LintCommandKernels.ToLintDiagnosticResult(diagnostic, relativePath, snippet))
             }
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             outcome.HadError = true
             if useJson {
                 outcome.Diagnostics.Add(LintCommandKernels.ToCommandDiagnosticResult(
                     LintCommandKernels.GetLintDiagnosticCode(),
-                    LintCommandKernels.GetErrorLintingDiagnosticMessage(ex.Message),
+                    LintCommandKernels.GetErrorLintingDiagnosticMessage(CompilerFault.CommandFailureText(ex)),
                     relativePath
                 ))
             } else {
-                outcome.Messages.Add(LintCommandKernels.GetErrorLintingFileMessage(sourcePath, ex.Message))
+                outcome.Messages.Add(LintCommandKernels.GetErrorLintingFileMessage(sourcePath, CompilerFault.CommandFailureText(ex)))
             }
         }
 

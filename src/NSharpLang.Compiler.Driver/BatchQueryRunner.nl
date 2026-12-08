@@ -6,6 +6,7 @@ import System.IO
 import System.Linq
 import System.Text.Json
 import System.Text.Json.Serialization
+import NSharpLang.Compiler
 import NSharpLang.Compiler.CodeIntelligence
 
 // One batch request as it arrives, either from a --requests file or from the daemon's `query/batch`
@@ -331,7 +332,10 @@ class BatchQueryRunner {
                 null
             )
         } catch ex: Exception {
-            return OutputFormatter.ErrorToJson(normalizedCommand, ex.Message, projectRoot, "executionFailed", null)
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return OutputFormatter.ErrorToJson(normalizedCommand, CompilerFault.CommandFailureText(ex), projectRoot, "executionFailed", null)
         }
     }
 

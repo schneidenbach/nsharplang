@@ -768,12 +768,15 @@ class DaemonServer {
                 Monitor.Exit(workGate)
             }
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             protocolFailure := ex as DaemonProtocolException
             if protocolFailure != null {
                 return Error(request.Id, protocolFailure.Code, protocolFailure.Message)
             }
 
-            return Error(request.Id, DaemonConstants.ErrorInternal, ex.Message)
+            return Error(request.Id, DaemonConstants.ErrorInternal, CompilerFault.CommandFailureText(ex))
         }
     }
 
@@ -897,12 +900,15 @@ class DaemonServer {
 
             throw new DaemonProtocolException(DaemonConstants.ErrorMethodNotFound, DaemonServerKernels.GetUnknownMethodMessage(request.Method))
         } catch ex: Exception {
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
             protocolFailure := ex as DaemonProtocolException
             if protocolFailure != null {
                 return Error(request.Id, protocolFailure.Code, protocolFailure.Message)
             }
 
-            return Error(request.Id, DaemonConstants.ErrorInternal, ex.Message)
+            return Error(request.Id, DaemonConstants.ErrorInternal, CompilerFault.CommandFailureText(ex))
         }
     }
 

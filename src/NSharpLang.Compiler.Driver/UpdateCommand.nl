@@ -88,7 +88,10 @@ class UpdateCommand {
 
             return 0
         } catch ex: Exception {
-            return CommandOutputKernels.Error(UpdateCommandKernels.GetFailedMessage(ex.Message))
+            if CompilerFault.IsFatal(ex) {
+                throw
+            }
+            return CommandOutputKernels.Error(UpdateCommandKernels.GetFailedMessage(CompilerFault.CommandFailureText(ex)))
         }
     }
 

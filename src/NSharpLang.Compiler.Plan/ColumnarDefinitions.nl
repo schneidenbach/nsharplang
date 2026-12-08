@@ -773,6 +773,9 @@ class ColumnarConstructorDefaultBinder {
 class ColumnarStructDef {
     Builder: TypeBuilder
     DeclaredTypeName: string
+    // THE TYPE'S NAME AS THE SOURCE WRITES IT (`Pair`, never the metadata name `App.Pair`1`), for a
+    // diagnostic that names the type or one of its constructors; null on a type no source declared.
+    SourceName: string?
     FieldOrder: string[]
     Fields: Dictionary<string, FieldBuilder>
     NullableFields: HashSet<string>
@@ -915,6 +918,17 @@ class ColumnarStructDef {
         AutoPropertyBackingFields = new HashSet<string>(StringComparer.Ordinal)
         SettableAutoProperties = new Dictionary<string, ColumnarPropertyDef>(StringComparer.Ordinal)
         ExactBaseType = null
+        SourceName = null
+    }
+
+    // The name a diagnostic gives this type and its constructors: the source spelling when a source
+    // declared it, the metadata name otherwise.
+    func DiagnosticName(): string {
+        sourceName := SourceName
+        if sourceName != null && sourceName.Length > 0 {
+            return sourceName
+        }
+        return DeclaredTypeName
     }
 
     // Record the resolved base of this source type. A source base supplies the sibling definition;

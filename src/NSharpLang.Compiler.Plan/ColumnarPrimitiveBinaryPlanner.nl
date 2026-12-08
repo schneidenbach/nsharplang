@@ -117,7 +117,7 @@ class ColumnarPrimitiveBinaryPlanner {
             return true
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 
@@ -399,7 +399,7 @@ class ColumnarPrimitiveBinaryPlanner {
             return false
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 

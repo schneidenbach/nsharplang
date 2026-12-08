@@ -808,7 +808,12 @@ class ColumnarIteratorRealization {
         try {
             return TypeBuilder.GetMethod(builderType, definitionMethod)
         } catch ex: Exception {
-            throw new InvalidOperationException("kickoff async builder member rebinding failed: " + ex.Message)
+            if CompilerFault.IsNotConverted(ex) {
+                throw
+            }
+            // The original exception rides along as the inner one: its type and stack are what an
+            // internal compiler error report needs.
+            throw new InvalidOperationException("kickoff async builder member rebinding failed: " + ex.Message, ex)
         }
     }
 

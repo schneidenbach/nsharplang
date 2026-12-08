@@ -176,7 +176,7 @@ class ColumnarBoundIdentifierPlanner {
             return plan.Status
         } catch ex: Exception {
             plan.Rollback(checkpoint)
-            throw ex
+            throw
         }
     }
 

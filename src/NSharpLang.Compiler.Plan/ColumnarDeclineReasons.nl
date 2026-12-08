@@ -1,5 +1,7 @@
 namespace NSharpLang.Compiler.Columnar
 
+import NSharpLang.Compiler
+
 class ColumnarDeclineReason {
     siteIdValue: string
     messageValue: string
@@ -8,6 +10,7 @@ class ColumnarDeclineReason {
     memberNameValue: string
     sourceFileIdValue: int
     hasSourceFileIdValue: bool
+    faultValue: CompilerFault?
 
     SiteId: string => siteIdValue
     Message: string => messageValue
@@ -16,8 +19,10 @@ class ColumnarDeclineReason {
     MemberName: string => memberNameValue
     SourceFileId: int => sourceFileIdValue
     HasSourceFileId: bool => hasSourceFileIdValue
+    // Non-null when this record is an internal compiler error a stage boundary caught, not a decline.
+    Fault: CompilerFault? => faultValue
 
-    constructor(siteId: string, message: string, spanStart: int, spanLength: int, memberName: string, sourceFileId: int = 0, hasSourceFileId: bool = false) {
+    constructor(siteId: string, message: string, spanStart: int, spanLength: int, memberName: string, sourceFileId: int = 0, hasSourceFileId: bool = false, fault: CompilerFault? = null) {
         siteIdValue = siteId
         messageValue = message
         spanStartValue = spanStart
@@ -25,6 +30,7 @@ class ColumnarDeclineReason {
         memberNameValue = memberName
         sourceFileIdValue = sourceFileId
         hasSourceFileIdValue = hasSourceFileId
+        faultValue = fault
     }
 }
 
@@ -184,6 +190,13 @@ class ColumnarDeclineReasonFacts {
 
         if fileName != null && fileName.Length > 0 && line > 0 && column > 0 {
             lineText = lineText + " location=" + fileName + ":" + line.ToString() + ":" + column.ToString()
+        }
+
+        // An internal compiler error carries its whole exception into the log, always: the log is
+        // where a report's stack trace comes from when the text output did not print it.
+        fault := reason.Fault
+        if fault != null {
+            lineText = lineText + " stage=" + fault.Stage + " exception=" + fault.ExceptionType + "\n" + fault.Trace.TrimEnd()
         }
 
         return lineText
