@@ -267,8 +267,6 @@ class MultiFileCompiler {
     // emitted, so the units, models, index and systems report are empty. A caller that needs those
     // (a perf report, a query) leaves `IncrementalBuild` off.
     WasUpToDate: bool => _wasUpToDate
-    CheckStampPath: string? => _checkStampPath
-    CheckStampKey: string => _checkStampKey
 
     // Reads a persisted check result before any source is parsed. The stamp uses the same input
     // capture, checksum and atomic replacement as the build stamp; the output-mode and check

@@ -480,7 +480,10 @@ class AnalyzerConstruction {
             sourceSubstitution = declarationContextValue.CreateGenericSubstitution(opened, generic.TypeArguments)
         }
 
-        members := DeclaredMembers(opened)
+        openedTypeParameters: TypeParameter[] = new TypeParameter[](0)
+        members: DeclaredMemberInfo[] = new DeclaredMemberInfo[](0)
+        primaryConstructorParameters: ParameterDeclarationInfo[] = new ParameterDeclarationInfo[](0)
+        _ = TryGetDeclaredTypeShape(opened, out openedTypeParameters, out members, out primaryConstructorParameters)
         sourceConstructors := ConstructorsFromMembers(members)
         if sourceConstructors.Count > 0 {
             signatures := new List<FunctionTypeInfo>()
@@ -490,16 +493,25 @@ class AnalyzerConstruction {
                 index = index + 1
             }
 
-            selected := syntheticCallWalkValue.BindNSharpCall(signatures, ConstructorCall(node), state.ConstructorArgumentTypes, null)
+            if primaryConstructorParameters.Length > 0 {
+                signatures.Add(CreatePrimaryConstructorSignature(primaryConstructorParameters, sourceSubstitution, declarationOwner))
+            }
+
+            call := ConstructorCall(node)
+            selected := syntheticCallWalkValue.BindNSharpCall(signatures, call, state.ConstructorArgumentTypes, null)
+            if selected == null {
+                selected = syntheticCallWalkValue.BindNSharpCall(signatures, call, EraseOuterReferenceNullability(state.ConstructorArgumentTypes), null)
+            }
             if selected != null {
                 index = 0
-                while index < signatures.Count {
+                while index < sourceConstructors.Count {
                     if Object.ReferenceEquals(signatures[index], selected) {
                         state.SelectedSourceConstructor = sourceConstructors[index]
                         return
                     }
                     index = index + 1
                 }
+                return
             }
 
             if !state.ReportedConstructorArity && !state.HasHeadError && node.ConstructorArguments.Count > 0 {
@@ -525,7 +537,11 @@ class AnalyzerConstruction {
             }
         }
 
-        reflectedSelected := syntheticCallWalkValue.BindNSharpCall(reflectedSignatures, ConstructorCall(node), state.ConstructorArgumentTypes, null)
+        reflectedCall := ConstructorCall(node)
+        reflectedSelected := syntheticCallWalkValue.BindNSharpCall(reflectedSignatures, reflectedCall, state.ConstructorArgumentTypes, null)
+        if reflectedSelected == null {
+            reflectedSelected = syntheticCallWalkValue.BindNSharpCall(reflectedSignatures, reflectedCall, EraseOuterReferenceNullability(state.ConstructorArgumentTypes), null)
+        }
         if reflectedSelected == null {
             if !state.ReportedConstructorArity && !state.HasHeadError && reflectedSignatures.Count > 0 && node.ConstructorArguments.Count > 0 {
                 ReportConstructorArgumentMismatch(node, constructedType)
@@ -541,6 +557,48 @@ class AnalyzerConstruction {
             }
             reflectedIndex = reflectedIndex + 1
         }
+    }
+
+    func CreatePrimaryConstructorSignature(parameters: ParameterDeclarationInfo[], substitution: Dictionary<string, TypeInfo>?, declarationOwner: TypeInfo?): FunctionTypeInfo {
+        names := new List<string>()
+        types := new List<TypeInfo>()
+        modifiers := new List<Ast.ParameterModifier>()
+        for parameter in parameters {
+            names.Add(parameter.Name)
+            if declarationOwner == null {
+                types.Add(typeSubstitutionValue.ResolveTypeWithSubstitution(parameter.Type, substitution))
+            } else {
+                types.Add(typeSubstitutionValue.ResolveTypeForSourceOwner(parameter.Type, declarationOwner, substitution))
+            }
+            modifiers.Add(Ast.ParameterModifier.None)
+        }
+
+        signature := new FunctionTypeInfo()
+        signature.SyntheticName = ".ctor"
+        signature.SourceName = ".ctor"
+        signature.SourceParameterCount = parameters.Length
+        signature.ParameterNames = names
+        signature.ParameterTypes = types
+        signature.ParameterModifiers = modifiers
+        // Primary constructor parameters may carry defaults not recorded on ParameterDeclarationInfo;
+        // allowing omitted defaults lets BindNSharpCall still validate every supplied argument's name and type.
+        signature.RequiredParameterCount = 0
+        signature.HasParamsParameter = false
+        signature.ReturnType = BuiltInTypes.Void
+        return signature
+    }
+
+    static func EraseOuterReferenceNullability(argumentTypes: List<TypeInfo>): List<TypeInfo> {
+        erased := new List<TypeInfo>(argumentTypes.Count)
+        for argumentType in argumentTypes {
+            nullable := argumentType as NullableTypeInfo
+            if nullable != null && AnalyzerConversionFacts.IsReferenceType(nullable.InnerType) {
+                erased.Add(nullable.InnerType)
+            } else {
+                erased.Add(argumentType)
+            }
+        }
+        return erased
     }
 
     func ReportConstructorArgumentMismatch(node: NewExpression, constructedType: TypeInfo) {
@@ -1382,6 +1440,10 @@ class AnalyzerConstruction {
             sourceSubstitution = declarationContextValue.CreateGenericSubstitution(opened, generic.TypeArguments)
         }
 
+        argument := node.ConstructorArguments[index]
+        argumentName := argument.Name
+        isArrayLiteral := argument.Value is ArrayLiteralExpression
+
         constructors := ConstructorsFromMembers(DeclaredMembers(opened))
         if constructors.Count == 0 {
             normalized := writeTargetsValue.NormalizeReflectionOwner(opened) as ReflectionTypeInfo
@@ -1399,12 +1461,23 @@ class AnalyzerConstruction {
                 if signature == null || signature.ParameterTypes == null || argumentCount < signature.RequiredParameterCount || (!signature.HasParamsParameter && argumentCount > signature.ParameterTypes.Count) {
                     continue
                 }
-                if index >= signature.ParameterTypes.Count {
-                    return null
+
+                parameterIndex := index
+                if argumentName != null {
+                    parameterIndex = FindConstructorParameterIndex(signature.ParameterNames, argumentName)
+                    if parameterIndex < 0 {
+                        continue
+                    }
+                }
+                if parameterIndex >= signature.ParameterTypes.Count {
+                    continue
                 }
 
-                parameterType := signature.ParameterTypes[index]
+                parameterType := signature.ParameterTypes[parameterIndex]
                 if BuiltInTypes.IsUnknown(parameterType) {
+                    continue
+                }
+                if isArrayLiteral && !IsArrayLiteralExpectedTarget(parameterType) {
                     continue
                 }
                 if !reflectedFound {
@@ -1425,18 +1498,28 @@ class AnalyzerConstruction {
                 continue
             }
 
-            if index >= constructor.ParameterCount {
-                return null
+            parameterIndex := index
+            if argumentName != null {
+                parameterIndex = FindDeclaredParameterIndex(constructor.ParameterNames, argumentName)
+                if parameterIndex < 0 {
+                    continue
+                }
+            }
+            if parameterIndex >= constructor.ParameterCount {
+                continue
             }
 
             signature := functionTypeFactoryValue.CreateFromDeclaredMember(constructor, sourceSubstitution, declarationOwner)
             signatureParameterTypes := signature.ParameterTypes
-            if signatureParameterTypes == null || index >= signatureParameterTypes.Count {
-                return null
+            if signatureParameterTypes == null || parameterIndex >= signatureParameterTypes.Count {
+                continue
             }
 
-            parameterType := signatureParameterTypes[index]
+            parameterType := signatureParameterTypes[parameterIndex]
             if BuiltInTypes.IsUnknown(parameterType) {
+                continue
+            }
+            if isArrayLiteral && !IsArrayLiteralExpectedTarget(parameterType) {
                 continue
             }
 
@@ -1451,6 +1534,47 @@ class AnalyzerConstruction {
         return agreed
     }
 
+    static func FindConstructorParameterIndex(parameterNames: List<string>?, argumentName: string): int {
+        if parameterNames == null {
+            return -1
+        }
+        i := 0
+        while i < parameterNames.Count {
+            if parameterNames[i] == argumentName {
+                return i
+            }
+            i = i + 1
+        }
+        return -1
+    }
+
+    static func FindDeclaredParameterIndex(parameterNames: string[], argumentName: string): int {
+        i := 0
+        while i < parameterNames.Length {
+            if parameterNames[i] == argumentName {
+                return i
+            }
+            i = i + 1
+        }
+        return -1
+    }
+
+    static func IsArrayLiteralExpectedTarget(parameterType: TypeInfo): bool {
+        unwrapped := parameterType
+        nullable := unwrapped as NullableTypeInfo
+        if nullable != null {
+            unwrapped = nullable.InnerType
+        }
+        if unwrapped is ArrayTypeInfo {
+            return true
+        }
+        genericTarget := unwrapped as GenericTypeInfo
+        if genericTarget != null {
+            return genericTarget.Name == "Span" || genericTarget.Name == "ReadOnlySpan" || genericTarget.Name == "IEnumerable" || genericTarget.Name == "IReadOnlyList" || genericTarget.Name == "IReadOnlyCollection" || genericTarget.Name == "IList" || genericTarget.Name == "ICollection" || genericTarget.Name == "List"
+        }
+        return false
+    }
+
     func ConstructorArgumentAnswered(state: ConstructionState, argumentType: TypeInfo) {
         ambientValue.ExitExpectedType(state.SavedExpectedType)
         state.SavedExpectedType = null
@@ -1462,7 +1586,16 @@ class AnalyzerConstruction {
         }
 
         argument := node.ConstructorArguments[state.ArgIndex]
-        state.ConstructorArgumentTypes.Add(argumentType)
+        recordedType := argumentType
+        if argument.Modifier == ArgumentModifier.Ref || argument.Modifier == ArgumentModifier.Out {
+            referenced := recordedType
+            alreadyByRef := recordedType as ByRefTypeInfo
+            if alreadyByRef != null {
+                referenced = alreadyByRef.InnerType
+            }
+            recordedType = new ByRefTypeInfo(referenced, argument.Modifier == ArgumentModifier.Out)
+        }
+        state.ConstructorArgumentTypes.Add(recordedType)
         state.ArgIndex = state.ArgIndex + 1
         state.Phase = 0
         soaEscapeValue.ReportSoaRowEscapeIfNeeded(argument.Value, argumentType, "passed as a constructor argument")

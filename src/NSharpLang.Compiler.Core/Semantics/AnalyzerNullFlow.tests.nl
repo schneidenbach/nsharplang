@@ -244,7 +244,7 @@ test "an MLC-resolved VALUE type defaults to NOT-NULL and an MLC-resolved REFERE
         scan.Dispose()
     }
 }
-test "an MLC-resolved Nullable<int> takes the VALUE-TYPE arm, where a LIVE one takes the oblivious arm" {
+test "an MLC-resolved Nullable<int> matches a LIVE one and takes the oblivious arm" {
     harness := NullFlowDefault()
     scan := ExternalAssemblyScan.OpenWithReferences(null)
     try {
@@ -255,10 +255,9 @@ test "an MLC-resolved Nullable<int> takes the VALUE-TYPE arm, where a LIVE one t
         arguments[0] = NfMlcType(loadContext, "System.Int32")
         externalNullable := definition.MakeGenericType(arguments)
 
-        // Through the load context `Nullable.GetUnderlyingType` answers null — it tests against the
-        // LIVE `Nullable<>` — so the value-type arm wins and the answer is NOT-NULL.
-        assert harness.Owner.GetDefaultNullState(NfReflected(externalNullable)) == NullState.NotNull
-        // The live one, for contrast, is OBLIVIOUS.
+        // #489: MLC-safe Nullable<T> detection (TypeInfoIdentityFacts.TryGetNullableValueTypeUnderlying)
+        // recognizes external Nullable<int> consistently with live Nullable<int>, returning Oblivious.
+        assert harness.Owner.GetDefaultNullState(NfReflected(externalNullable)) == NullState.Oblivious
         assert harness.Owner.GetDefaultNullState(NfReflected(NfNullableInt())) == NullState.Oblivious
     } finally {
         scan.Dispose()

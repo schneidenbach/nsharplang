@@ -2,6 +2,7 @@ namespace NSharpLang.Compiler
 
 import System
 import System.Collections.Generic
+import System.Reflection
 
 
 // The SHAPE DECISIONS behind the analyzer's assignability question.
@@ -86,22 +87,23 @@ class AnalyzerAssignabilityFacts {
             return AnalyzerAssignabilityDecision.Answer(false)
         }
 
-        if !TypeInfoIdentityFacts.HasKnownRuntimeGenericDefinition(targetGeneric) || !TypeInfoIdentityFacts.HasKnownRuntimeGenericDefinition(sourceGeneric) {
-            return AnalyzerAssignabilityDecision.Answer(false)
-        }
-
-        if !IsKnownGenericConversion(targetGeneric.Name, sourceGeneric.Name) {
+        if IsKnownGenericConversion(targetGeneric.Name, sourceGeneric.Name) {
+            if !TypeInfoIdentityFacts.HasKnownRuntimeGenericDefinition(targetGeneric) || !TypeInfoIdentityFacts.HasKnownRuntimeGenericDefinition(sourceGeneric) {
+                return AnalyzerAssignabilityDecision.Answer(false)
+            }
+        } else {
             if TypeInfoIdentityFacts.AreEqual(targetGeneric, sourceGeneric) {
                 return AnalyzerAssignabilityDecision.Answer(false)
             }
             // Identity-shaped generic values succeed through TypeInfoIdentityFacts before this owner
             // is reached (an oblivious shell is transparent there too), so what arrives here under
-            // the same head has DIFFERENT arguments — `List<object>` against `List<string>` — and
-            // the per-argument walk below answers it, but only when both sides carry the SAME
-            // validated runtime definition. A same-spelled source declaration never acquires this
-            // compatibility path.
-            targetDefinition := targetGeneric.GenericDefinition
-            sourceDefinition := sourceGeneric.GenericDefinition
+            // the same head has DIFFERENT arguments — `List<object>` against `List<string>` or
+            // `IEqualityComparer<ReferenceIdentityNode>` against `IEqualityComparer<object>` — and
+            // the per-argument variance walk below answers it, but only when both sides carry the SAME
+            // validated reflected runtime definition. A same-spelled source declaration never acquires
+            // this compatibility path.
+            targetDefinition := targetGeneric.GenericDefinition as ReflectionTypeInfo
+            sourceDefinition := sourceGeneric.GenericDefinition as ReflectionTypeInfo
             if targetGeneric.Name != sourceGeneric.Name || targetDefinition == null || sourceDefinition == null || !TypeInfoIdentityFacts.TypeDefinitionsEqual(targetDefinition, sourceDefinition) {
                 return AnalyzerAssignabilityDecision.Answer(false)
             }
@@ -115,18 +117,47 @@ class AnalyzerAssignabilityFacts {
             targetArgument := targetGeneric.TypeArguments[index]
             sourceArgument := sourceGeneric.TypeArguments[index]
             if !AreKnownGenericArgumentsCompatible(targetArgument, sourceArgument) {
-                if !isCovariantTarget || !IsReferenceLikeForVariance(targetArgument) || !IsReferenceLikeForVariance(sourceArgument) {
+                variance := TargetGenericArgumentVariance(targetGeneric, index)
+                isCovariantPosition := isCovariantTarget || variance == GenericParameterAttributes.Covariant
+                isContravariantPosition := variance == GenericParameterAttributes.Contravariant
+                if (!isCovariantPosition && !isContravariantPosition) || !IsReferenceLikeForVariance(targetArgument) || !IsReferenceLikeForVariance(sourceArgument) {
                     return AnalyzerAssignabilityDecision.Answer(false)
                 }
 
-                pendingTargets.Add(targetArgument)
-                pendingSources.Add(sourceArgument)
+                if isContravariantPosition {
+                    pendingTargets.Add(sourceArgument)
+                    pendingSources.Add(targetArgument)
+                } else {
+                    pendingTargets.Add(targetArgument)
+                    pendingSources.Add(sourceArgument)
+                }
             }
 
             index = index + 1
         }
 
         return AnalyzerAssignabilityDecision.Pending(pendingTargets, pendingSources)
+    }
+
+    static func TargetGenericArgumentVariance(genericType: GenericTypeInfo, index: int): GenericParameterAttributes {
+        definition := genericType.GenericDefinition as ReflectionTypeInfo
+        if definition == null || !definition.Type.IsGenericTypeDefinition {
+            return GenericParameterAttributes.None
+        }
+
+        parameters := definition.Type.GetGenericArguments()
+        if index < 0 || index >= parameters.Length {
+            return GenericParameterAttributes.None
+        }
+
+        varianceBits := Convert.ToInt32(parameters[index].GenericParameterAttributes) & Convert.ToInt32(GenericParameterAttributes.VarianceMask)
+        if varianceBits == Convert.ToInt32(GenericParameterAttributes.Covariant) {
+            return GenericParameterAttributes.Covariant
+        }
+        if varianceBits == Convert.ToInt32(GenericParameterAttributes.Contravariant) {
+            return GenericParameterAttributes.Contravariant
+        }
+        return GenericParameterAttributes.None
     }
 
     // Two type arguments are compatible when they are the SAME type. Identity already sees through

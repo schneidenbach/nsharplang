@@ -176,7 +176,9 @@ test "scalar code plans supply exact function return values" {
     assert ReturnSingleLiteral() == 0.625f
     assert ReturnNegativeDoubleLiteral() == -0.625
     assert 1.0 / ReturnNegativeZeroDoubleLiteral() < 0.0
-    assert ReturnRoundedSingleLiteral() == 1.0f
+    // #482: 1.0000000596046448f is strictly greater than 1 + 2^-24 (1.000000059604644775390625),
+    // so IEEE-754 single-precision parsing (matching C#) rounds up to 1 + 2^-23 (1.0000001f).
+    assert ReturnRoundedSingleLiteral() == 1.0000001f
     assert ReturnOverflowDoubleLiteral() > ReturnMaximumFiniteDoubleLiteral()
     assert ReturnNegativeOverflowDoubleLiteral() < -ReturnMaximumFiniteDoubleLiteral()
     assert ReturnOverflowSingleLiteral() > ReturnMaximumFiniteSingleLiteral()

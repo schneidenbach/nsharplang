@@ -4,7 +4,6 @@ import System
 
 // Active GREEN IL-shape and zero-allocation contracts.
 // Every test in this file must strictly PASS on the current tip compiler.
-
 test "green: Span<int>[i] calls get_Item and avoids MemoryMarshal.AsBytes / MemoryMarshal.Read" {
     disasm := IlInspector.Disassemble(typeof(GreenProbes), "SpanIndexRead")
 
@@ -208,8 +207,8 @@ test "green: on base.Changed emits non-virtual call/ldftn on EventBaseProbe (#47
         disasm
     )
     ContractAssert.RequireIl(
-        disasm.HasLine("ldftn NSharpLang.IlShapeContracts.Tests.EventBaseProbe::remove_Changed"),
-        "Expected on base.Changed to emit non-virtual ldftn EventBaseProbe::remove_Changed.",
+        disasm.HasOpcodeWithOperandContaining("ldftn", "<nsharp_base_remove_Changed>"),
+        "Expected on base.Changed to bind remove via ECMA-335 verifiable non-virtual ldftn thunk.",
         disasm
     )
     ContractAssert.RequireIl(

@@ -130,7 +130,7 @@ class CleanCommand {
             if dirInfo.Attributes.HasFlag(FileAttributes.ReadOnly) {
                 dirInfo.Attributes = FileAttributes.Normal
             }
-        // nlc:ignore NL011
+            // nlc:ignore NL011
         } catch {
             // Best effort before retry; Directory.Delete will report any remaining permission failure.
         }
@@ -148,7 +148,7 @@ class CleanCommand {
                 if fileInfo.IsReadOnly {
                     fileInfo.IsReadOnly = false
                 }
-            // nlc:ignore NL011
+                // nlc:ignore NL011
             } catch {
                 // Best effort before retry.
             }

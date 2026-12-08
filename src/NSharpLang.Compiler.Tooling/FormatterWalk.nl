@@ -1974,9 +1974,6 @@ class FormatterWalk {
                 matchCase := matchExpression.Cases[matchIndex]
                 if matchCase.Pattern.Line > 0 {
                     state.EmitCommentsBefore(matchCase.Pattern.Line, builder)
-                    if matchIndex > 0 && state.HasBlankLineBefore(matchCase.Pattern.Line) {
-                        builder.AppendLine()
-                    }
                 }
 
                 state.Indent(builder)

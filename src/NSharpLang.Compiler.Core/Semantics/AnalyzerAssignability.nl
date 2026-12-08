@@ -903,6 +903,26 @@ class AnalyzerAssignability {
             return AnalyzerConversionFacts.IsReflectionAssignableFrom(targetClrType, sourceClrType)
         }
 
+        // A non-generic reflected type (such as `ReferenceEqualityComparer`, which implements
+        // `IEqualityComparer<object?>`) can satisfy a generic interface target whose type argument is
+        // a source-declared type (`IEqualityComparer<ReferenceIdentityNode>`) via interface variance.
+        // The closed-CLR bridge below returns null for targets carrying source type arguments, so
+        // walk the reflected type's implemented interfaces directly through N# assignability.
+        if reflectionSource != null && target is GenericTypeInfo {
+            if subtypeGuard.TryEnter(reflectionSource, target) {
+                try {
+                    for implemented in reflectionSource.Type.GetInterfaces() {
+                        implementedTypeInfo := ImplementedInterfaceAsGenericOrReflected(implemented)
+                        if IsAssignable(target, implementedTypeInfo) {
+                            return true
+                        }
+                    }
+                } finally {
+                    subtypeGuard.Exit(reflectionSource, target)
+                }
+            }
+        }
+
         // THE BUILT-IN SPELLINGS HAD NO SUBTYPE ARM AT ALL, AND THAT MADE EVERY GENERIC-INTERFACE
         // CONSTRAINT ON A PRIMITIVE A FALSE REPORT. `string` and `int` arrive as `SimpleTypeInfo`,
         // which is neither a class, a struct, a record, an interface nor a reflected type, so the
@@ -943,6 +963,24 @@ class AnalyzerAssignability {
         }
 
         return false
+    }
+
+    static func ImplementedInterfaceAsGenericOrReflected(implemented: Type): TypeInfo {
+        if implemented.IsGenericType && !implemented.IsGenericTypeDefinition {
+            definition := implemented.GetGenericTypeDefinition()
+            name := definition.Name
+            backtick := name.IndexOf('`')
+            if backtick > 0 {
+                name = name.Substring(0, backtick)
+            }
+            typeArguments := new List<TypeInfo>()
+            for arg in implemented.GetGenericArguments() {
+                typeArguments.Add(NullabilityMetadataReflection.ConvertReflectedType(arg, null, null))
+            }
+            return new GenericTypeInfo(name, typeArguments, new ReflectionTypeInfo(definition))
+        }
+
+        return NullabilityMetadataReflection.ConvertReflectedType(implemented, null, null)
     }
 
     // An N# array is represented as ArrayTypeInfo rather than as a closed CLR Type. It still

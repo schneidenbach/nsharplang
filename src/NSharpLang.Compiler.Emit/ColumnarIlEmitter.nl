@@ -33398,9 +33398,32 @@ sealed class ColumnarIlEmitter {
         if (receiverLocal == null) {
             _il.Emit(OpCodes.Ldnull)
             _il.Emit(OpCodes.Ldftn, removeMethod)
+        } else if (isBaseTarget) {
+            // ECMA-335 requires `ldarg.0` directly (not a copied local) for non-virtual `call`
+            // to a base virtual method (`IL:ThisMismatch`), and forbids `ldftn` directly on a
+            // non-final virtual method (`IL:LdftnNonFinalVirtual`). Emit a private non-virtual
+            // thunk when `removeMethod` is virtual and non-final so the emitted IL verifies cleanly.
+            _il.Emit(OpCodes.Ldarg_0)
+            if (removeMethod.IsVirtual && !removeMethod.IsFinal && _currentStruct != null) {
+                thunkName := "<nsharp_base_remove_" + eventName + ">_" + idx.ToString()
+                thunk := _currentStruct.Builder.DefineMethod(
+                    thunkName,
+                    MethodAttributes.Private | MethodAttributes.HideBySig,
+                    typeof(void),
+                    [handlerType]
+                )
+                thunkIl := thunk.GetILGenerator()
+                thunkIl.Emit(OpCodes.Ldarg_0)
+                thunkIl.Emit(OpCodes.Ldarg_1)
+                thunkIl.Emit(OpCodes.Call, removeMethod)
+                thunkIl.Emit(OpCodes.Ret)
+                _il.Emit(OpCodes.Ldftn, ColumnarSourceSelfInstantiation.Bind(thunk))
+            } else {
+                _il.Emit(OpCodes.Ldftn, removeMethod)
+            }
         } else {
             _il.Emit(OpCodes.Ldloc, receiverLocal)
-            if (!isBaseTarget && removeMethod.IsVirtual && !removeMethod.IsFinal) {
+            if (removeMethod.IsVirtual && !removeMethod.IsFinal) {
                 _il.Emit(OpCodes.Dup)
                 _il.Emit(OpCodes.Ldvirtftn, removeMethod)
             } else {
@@ -33411,7 +33434,9 @@ sealed class ColumnarIlEmitter {
         _il.Emit(OpCodes.Ldloc, handlerLocal)
         _il.Emit(OpCodes.Newobj, subscriptionCtor)
 
-        if (receiverLocal != null) {
+        if (isBaseTarget) {
+            _il.Emit(OpCodes.Ldarg_0)
+        } else if (receiverLocal != null) {
             _il.Emit(OpCodes.Ldloc, receiverLocal)
         }
         _il.Emit(OpCodes.Ldloc, handlerLocal)

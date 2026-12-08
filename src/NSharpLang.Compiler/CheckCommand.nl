@@ -464,8 +464,12 @@ class CheckCommand {
                         restored.CheckOutput = cached.Output
                         restored.CheckOutputToStandardError = cached.OutputToStandardError
                         restored.CheckDiagnosticsJson = cached.DiagnosticsJson
-                        restored.CheckStampPath = compiler.CheckStampPath
-                        restored.CheckStampKey = compiler.CheckStampKey
+                        memberStampPath := IncrementalBuildStamp.CheckPathFor(project.ProjectRoot, assemblyName)
+                        memberStamp := IncrementalBuildStamp.TryRead(memberStampPath, null)
+                        if memberStamp != null {
+                            restored.CheckStampPath = memberStampPath
+                            restored.CheckStampKey = memberStamp.Key
+                        }
                         return restored
                     }
                 }
@@ -499,8 +503,12 @@ class CheckCommand {
                 )
                 result.CheckDiagnosticsJson = resultJson
                 if saved {
-                    result.CheckStampPath = compiler.CheckStampPath
-                    result.CheckStampKey = compiler.CheckStampKey
+                    memberStampPath := IncrementalBuildStamp.CheckPathFor(project.ProjectRoot, assemblyName)
+                    memberStamp := IncrementalBuildStamp.TryRead(memberStampPath, null)
+                    if memberStamp != null {
+                        result.CheckStampPath = memberStampPath
+                        result.CheckStampKey = memberStamp.Key
+                    }
                 }
                 return result
             }

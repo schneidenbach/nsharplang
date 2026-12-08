@@ -13,62 +13,51 @@ namespace NSharpLang.Runtime;
 public static class SimdReductions
 {
     /// <summary>Sum of <paramref name="array"/>[<paramref name="start"/> .. <paramref name="end"/>) for <c>int</c>.</summary>
-    public static int SumInt32(int[] array, int start, int end) => SumCore(array, start, end);
-
+    public static int SumInt32(int[] array, int start, int end) {
+        if (end <= start) return 0;
+        var i = start; var sum = start >= 0 && end <= array.Length ? SumVectors(array, ref i, end) : 0;
+        for (; i < end; i++) sum += array[i]; return sum;
+    }
     /// <summary>Sum of <paramref name="array"/>[<paramref name="start"/> .. <paramref name="end"/>) for <c>long</c>.</summary>
-    public static long SumInt64(long[] array, int start, int end) => SumCore(array, start, end);
-
+    public static long SumInt64(long[] array, int start, int end) {
+        if (end <= start) return 0L;
+        var i = start; var sum = start >= 0 && end <= array.Length ? SumVectors(array, ref i, end) : 0L;
+        for (; i < end; i++) sum += array[i]; return sum;
+    }
     /// <summary>Sum of <paramref name="array"/>[<paramref name="start"/> .. <paramref name="end"/>) for <c>uint</c>.</summary>
-    public static uint SumUInt32(uint[] array, int start, int end) => SumCore(array, start, end);
-
+    public static uint SumUInt32(uint[] array, int start, int end) {
+        if (end <= start) return 0u;
+        var i = start; var sum = start >= 0 && end <= array.Length ? SumVectors(array, ref i, end) : 0u;
+        for (; i < end; i++) sum += array[i]; return sum;
+    }
     /// <summary>Sum of <paramref name="array"/>[<paramref name="start"/> .. <paramref name="end"/>) for <c>ulong</c>.</summary>
-    public static ulong SumUInt64(ulong[] array, int start, int end) => SumCore(array, start, end);
+    public static ulong SumUInt64(ulong[] array, int start, int end) {
+        if (end <= start) return 0UL;
+        var i = start; var sum = start >= 0 && end <= array.Length ? SumVectors(array, ref i, end) : 0UL;
+        for (; i < end; i++) sum += array[i]; return sum;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static T SumCore<T>(T[] array, int start, int end)
-        where T : unmanaged, IAdditionOperators<T, T, T>, IAdditiveIdentity<T, T>
+    private static T SumVectors<T>(T[] array, ref int i, int end) where T : unmanaged
     {
-        var sum = T.AdditiveIdentity;
-        var i = start;
-        if (end <= start)
-            return sum;
-
-        if (start >= 0 && end <= array.Length)
+        var lanes = Vector<T>.Count; var remaining = end - i;
+        if (remaining < lanes) return default;
+        ref var baseRef = ref MemoryMarshal.GetArrayDataReference(array);
+        var step = lanes * 4; var acc = Vector<T>.Zero;
+        if (remaining >= step)
         {
-            var lanes = Vector<T>.Count;
-            var remaining = end - start;
-            if (remaining >= lanes)
+            Vector<T> a0 = Vector<T>.Zero, a1 = Vector<T>.Zero, a2 = Vector<T>.Zero, a3 = Vector<T>.Zero;
+            for (; i <= end - step; i += step)
             {
-                ref var baseRef = ref MemoryMarshal.GetArrayDataReference(array);
-                var step = lanes * 4;
-                var acc = Vector<T>.Zero;
-                if (remaining >= step)
-                {
-                    var a0 = Vector<T>.Zero;
-                    var a1 = Vector<T>.Zero;
-                    var a2 = Vector<T>.Zero;
-                    var a3 = Vector<T>.Zero;
-                    for (; i <= end - step; i += step)
-                    {
-                        a0 += Vector.LoadUnsafe(ref baseRef, (nuint)i);
-                        a1 += Vector.LoadUnsafe(ref baseRef, (nuint)(i + lanes));
-                        a2 += Vector.LoadUnsafe(ref baseRef, (nuint)(i + lanes * 2));
-                        a3 += Vector.LoadUnsafe(ref baseRef, (nuint)(i + lanes * 3));
-                    }
-                    acc = (a0 + a1) + (a2 + a3);
-                }
-
-                for (; i <= end - lanes; i += lanes)
-                    acc += Vector.LoadUnsafe(ref baseRef, (nuint)i);
-
-                sum += Vector.Sum(acc);
+                a0 += Vector.LoadUnsafe(ref baseRef, (nuint)i);
+                a1 += Vector.LoadUnsafe(ref baseRef, (nuint)(i + lanes));
+                a2 += Vector.LoadUnsafe(ref baseRef, (nuint)(i + lanes * 2));
+                a3 += Vector.LoadUnsafe(ref baseRef, (nuint)(i + lanes * 3));
             }
+            acc = (a0 + a1) + (a2 + a3);
         }
-
-        for (; i < end; i++)
-            sum += array[i];
-
-        return sum;
+        for (; i <= end - lanes; i += lanes) acc += Vector.LoadUnsafe(ref baseRef, (nuint)i);
+        return Vector.Sum(acc);
     }
 
     /// <summary>Count of <paramref name="array"/>[<paramref name="start"/> .. <paramref name="end"/>) in [<paramref name="lo"/>, <paramref name="hi"/>].</summary>

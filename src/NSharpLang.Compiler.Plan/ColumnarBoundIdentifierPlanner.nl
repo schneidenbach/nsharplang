@@ -735,7 +735,7 @@ class ColumnarBoundIdentifierPlanner {
             staticField: FieldInfo? = null
             staticFieldType := typeof(object)
             if TryFindEnclosingStaticField(bindings, name, out staticField, out staticFieldType) && staticField != null {
-                if staticField.IsInitOnly || staticField.IsLiteral || ColumnarAutoPropertyEmitter.IsBackingField(staticField) {
+                if staticField.IsInitOnly || staticField.IsLiteral {
                     return false
                 }
                 RequireStorableValueType(staticFieldType, "A by-reference static field must have a storable type.")
@@ -753,7 +753,7 @@ class ColumnarBoundIdentifierPlanner {
         }
 
         field := RequiredField(selection.FirstField, "An addressable current-field selection has no exact field handle.")
-        if field.IsInitOnly || field.IsLiteral || ColumnarAutoPropertyEmitter.IsBackingField(field) {
+        if field.IsInitOnly || field.IsLiteral {
             return false
         }
 
