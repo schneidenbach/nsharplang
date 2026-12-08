@@ -11307,137 +11307,187 @@ sealed class ColumnarIlEmitter {
         } else if columnarSwitchValue0 == ColumnarStatementNodeKind.IfStatement {
             // If [condition, then, else?] — general form covering all four then/else
             // fall-through-vs-return combinations, with a fall-through merge label.
-            childCount := _nodes.ChildCount(idx)
-            if (childCount != 2 && childCount != 3) {
-                return Decline("emit.if.shape", "if statement has an unsupported shape", idx)
-            }
-            // WHAT THIS CONDITION PROVES, read before anything is emitted because the answer is needed
-            // in three places: the then-branch, the else-branch, and — when the branch that was taken
-            // LEAVES — the flow that survives the whole statement. The analyzer's flow-narrowing writer
-            // is asked the same three questions about the same condition.
-            narrowingSplit := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, Child(idx, 0))
-            if (!EmitCondition(Child(idx, 0))) {
-                return Decline("emit.if.condition", "if condition could not be emitted as a bool", Child(idx, 0))
-            }
-
-            // Condition expressions execute on both edges before either branch. An assignment or
-            // by-ref write there invalidates an incoming proof before the branch facts are applied.
-            DropNarrowingsAssignedIn(Child(idx, 0))
-            beforeIfNarrowed := new HashSet<string>(_narrowedNonNull, StringComparer.Ordinal)
-
-            thenStmt := Child(idx, 1)
-            elseLabel := _il.DefineLabel()
-            _il.Emit(OpCodes.Brfalse, elseLabel)
-            // condition false -> else branch (or the merge end if no else)
-
-            // then-branch. Scope its `:=` locals so a BRACELESS `:=` does not leak past the if (a Block
-            // then-branch already self-scopes; this also covers the braceless single-statement form).
-            beforeThen := new HashSet<string>(_locals.Keys, StringComparer.Ordinal)
-            thenNarrowed := PushNarrowedNames(narrowingSplit.Then)
-            thenEmitted := EmitStatement(thenStmt)
-            PopNarrowedNames(thenNarrowed)
-            if (!thenEmitted) {
-                return Decline("emit.if.then", "if then-branch could not be emitted", thenStmt)
-            }
-            columnarStringKeySnapshot0 := new List<string>(_locals.Keys)
-            for name in columnarStringKeySnapshot0 {
-                if (!beforeThen.Contains(name)) {
-                    _locals.Remove(name)
-                }
-            }
-
-            thenLeaves := AlwaysLeaves(thenStmt)
-            thenKind := _nodes.Kind(thenStmt)
-            if (!thenLeaves && thenKind != ColumnarStatementNodeKind.BlockStatement && thenKind != ColumnarStatementNodeKind.IfStatement) {
-                // A braceless write has no block-child boundary of its own. Kill after its reads;
-                // blocks and nested ifs have already carried their statement-level flow here.
-                DropNarrowingsAssignedIn(thenStmt)
-            }
-            thenExitNarrowed := new HashSet<string>(_narrowedNonNull, StringComparer.Ordinal)
-
-            if (childCount == 2) {
-                // if-WITHOUT-else (a guard clause): the brfalse already targets the merge. Both edges
-                // reach it with an empty stack (a fall-through then-branch is net-zero; a returning
-                // then-branch ends in `ret` and never reaches it).
-                _il.MarkLabel(elseLabel)
-                // THE GUARD CLAUSE. When the branch that was taken cannot fall out of the `if`, the
-                // only flow that reaches the merge is the one the condition was FALSE on, so the
-                // surviving code takes what the untaken branch proved — the analyzer's rule, asked of
-                // the same statement with the same walk.
-                if (thenLeaves) {
-                    _narrowedNonNull = new HashSet<string>(beforeIfNarrowed, StringComparer.Ordinal)
-                    for name in narrowingSplit.Else {
-                        _narrowedNonNull.Add(name)
-                    }
+            //
+            // AN `else if` CHAIN IS EMITTED BY A LOOP, NOT BY RECURSION. Its arms are siblings in the
+            // source, not nesting (`NestingLimits`), and this frame is large enough that recursing once
+            // per arm overflowed the 64 MB emit stack at about 7,000 arms. Each arm runs up to its else
+            // branch here; when that else is another `if`, everything the arm still needs after its else
+            // has been emitted is parked in a `ColumnarIfChainFrame` and the loop moves on to the inner
+            // arm. The parked arms are then finished innermost first, in exactly the order the recursion
+            // returned, so the IL and the narrowing facts are what they always were.
+            pendingArms := new List<ColumnarIfChainFrame>()
+            arm := idx
+            walkingArms := true
+            chainEmitted := true
+            // Whether every path through the else branch of the arm being finished leaves — computed
+            // bottom-up while unwinding (an `if` leaves iff it has an else and both branches leave),
+            // so the chain is not re-walked once per arm.
+            elseLeaves := false
+            while walkingArms {
+                childCount := _nodes.ChildCount(arm)
+                if (childCount != 2 && childCount != 3) {
+                    chainEmitted = Decline("emit.if.shape", "if statement has an unsupported shape", arm)
+                    walkingArms = false
                 } else {
-                    elseExitNarrowed := new HashSet<string>(beforeIfNarrowed, StringComparer.Ordinal)
-                    for name in narrowingSplit.Else {
-                        elseExitNarrowed.Add(name)
+                    // WHAT THIS CONDITION PROVES, read before anything is emitted because the answer is
+                    // needed in three places: the then-branch, the else-branch, and — when the branch that
+                    // was taken LEAVES — the flow that survives the whole statement. The analyzer's
+                    // flow-narrowing writer is asked the same three questions about the same condition.
+                    narrowingSplit := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, Child(arm, 0))
+                    if (!EmitCondition(Child(arm, 0))) {
+                        chainEmitted = Decline("emit.if.condition", "if condition could not be emitted as a bool", Child(arm, 0))
+                        walkingArms = false
+                    } else {
+                        // Condition expressions execute on both edges before either branch. An assignment
+                        // or by-ref write there invalidates an incoming proof before the branch facts are
+                        // applied.
+                        DropNarrowingsAssignedIn(Child(arm, 0))
+                        beforeIfNarrowed := new HashSet<string>(_narrowedNonNull, StringComparer.Ordinal)
+
+                        thenStmt := Child(arm, 1)
+                        elseLabel := _il.DefineLabel()
+                        _il.Emit(OpCodes.Brfalse, elseLabel)
+                        // condition false -> else branch (or the merge end if no else)
+
+                        // then-branch. Scope its `:=` locals so a BRACELESS `:=` does not leak past the if
+                        // (a Block then-branch already self-scopes; this also covers the braceless
+                        // single-statement form).
+                        beforeThen := new HashSet<string>(_locals.Keys, StringComparer.Ordinal)
+                        thenNarrowed := PushNarrowedNames(narrowingSplit.Then)
+                        thenEmitted := EmitStatement(thenStmt)
+                        PopNarrowedNames(thenNarrowed)
+                        if (!thenEmitted) {
+                            chainEmitted = Decline("emit.if.then", "if then-branch could not be emitted", thenStmt)
+                            walkingArms = false
+                        } else {
+                            columnarStringKeySnapshot0 := new List<string>(_locals.Keys)
+                            for name in columnarStringKeySnapshot0 {
+                                if (!beforeThen.Contains(name)) {
+                                    _locals.Remove(name)
+                                }
+                            }
+
+                            thenLeaves := AlwaysLeaves(thenStmt)
+                            thenKind := _nodes.Kind(thenStmt)
+                            if (!thenLeaves && thenKind != ColumnarStatementNodeKind.BlockStatement && thenKind != ColumnarStatementNodeKind.IfStatement) {
+                                // A braceless write has no block-child boundary of its own. Kill after its
+                                // reads; blocks and nested ifs have already carried their statement-level
+                                // flow here.
+                                DropNarrowingsAssignedIn(thenStmt)
+                            }
+                            thenExitNarrowed := new HashSet<string>(_narrowedNonNull, StringComparer.Ordinal)
+
+                            if (childCount == 2) {
+                                // if-WITHOUT-else (a guard clause): the brfalse already targets the merge.
+                                // Both edges reach it with an empty stack (a fall-through then-branch is
+                                // net-zero; a returning then-branch ends in `ret` and never reaches it).
+                                _il.MarkLabel(elseLabel)
+                                // THE GUARD CLAUSE. When the branch that was taken cannot fall out of the
+                                // `if`, the only flow that reaches the merge is the one the condition was
+                                // FALSE on, so the surviving code takes what the untaken branch proved —
+                                // the analyzer's rule, asked of the same statement with the same walk.
+                                if (thenLeaves) {
+                                    _narrowedNonNull = new HashSet<string>(beforeIfNarrowed, StringComparer.Ordinal)
+                                    for name in narrowingSplit.Else {
+                                        _narrowedNonNull.Add(name)
+                                    }
+                                } else {
+                                    elseExitNarrowed := new HashSet<string>(beforeIfNarrowed, StringComparer.Ordinal)
+                                    for name in narrowingSplit.Else {
+                                        elseExitNarrowed.Add(name)
+                                    }
+                                    _narrowedNonNull = IntersectNarrowedNames(thenExitNarrowed, elseExitNarrowed)
+                                }
+                                // An `if` without an else never leaves on every path.
+                                elseLeaves = false
+                                walkingArms = false
+                            } else {
+                                // if-WITH-else. The unconditional branch over the else-block (and the end
+                                // label it targets) are emitted ONLY when the then-branch can FALL THROUGH
+                                // to them — exactly the EmitIf fix. If the then-branch always returns, that
+                                // `br` is dead and would mark a label that could land at the bare method
+                                // end (the EmitIf/EmitSwitch hazard). The function-level always-returns gate
+                                // guarantees that when the if itself falls through (both branches fall, or
+                                // one falls), a later statement follows, so the merge is never the bare
+                                // method end.
+                                thenFallsThrough := !AlwaysReturns(thenStmt)
+                                endLabel := _il.DefineLabel()
+                                if (thenFallsThrough) {
+                                    _il.Emit(OpCodes.Br, endLabel)
+                                }
+                                _il.MarkLabel(elseLabel)
+
+                                // Emitting one arm must not let its writes poison the other arm's input
+                                // state. The analyzer starts each branch from the condition's incoming
+                                // state too.
+                                _narrowedNonNull = new HashSet<string>(beforeIfNarrowed, StringComparer.Ordinal)
+
+                                elseStmt := Child(arm, 2)
+                                beforeElse := new HashSet<string>(_locals.Keys, StringComparer.Ordinal)
+                                elseNarrowed := PushNarrowedNames(narrowingSplit.Else)
+                                pendingArms.Add(new ColumnarIfChainFrame(thenStmt, elseStmt, narrowingSplit.Then, narrowingSplit.Else, thenLeaves, thenFallsThrough, thenExitNarrowed, beforeElse, elseNarrowed, endLabel))
+                                if (_nodes.Kind(elseStmt) == ColumnarStatementNodeKind.IfStatement) {
+                                    arm = elseStmt
+                                } else {
+                                    chainEmitted = EmitStatement(elseStmt)
+                                    if (chainEmitted) {
+                                        elseLeaves = AlwaysLeaves(elseStmt)
+                                    }
+                                    walkingArms = false
+                                }
+                            }
+                        }
                     }
-                    _narrowedNonNull = IntersectNarrowedNames(thenExitNarrowed, elseExitNarrowed)
-                }
-                return true
-            }
-
-            // if-WITH-else. The unconditional branch over the else-block (and the end label it targets)
-            // are emitted ONLY when the then-branch can FALL THROUGH to them — exactly the EmitIf fix.
-            // If the then-branch always returns, that `br` is dead and would mark a label that could
-            // land at the bare method end (the EmitIf/EmitSwitch hazard). The function-level
-            // always-returns gate guarantees that when the if itself falls through (both branches
-            // fall, or one falls), a later statement follows, so the merge is never the bare method end.
-            thenFallsThrough := !AlwaysReturns(thenStmt)
-            endLabel := _il.DefineLabel()
-            if (thenFallsThrough) {
-                _il.Emit(OpCodes.Br, endLabel)
-            }
-            _il.MarkLabel(elseLabel)
-
-            // Emitting one arm must not let its writes poison the other arm's input state. The
-            // analyzer starts each branch from the condition's incoming state too.
-            _narrowedNonNull = new HashSet<string>(beforeIfNarrowed, StringComparer.Ordinal)
-
-            elseStmt := Child(idx, 2)
-            beforeElse := new HashSet<string>(_locals.Keys, StringComparer.Ordinal)
-            elseNarrowed := PushNarrowedNames(narrowingSplit.Else)
-            elseEmitted := EmitStatement(elseStmt)
-            PopNarrowedNames(elseNarrowed)
-            if (!elseEmitted) {
-                return Decline("emit.if.else", "if else-branch could not be emitted", elseStmt)
-            }
-            columnarStringKeySnapshot1 := new List<string>(_locals.Keys)
-            for name in columnarStringKeySnapshot1 {
-                if (!beforeElse.Contains(name)) {
-                    _locals.Remove(name)
                 }
             }
 
-            elseLeaves := AlwaysLeaves(elseStmt)
-            elseKind := _nodes.Kind(elseStmt)
-            if (!elseLeaves && elseKind != ColumnarStatementNodeKind.BlockStatement && elseKind != ColumnarStatementNodeKind.IfStatement) {
-                DropNarrowingsAssignedIn(elseStmt)
-            }
-            elseExitNarrowed := new HashSet<string>(_narrowedNonNull, StringComparer.Ordinal)
+            // FINISH THE PARKED ARMS, INNERMOST FIRST. A failure anywhere in the chain declines every
+            // arm around it at its else branch, as the recursion did on its way out.
+            frameIndex := pendingArms.Count - 1
+            while frameIndex >= 0 {
+                frame := pendingArms[frameIndex]
+                PopNarrowedNames(frame.ElseNarrowed)
+                if (!chainEmitted) {
+                    chainEmitted = Decline("emit.if.else", "if else-branch could not be emitted", frame.ElseStatement)
+                } else {
+                    columnarStringKeySnapshot1 := new List<string>(_locals.Keys)
+                    for name in columnarStringKeySnapshot1 {
+                        if (!frame.BeforeElseLocals.Contains(name)) {
+                            _locals.Remove(name)
+                        }
+                    }
 
-            if (thenFallsThrough) {
-                _il.MarkLabel(endLabel)
+                    elseKind := _nodes.Kind(frame.ElseStatement)
+                    if (!elseLeaves && elseKind != ColumnarStatementNodeKind.BlockStatement && elseKind != ColumnarStatementNodeKind.IfStatement) {
+                        DropNarrowingsAssignedIn(frame.ElseStatement)
+                    }
+                    elseExitNarrowed := new HashSet<string>(_narrowedNonNull, StringComparer.Ordinal)
+
+                    if (frame.ThenFallsThrough) {
+                        _il.MarkLabel(frame.EndLabel)
+                    }
+                    // ONE BRANCH LEAVING IS THE SAME GUARD CLAUSE WRITTEN THE OTHER WAY ROUND. If exactly
+                    // one of the two branches can reach the merge, the surviving flow is that branch's, so
+                    // it keeps what that branch's side of the condition proved — minus anything the branch
+                    // itself wrote, which is no longer the value the condition spoke about.
+                    if (frame.ThenLeaves && !elseLeaves) {
+                        _narrowedNonNull = AddNarrowedNames(elseExitNarrowed, frame.ElseFacts)
+                        DropNarrowingsAssignedIn(frame.ElseStatement)
+                    } else if (elseLeaves && !frame.ThenLeaves) {
+                        _narrowedNonNull = AddNarrowedNames(frame.ThenExitNarrowed, frame.ThenFacts)
+                        DropNarrowingsAssignedIn(frame.ThenStatement)
+                    } else if (!frame.ThenLeaves && !elseLeaves) {
+                        _narrowedNonNull = IntersectNarrowedNames(frame.ThenExitNarrowed, elseExitNarrowed)
+                    } else {
+                        // Neither edge reaches the statement after this `if`.
+                        _narrowedNonNull = new HashSet<string>(StringComparer.Ordinal)
+                    }
+                    // This arm, seen as the else branch of the arm around it.
+                    elseLeaves = frame.ThenLeaves && elseLeaves
+                }
+                frameIndex = frameIndex - 1
             }
-            // ONE BRANCH LEAVING IS THE SAME GUARD CLAUSE WRITTEN THE OTHER WAY ROUND. If exactly one
-            // of the two branches can reach the merge, the surviving flow is that branch's, so it
-            // keeps what that branch's side of the condition proved — minus anything the branch itself
-            // wrote, which is no longer the value the condition spoke about.
-            if (thenLeaves && !elseLeaves) {
-                _narrowedNonNull = AddNarrowedNames(elseExitNarrowed, narrowingSplit.Else)
-                DropNarrowingsAssignedIn(elseStmt)
-            } else if (elseLeaves && !thenLeaves) {
-                _narrowedNonNull = AddNarrowedNames(thenExitNarrowed, narrowingSplit.Then)
-                DropNarrowingsAssignedIn(thenStmt)
-            } else if (!thenLeaves && !elseLeaves) {
-                _narrowedNonNull = IntersectNarrowedNames(thenExitNarrowed, elseExitNarrowed)
-            } else {
-                // Neither edge reaches the statement after this `if`.
-                _narrowedNonNull = new HashSet<string>(StringComparer.Ordinal)
-            }
-            return true
+            return chainEmitted
         } else if columnarSwitchValue0 == ColumnarStatementNodeKind.OffStatement {
             // OffStatement [handle] — detach the handler this handle added. Idempotent by construction:
             // the runtime handle claims its remove accessor once, so a second `off` does nothing.

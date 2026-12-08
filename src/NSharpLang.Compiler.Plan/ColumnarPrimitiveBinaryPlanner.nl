@@ -3,6 +3,7 @@ namespace NSharpLang.Compiler.Columnar
 import System
 import System.Reflection
 import System.Reflection.Emit
+import NSharpLang.Compiler
 
 
 // Direct schema-v3 owner for the modelled primitive binary families: arithmetic (+ - * / %),
@@ -132,13 +133,13 @@ class ColumnarPrimitiveBinaryPlanner {
     // length before a single row was planned (#439). The answer is a pure function of the node and
     // the depth budget.
     static func IsAdmittedSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int, bindings: ColumnarFragmentBindings?): bool {
-        if nodes == null || source == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
+        if nodes == null || source == null || depth > NestingLimits.DescentCeiling {
             return false
         }
 
-        // The depth is at most `MaxPlanningDepth()` here, so a stride one past it keeps every
+        // The depth is at most `NestingLimits.DescentCeiling` here, so a stride one past it keeps every
         // (node, depth) pair on its own key.
-        key := (long)node * (long)(ColumnarPlannerSupport.MaxPlanningDepth() + 1) + (long)depth
+        key := (long)node * (long)(NestingLimits.DescentCeiling + 1) + (long)depth
         let memoized: bool = false
         if bindings != null {
             bindings.ScopePlanningMemos(nodes, source)
@@ -640,7 +641,7 @@ class ColumnarPrimitiveBinaryPlanner {
     // because it must know the answer BEFORE it rolls a written pair away.
     static func TryGetAdoptedIntegerLiteral(nodes: ColumnarNodeTable, source: string, node: int, targetType: Type, depth: int, out value: long): bool {
         value = 0L
-        if depth > ColumnarPlannerSupport.MaxPlanningDepth() || node < 0 || node >= nodes.Kinds.Length {
+        if depth > NestingLimits.DescentCeiling || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
         if targetType != typeof(uint) && targetType != typeof(long) && targetType != typeof(ulong) {
@@ -1057,7 +1058,7 @@ class ColumnarPrimitiveBinaryPlanner {
     }
 
     static func IsAdmittedOperandSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int, bindings: ColumnarFragmentBindings?): bool {
-        if depth > ColumnarPlannerSupport.MaxPlanningDepth() {
+        if depth > NestingLimits.DescentCeiling {
             return false
         }
         candidate := ColumnarPlannerSupport.UnwrapParenthesesInRange(nodes, node)

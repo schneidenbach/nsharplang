@@ -1,4 +1,5 @@
 import System.Text
+import NSharpLang.Compiler
 
 
 // TYPE REFERENCES: the base/postfix/union type grammar and the canonical text it renders.
@@ -50,7 +51,7 @@ import System.Text
 //   outResult[0]      : root node id (== nodeCount-1 by the post-order convention)
 //   outResult[1]      : token index one past the consumed type (the caller's continuation cursor)
 // Returns the number of nodes written, or -1 on refusal (non-identifier first token), parse failure
-// (e.g. an unterminated generic), or generic-nesting depth > 64.
+// (e.g. an unterminated generic), or a descent past `NestingLimits.DescentCeiling`.
 //
 // Parser state is threaded through the recursion in a single caller-owned `ParserState` struct (a
 // production parser state:
@@ -456,7 +457,7 @@ func ConsumeGreaterForTypeNodeCore(tokens: ParserTokenTable, count: int, st: Par
 }
 
 func ParseBaseTypeReferenceNodeCore(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserNodeTable, outChildIndices: ParserChildIndexTable, depth: int): int {
-    if depth > 64 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 

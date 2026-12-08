@@ -1712,11 +1712,38 @@ class Analyzer: IDisposable {
         }
     }
 
+    // AN `if` WHOSE BODY OR ELSE IS ITSELF AN `if` IS DRIVEN ON THIS LOOP, NOT BY RECURSION. An
+    // `else if` chain is a sibling list in the source (the parser reads it with a loop and it does not
+    // count against `NestingLimits`), but the tree puts each arm in its predecessor's else slot, so
+    // analysing it through `AnalyzeStatement` cost two frames per arm and a 30,000-arm chain overflowed
+    // the stack (#440). Here a nested `if` body suspends the current state on `suspended`, drives its own
+    // `BeginIf` to the end, and resumes the outer state with the same null answer the recursive call
+    // supplied — the same steps in the same order, with `AnalyzeStatement`'s one line of preamble.
     private func DriveLoopStatement(state: LoopStatementState) {
-        step := LoopSequence.NextLoopStep(state)
-        while step != null {
+        suspended := new List<LoopStatementState>()
+        current := state
+        step := LoopSequence.NextLoopStep(current)
+        while step != null || suspended.Count > 0 {
+            if step == null {
+                current = suspended[suspended.Count - 1]
+                suspended.RemoveAt(suspended.Count - 1)
+                LoopSequence.SupplyLoop(current, null)
+                step = LoopSequence.NextLoopStep(current)
+                continue
+            }
+
             answer: TypeInfo? = null
             kind := step.Kind
+            if kind == 5 {
+                nestedIf := step.Body as IfStatement
+                if nestedIf != null {
+                    Scopes.NoteLine(nestedIf.Line)
+                    suspended.Add(current)
+                    current = LoopSequence.BeginIf(nestedIf, FlowNarrowing)
+                    step = LoopSequence.NextLoopStep(current)
+                    continue
+                }
+            }
             if kind == 1 {
                 answer = AnalyzeExpression((must step.Node))
             }
@@ -1750,8 +1777,8 @@ class Analyzer: IDisposable {
                 Scopes.NoteLine(step.Line)
                 DriveStatementSequence(StatementSequence.BeginList((must step.Statements)))
             }
-            LoopSequence.SupplyLoop(state, answer)
-            step = LoopSequence.NextLoopStep(state)
+            LoopSequence.SupplyLoop(current, answer)
+            step = LoopSequence.NextLoopStep(current)
         }
     }
 

@@ -282,7 +282,7 @@ class ColumnarRangeIndexPlanner {
     }
 
     static func FacadeSelectorMayNeedFacts(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if depth > 200 {
+        if depth > NestingLimits.DescentCeiling {
             return false
         }
 
@@ -338,7 +338,7 @@ class ColumnarRangeIndexPlanner {
     }
 
     static func FacadeSelectorMayProduceIndexOrRange(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, depth: int): bool {
-        if depth > 200 {
+        if depth > NestingLimits.DescentCeiling {
             return false
         }
 
@@ -436,7 +436,7 @@ class ColumnarRangeIndexPlanner {
     static func TryAppendPlannableValueCore(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, allowPrimitiveBinary: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
-        if depth > ColumnarPlannerSupport.MaxPlanningDepth() {
+        if depth > NestingLimits.DescentCeiling {
             return false
         }
 

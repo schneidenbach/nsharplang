@@ -155,14 +155,30 @@ class AnalyzerStatementTermination {
             return Walk(unsafeBlock.Body, breakLeaves, continueLeaves, terminatingCalls)
         }
 
+        // An `else if` chain is walked by a loop, arm by arm, so its length costs no stack
+        // (`NestingLimits`): the chain leaves only when every arm does and the final `else` does too.
         ifStatement := statement as IfStatement
         if ifStatement != null {
-            elseStatement := ifStatement.ElseStatement
-            if elseStatement == null {
-                return false
+            arm := ifStatement
+            finalElse: Statement = ifStatement
+            walkingArms := true
+            while walkingArms {
+                elseStatement := arm.ElseStatement
+                if elseStatement == null {
+                    return false
+                }
+                if !Walk(arm.ThenStatement, breakLeaves, continueLeaves, terminatingCalls) {
+                    return false
+                }
+                nextArm := elseStatement as IfStatement
+                if nextArm != null {
+                    arm = nextArm
+                } else {
+                    finalElse = elseStatement
+                    walkingArms = false
+                }
             }
-
-            return Walk(ifStatement.ThenStatement, breakLeaves, continueLeaves, terminatingCalls) && Walk(elseStatement, breakLeaves, continueLeaves, terminatingCalls)
+            return Walk(finalElse, breakLeaves, continueLeaves, terminatingCalls)
         }
 
         lockStatement := statement as LockStatement
@@ -307,12 +323,26 @@ class AnalyzerStatementTermination {
 
         ifStatement := statement as IfStatement
         if ifStatement != null {
-            if ContainsBreakTargetingThisLoop(ifStatement.ThenStatement) {
-                return true
+            arm := ifStatement
+            finalElse: Statement = ifStatement
+            walkingArms := true
+            while walkingArms {
+                if ContainsBreakTargetingThisLoop(arm.ThenStatement) {
+                    return true
+                }
+                elseStatement := arm.ElseStatement
+                if elseStatement == null {
+                    return false
+                }
+                nextArm := elseStatement as IfStatement
+                if nextArm != null {
+                    arm = nextArm
+                } else {
+                    finalElse = elseStatement
+                    walkingArms = false
+                }
             }
-
-            elseStatement := ifStatement.ElseStatement
-            return elseStatement != null && ContainsBreakTargetingThisLoop(elseStatement)
+            return ContainsBreakTargetingThisLoop(finalElse)
         }
 
         lockStatement := statement as LockStatement

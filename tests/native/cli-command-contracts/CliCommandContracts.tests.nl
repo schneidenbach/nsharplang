@@ -3865,10 +3865,11 @@ test "a failing nlc test run names each failed test and its message on the defau
 // is where that exemption is discharged — the limit the page publishes and the sentence it quotes
 // are read back out of the shipped compiler.
 //
-// THE EXACT BOUNDARY, MEASURED: `return` plus 511 parentheses compiles and 512 does not, because the
-// expression a statement starts with is level 1. The rows below generate four times the limit, so
-// they state the RULE rather than the boundary; the boundary itself is stated by the row that
-// compiles 100 levels.
+// THE EXACT BOUNDARY, MEASURED: `return` plus 510 parentheses compiles and 511 does not, because a
+// function's body is level 1 and the expression its statement starts with is level 2 (`NestingLimits`).
+// The rows below generate four times the limit, so they state the RULE rather than the boundary; the
+// boundary of every construct is pinned in `src/NSharpLang.Compiler.Syntax/ColumnarParserNestingLimit.tests.nl`
+// and run end to end by the #442 rows further down.
 
 func NestingLimit(): int {
     return 512
@@ -3887,7 +3888,7 @@ func RepeatText(unit: string, times: int): string {
 
 // The three shapes the brief names, each generated past the limit. `levels` counts written nesting,
 // not the compiler's own count: the parser's counter is an upper bound on tree depth (see
-// `ColumnarParserRecovery.MaxExpressionNestingDepth`), so a source written this deep is always
+// `NestingLimits.MaxDepth`), so a source written this deep is always
 // refused and never merely close.
 func DeepParenSource(levels: int): string {
     return "namespace DeepProbe\n\nfunc Deep(): int {\n    return " + RepeatText("(", levels) + "1" + RepeatText(")", levels) + "\n}\n"
@@ -4013,6 +4014,116 @@ test "an expression far deeper than any real source, but under the bound, still 
     } finally {
         Directory.Delete(directory, true)
     }
+}
+
+// ═══ ONE LIMIT FOR EVERY CONSTRUCT, AND THE EMIT SIDE AGREES WITH IT (#440, #442) ═══════════════
+//
+// #442: an else-if chain of 199 arms, 100 nested ifs, 200 nested blocks or 201 prefix operators was
+// accepted by `nlc check` and then refused by the emit side with an NL103 `parse.function` decline at
+// 1:1, because the emit-side kernels carried their own, much lower, cutoff. #440: past those depths
+// `nlc check` itself died with a stack overflow. `NestingLimits.MaxDepth` is now the one bound; the
+// analyzer-side parser is the only stage that refuses, every other stage's guard is sized above it,
+// and an else-if chain is a list of siblings that is not nesting at all.
+//
+// The rows below RUN each construct at the deepest nesting the parser admits — so `build` and the IL
+// it emits are exercised, not just `check` — and assert the value the program prints. The levels are
+// the parser's own count (`ColumnarParserNestingLimit.tests.nl` pins the boundary of each one): a
+// function body is level 1, each block, braceless body, expression, parenthesis, prefix operator,
+// call argument, array element, `match` and extra chain operand is one more, a lambda argument is two.
+
+func NestedProgramOutput(source: string): string {
+    directory := NewTempDirectory("nlc-nesting-run")
+    try {
+        WriteProjectYml(directory, "name: NestingProbe\nversion: 0.1.0\nentry: Program.nl\noutputType: exe\ntargetFramework: net10.0\n")
+        File.WriteAllText(Path.Combine(directory, "Program.nl"), source)
+        run := NlcIn(directory, "run")
+        if run.ExitCode != 0 {
+            return "<exit " + run.ExitCode.ToString() + "> " + run.Stdout + run.Stderr
+        }
+        lines := run.Stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        if lines.Length == 0 {
+            return "<no output>"
+        }
+        return lines[lines.Length - 1]
+    } finally {
+        Directory.Delete(directory, true)
+    }
+}
+
+func NestedCheckCensus(source: string): string {
+    directory := NewTempDirectory("nlc-nesting-check")
+    try {
+        WriteDeepProject(directory, source)
+        run := NlcIn(directory, "check")
+        if run.Stdout.Contains("Stack overflow") || run.Stderr.Contains("Stack overflow") {
+            return "<stack overflow>"
+        }
+        document := JsonDocument.Parse(run.Stdout)
+        results := document.RootElement.GetProperty("results")
+        builder := new StringBuilder()
+        index := 0
+        while index < results.GetArrayLength() {
+            result := ElementAt(results, index)
+            builder.Append(TextOf(result.GetProperty("code")))
+            builder.Append("@")
+            builder.Append(result.GetProperty("line").GetInt32().ToString())
+            builder.Append(":")
+            builder.Append(result.GetProperty("column").GetInt32().ToString())
+            builder.Append(" ")
+            builder.Append(TextOf(result.GetProperty("message")))
+            builder.Append(";")
+            index = index + 1
+        }
+        document.Dispose()
+        return builder.ToString()
+    } finally {
+        Directory.Delete(directory, true)
+    }
+}
+
+func NestedElseIfProgram(arms: int, selected: int): string {
+    builder := new StringBuilder()
+    builder.Append("func main() {\n    a := " + selected.ToString() + "\n    if a == 0 {\n        print 0\n    }")
+    index := 1
+    while index < arms {
+        builder.Append(" else if a == " + index.ToString() + " {\n        print " + index.ToString() + "\n    }")
+        index = index + 1
+    }
+    builder.Append(" else {\n        print -1\n    }\n}")
+    return builder.ToString()
+}
+
+test "#442: every construct nested to the deepest level the parser admits compiles, runs and prints its value" {
+    assert NestedProgramOutput("func main() {\n" + RepeatText("{ ", 510) + "print 1" + RepeatText(" }", 510) + "\n}") == "1"
+    assert NestedProgramOutput("func main() {\n" + RepeatText("if true { ", 510) + "print 1" + RepeatText(" }", 510) + "\n}") == "1"
+    assert NestedProgramOutput("func main() {\n    i := 0\n" + RepeatText("while i < 1 { ", 508) + "i = i + 1" + RepeatText(" }", 508) + "\n    print i\n}") == "1"
+    assert NestedProgramOutput("func main() {\n    x := " + RepeatText("(", 510) + "1" + RepeatText(")", 510) + "\n    print x\n}") == "1"
+    assert NestedProgramOutput("func main() {\n    x := " + RepeatText("- ", 509) + "1\n    print x\n}") == "-1"
+    assert NestedProgramOutput("func main() {\n    a := 1\n    x := a" + RepeatText(" + a", 510) + "\n    print x\n}") == "511"
+    assert NestedProgramOutput("func main() {\n    a := false\n    x := " + RepeatText("a || ", 510) + "true\n    print x\n}") == "True"
+    assert NestedProgramOutput("import System\n\nfunc run(f: Func<int>): int {\n    return f() + 1\n}\n\nfunc main() {\n    x := " + RepeatText("run(() => ", 255) + "0" + RepeatText(")", 255) + "\n    print x\n}") == "255"
+    assert NestedProgramOutput("import System.Collections.Generic\n\nfunc main() {\n    x := new " + RepeatText("List<", 509) + "int" + RepeatText(">", 509) + "()\n    print x.Count\n}") == "0"
+    assert NestedProgramOutput("func main() {\n    a := 1\n    x := " + RepeatText("match a { 0 => 0, _ => ", 510) + "7" + RepeatText(" }", 510) + "\n    print x\n}") == "7"
+}
+
+test "#442: an else-if chain is not nesting — 199, 1,000 and 3,000 arms compile and take the right arm" {
+    assert NestedProgramOutput(NestedElseIfProgram(199, 198)) == "198"
+    assert NestedProgramOutput(NestedElseIfProgram(1000, 777)) == "777"
+    assert NestedProgramOutput(NestedElseIfProgram(3000, 2999)) == "2999"
+    assert NestedProgramOutput(NestedElseIfProgram(3000, 5000)) == "-1"
+}
+
+test "#440: one level past the limit is ONE NL111 at the construct that went too deep, whatever the construct and however deep the source" {
+    // Blocks with nothing in them: the `{` that opens level 513.
+    assert NestedCheckCensus("namespace DeepProbe\n\nfunc Deep() {\n" + RepeatText("{ ", 512) + RepeatText("} ", 512) + "\n}\n") == "NL111@4:1023 Block nested more than 512 levels deep;"
+    assert NestedCheckCensus("namespace DeepProbe\n\nfunc Deep() {\n" + RepeatText("{ ", 100000) + RepeatText("} ", 100000) + "\n}\n") == "NL111@4:1023 Block nested more than 512 levels deep;"
+    // Nested ifs: the condition of the 512th `if`, at 10,000 deep as at 512.
+    assert NestedCheckCensus("namespace DeepProbe\n\nfunc Deep() {\n" + RepeatText("if true { ", 10000) + "return" + RepeatText(" }", 10000) + "\n}\n") == "NL111@4:5114 Expression nested more than 512 levels deep;"
+    // Prefix operators: the operator that would be level 513.
+    assert NestedCheckCensus("namespace DeepProbe\n\nfunc Deep(): int {\n    return " + RepeatText("- ", 10000) + "1\n}\n") == "NL111@4:1032 Expression nested more than 512 levels deep;"
+    // A type argument, refused as a type, and with no second diagnostic about the arity of the
+    // generic it was the argument of.
+    assert NestedCheckCensus("namespace DeepProbe\n\nimport System.Collections.Generic\n\nfunc Deep(): int {\n    x := new " + RepeatText("List<", 600) + "int" + RepeatText(">", 600) + "()\n    return x.Count\n}\n") == "NL111@6:2564 Type nested more than 512 levels deep;"
 }
 
 // The page and the compiler agree on the number, which is what makes the source-repro exemption in

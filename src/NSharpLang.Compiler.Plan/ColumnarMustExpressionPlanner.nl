@@ -2,6 +2,7 @@ namespace NSharpLang.Compiler.Columnar
 
 import System
 import System.Reflection
+import NSharpLang.Compiler
 
 
 // Emits the null assertion in `must value`. State-machine bodies use the ordinary expression
@@ -10,7 +11,7 @@ class ColumnarMustExpressionPlanner {
     static func TryAppend(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, allowPrimitiveBinary: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || !plan.IsMethodBodySchema() || depth > 200 || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.MustExpression || nodes.ChildCount(node) != 1 {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || !plan.IsMethodBodySchema() || depth > NestingLimits.DescentCeiling || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.MustExpression || nodes.ChildCount(node) != 1 {
             return false
         }
 

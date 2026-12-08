@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
+import NSharpLang.Compiler
 
 
 // Semantic type selection belongs to N#. The C# assembly owner consumes only the exact live
@@ -753,7 +754,7 @@ class ColumnarExactTypeResolver {
     // exactly as written, and a spelling in which nothing is rewritten produces no contextual
     // attempt at all — the file/import fallback keeps its established precedence.
     func RewriteLexicalTypeCanonical(canonical: string, depth: int): string {
-        if canonical == null || canonical.Length == 0 || depth > 200 {
+        if canonical == null || canonical.Length == 0 || depth > NestingLimits.DescentCeiling {
             return canonical
         }
 

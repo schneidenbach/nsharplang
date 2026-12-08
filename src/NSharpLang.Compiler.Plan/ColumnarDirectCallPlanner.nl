@@ -141,7 +141,7 @@ class ColumnarDirectCallPlanner {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.CallExpression || nodes.ChildCount(node) < 1 || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.CallExpression || nodes.ChildCount(node) < 1 || depth > NestingLimits.DescentCeiling {
             return false
         }
 
@@ -6059,7 +6059,7 @@ class ColumnarDirectCallPlanner {
     }
 
     static func ContainsValueReturnOutsideNestedLambdas(nodes: ColumnarNodeTable, node: int, depth: int): bool {
-        if node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+        if node < 0 || node >= nodes.Kinds.Length || depth > NestingLimits.DescentCeiling {
             return false
         }
         kind := nodes.Kind(node)
@@ -6601,7 +6601,7 @@ class ColumnarDirectCallPlanner {
     }
 
     static func ContainsAsExpression(nodes: ColumnarNodeTable, node: int, depth: int): bool {
-        if nodes == null || node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+        if nodes == null || node < 0 || node >= nodes.Kinds.Length || depth > NestingLimits.DescentCeiling {
             return false
         }
         if nodes.Kind(node) == ColumnarExpressionNodeKind.AsExpression {
@@ -6618,7 +6618,7 @@ class ColumnarDirectCallPlanner {
     }
 
     static func ContainsMustExpression(nodes: ColumnarNodeTable, node: int, depth: int): bool {
-        if nodes == null || node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+        if nodes == null || node < 0 || node >= nodes.Kinds.Length || depth > NestingLimits.DescentCeiling {
             return false
         }
         if nodes.Kind(node) == ColumnarExpressionNodeKind.MustExpression {
@@ -6651,7 +6651,7 @@ class ColumnarDirectCallPlanner {
     }
 
     static func IsAdmittedValueSyntaxWith(nodes: ColumnarNodeTable, source: string, node: int, depth: int, admitLambdaArguments: bool): bool {
-        if depth > ColumnarPlannerSupport.MaxPlanningDepth() || node < 0 || node >= nodes.Kinds.Length {
+        if depth > NestingLimits.DescentCeiling || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
 

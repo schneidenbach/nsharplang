@@ -137,12 +137,22 @@ class ColumnarMethodBodyPlanner {
             }
             return false
         }
-        // 27 If [cond, then, else?] — only an if WITH an else can exit on every path.
+        // 27 If [cond, then, else?] — only an if WITH an else can exit on every path. An `else if`
+        // chain is walked by a loop, arm by arm, so its length costs no stack (`NestingLimits`).
         if kind == ColumnarStatementNodeKind.IfStatement {
-            if nodes.ChildCount(node) != 3 {
-                return false
+            arm := node
+            walkingArms := true
+            while walkingArms {
+                if nodes.ChildCount(arm) != 3 {
+                    return false
+                }
+                if !Leaves(nodes, source, nodes.Child(arm, 1), breakLeaves, continueLeaves, terminatingCalls) {
+                    return false
+                }
+                arm = nodes.Child(arm, 2)
+                walkingArms = arm >= 0 && arm < nodes.Kinds.Length && nodes.Kind(arm) == ColumnarStatementNodeKind.IfStatement
             }
-            return Leaves(nodes, source, nodes.Child(node, 1), breakLeaves, continueLeaves, terminatingCalls) && Leaves(nodes, source, nodes.Child(node, 2), breakLeaves, continueLeaves, terminatingCalls)
+            return Leaves(nodes, source, arm, breakLeaves, continueLeaves, terminatingCalls)
         }
         // 51 Lock [lockee, body] — exits iff the body exits (probe-pinned: `lock s { return 1 }` with
         // no trailing return satisfies the analyzer).
@@ -242,7 +252,7 @@ class ColumnarMethodBodyPlanner {
             return true
         }
 
-        if kind == ColumnarStatementNodeKind.BlockStatement || kind == ColumnarStatementNodeKind.IfStatement {
+        if kind == ColumnarStatementNodeKind.BlockStatement {
             n := 0
             while n < nodes.ChildCount(node) {
                 if ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, n)) {
@@ -263,11 +273,31 @@ class ColumnarMethodBodyPlanner {
             return ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 0))
         }
 
-        if kind == ColumnarStatementNodeKind.UsingStatement || kind == ColumnarStatementNodeKind.AwaitUsingStatement {
-            if nodes.ChildCount(node) == 2 {
-                return ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 1))
+        // An `else if` chain is walked by a loop: each arm's condition and then-branch, then the next arm.
+        if kind == ColumnarStatementNodeKind.IfStatement {
+            arm := node
+            walkingArms := true
+            while walkingArms {
+                armChildren := nodes.ChildCount(arm)
+                n := 0
+                while n < armChildren && n < 2 {
+                    if ContainsBreakTargetingThisLoop(nodes, nodes.Child(arm, n)) {
+                        return true
+                    }
+                    n = n + 1
+                }
+                if armChildren < 3 {
+                    return false
+                }
+                elseNode := nodes.Child(arm, 2)
+                if elseNode >= 0 && elseNode < nodes.Kinds.Length && nodes.Kind(elseNode) == ColumnarStatementNodeKind.IfStatement {
+                    arm = elseNode
+                } else {
+                    walkingArms = false
+                    arm = elseNode
+                }
             }
-            return false
+            return ContainsBreakTargetingThisLoop(nodes, arm)
         }
 
         if kind == ColumnarStatementNodeKind.TryStatement {

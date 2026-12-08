@@ -125,7 +125,7 @@ func UsingBodyBraceIndexAt(tokens: ParserTokenTable, count: int, pos: int): int 
 }
 
 func ParseStatementCoreNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -670,41 +670,80 @@ func ParseStatementCoreNode(tokens: ParserTokenTable, count: int, st: ParserStat
         return EmitExpressionNode(st, nodes, 73, awaitForeachVarStart, awaitForeachVarLength, awaitForeachChildRunStart, 2, awaitForeachStart, awaitForeachBodyEnd - awaitForeachStart)
     }
 
+    // AN `else if` CHAIN IS READ BY A LOOP, NOT BY RECURSION, exactly as the analyzer-side parser reads
+    // it (`ColumnarParserRecovery.ParseIfStatement`): its arms are siblings, so a 1,000-arm dispatch is as
+    // deep as its deepest arm and costs no descent here. Each arm's (start, condition, then) triple is
+    // parked on the arg stack; once the chain ends the IfStatement nodes are emitted innermost first,
+    // each holding its successor as its else child — the same nodes, in the same table order, that the
+    // recursive reading emitted.
     if kind == 23 {
-        ifStart := tokens.Starts[start]
-        st.Pos = start + 1
-        condition := ParseAssignmentExpressionNode(tokens, count, st, argStack, nodes, children, 0)
-        if condition < 0 {
-            return -1
-        }
-
-        thenNode := ParseStatementCoreNode(tokens, count, st, argStack, nodes, children, depth + 1)
-        if thenNode < 0 {
-            return -1
-        }
-
-        endSpan := nodes.SpanStarts[thenNode] + nodes.SpanLengths[thenNode]
+        armBase := st.ArgStackTop
         elseNode := -1
-        if st.Pos < count && tokens.Kinds[st.Pos] == 24 {
+        readingArms := true
+        st.Pos = start
+        while readingArms {
+            armStart := tokens.Starts[st.Pos]
             st.Pos = st.Pos + 1
-            elseNode = ParseStatementCoreNode(tokens, count, st, argStack, nodes, children, depth + 1)
-            if elseNode < 0 {
+            condition := ParseAssignmentExpressionNode(tokens, count, st, argStack, nodes, children, 0)
+            if condition < 0 {
+                st.ArgStackTop = armBase
                 return -1
             }
 
-            endSpan = nodes.SpanStarts[elseNode] + nodes.SpanLengths[elseNode]
+            thenNode := ParseStatementCoreNode(tokens, count, st, argStack, nodes, children, depth + 1)
+            if thenNode < 0 {
+                st.ArgStackTop = armBase
+                return -1
+            }
+
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, armStart)
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop + 1, condition)
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop + 2, thenNode)
+            st.ArgStackTop = st.ArgStackTop + 3
+
+            readingArms = false
+            if st.Pos < count && tokens.Kinds[st.Pos] == 24 {
+                st.Pos = st.Pos + 1
+                elseFollowingType := TokenType.Eof
+                if st.Pos + 1 < count {
+                    elseFollowingType = (TokenType)tokens.Kinds[st.Pos + 1]
+                }
+                if st.Pos < count && tokens.Kinds[st.Pos] == 23 && !ParserTokenFacts.IsReservedWordNameBindingStart(TokenType.If, elseFollowingType) {
+                    readingArms = true
+                } else {
+                    elseNode = ParseStatementCoreNode(tokens, count, st, argStack, nodes, children, depth + 1)
+                    if elseNode < 0 {
+                        st.ArgStackTop = armBase
+                        return -1
+                    }
+                }
+            }
         }
 
-        childRunStart := st.ChildCursor
-        AppendExpressionChild(st, children, condition)
-        AppendExpressionChild(st, children, thenNode)
-        ifChildCount := 2
-        if elseNode >= 0 {
-            AppendExpressionChild(st, children, elseNode)
-            ifChildCount = 3
+        chained := elseNode
+        while st.ArgStackTop > armBase {
+            st.ArgStackTop = st.ArgStackTop - 3
+            ifStart := argStack.Values[st.ArgStackTop]
+            armCondition := argStack.Values[st.ArgStackTop + 1]
+            armThen := argStack.Values[st.ArgStackTop + 2]
+            endSpan := nodes.SpanStarts[armThen] + nodes.SpanLengths[armThen]
+            if chained >= 0 {
+                endSpan = nodes.SpanStarts[chained] + nodes.SpanLengths[chained]
+            }
+
+            childRunStart := st.ChildCursor
+            AppendExpressionChild(st, children, armCondition)
+            AppendExpressionChild(st, children, armThen)
+            ifChildCount := 2
+            if chained >= 0 {
+                AppendExpressionChild(st, children, chained)
+                ifChildCount = 3
+            }
+
+            chained = EmitExpressionNode(st, nodes, 27, -1, 0, childRunStart, ifChildCount, ifStart, endSpan - ifStart)
         }
 
-        return EmitExpressionNode(st, nodes, 27, -1, 0, childRunStart, ifChildCount, ifStart, endSpan - ifStart)
+        return chained
     }
 
     return ParseSimpleStatementNode(tokens, count, st, argStack, nodes, children)

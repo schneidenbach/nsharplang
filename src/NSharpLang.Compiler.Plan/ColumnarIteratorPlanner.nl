@@ -5340,7 +5340,7 @@ class ColumnarIteratorBodyPlanner {
     }
 
     static func HasNestedLambdaNode(nodes: ColumnarNodeTable, node: int, depth: int): bool {
-        if depth > 200 {
+        if depth > NestingLimits.DescentCeiling {
             return true
         }
         if ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(node)) {
@@ -5357,7 +5357,7 @@ class ColumnarIteratorBodyPlanner {
     }
 
     static func NestedLambdaReadsOuterBinding(nodes: ColumnarNodeTable, source: string, node: int, boundNames: HashSet<string>, bindings: ColumnarFragmentBindings, depth: int): bool {
-        if depth > 200 {
+        if depth > NestingLimits.DescentCeiling {
             return true
         }
         if nodes.Kind(node) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ValueStart(node) >= 0 {
@@ -5377,7 +5377,7 @@ class ColumnarIteratorBodyPlanner {
     }
 
     static func NestedLambdaReferencesThis(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if depth > 200 {
+        if depth > NestingLimits.DescentCeiling {
             return true
         }
         if ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(nodes, source, node) {

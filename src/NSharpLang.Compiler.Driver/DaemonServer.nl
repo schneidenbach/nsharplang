@@ -555,9 +555,12 @@ class DaemonServer {
         }
     }
 
+    // A CONNECTION RUNS A WHOLE COMMAND — parse, lint, check, emit — so it gets the stack the CLI's own
+    // workers get. On the default stack a source nested to the depth `NestingLimits` admits overflowed
+    // the parser, which a stack overflow turns into the death of the daemon rather than a diagnostic.
     func StartConnection(client: Socket) {
         body: ThreadStart = () => HandleConnection(client)
-        worker := new Thread(body)
+        worker := new Thread(body, 64 * 1024 * 1024)
         worker.IsBackground = true
         worker.Name = "nlc-daemon-connection"
         worker.Start()

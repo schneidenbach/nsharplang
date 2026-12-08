@@ -1,6 +1,7 @@
 namespace NSharpLang.Compiler.Columnar
 
 import System
+import NSharpLang.Compiler
 
 
 // The value-producing `as` expression used by schema-v4 method bodies. A failed reference test
@@ -10,7 +11,7 @@ class ColumnarTypeTestPlanner {
     static func TryAppendAs(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, allowPrimitiveBinary: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || !plan.IsMethodBodySchema() || depth > 200 || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.AsExpression || nodes.ChildCount(node) != 2 {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || !plan.IsMethodBodySchema() || depth > NestingLimits.DescentCeiling || node < 0 || node >= nodes.Kinds.Length || nodes.Kind(node) != ColumnarExpressionNodeKind.AsExpression || nodes.ChildCount(node) != 2 {
             return false
         }
 

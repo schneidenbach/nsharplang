@@ -5,6 +5,7 @@ import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
 import System.Text
+import NSharpLang.Compiler
 
 
 // Direct schema-v3 owner for the admitted construction surface: exact source and runtime
@@ -30,7 +31,7 @@ class ColumnarConstructionPlanner {
     // DirectCall's syntax preflight may use this without walking NewExpression's type child as a
     // value. Exact type-shape and semantic rejection remain this planner's responsibility.
     static func IsAdmittedValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if nodes == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
+        if nodes == null || depth > NestingLimits.DescentCeiling {
             return false
         }
 
@@ -106,7 +107,7 @@ class ColumnarConstructionPlanner {
     // proves the exact operand surface the primitive-binary planner owns; every unproven binary
     // shape remains a whole-subtree exit.
     static func IsAdmittedConstructionValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int): bool {
-        if nodes == null || source == null || bindings == null || handles == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
+        if nodes == null || source == null || bindings == null || handles == null || depth > NestingLimits.DescentCeiling {
             return false
         }
 
@@ -236,7 +237,7 @@ class ColumnarConstructionPlanner {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > NestingLimits.DescentCeiling {
             return false
         }
         // 015-B6: a schema-v4 METHOD BODY is admitted alongside v3. This gate threw — a hard crash out
@@ -607,7 +608,7 @@ class ColumnarConstructionPlanner {
     // Element conversions are the call-argument conversion owner's, so boxing a value element and
     // upcasting a reference one behave exactly as they do for a parameter.
     static func TryAppendTargetTypedArray(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, targetType: Type): bool {
-        if nodes == null || source == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
+        if nodes == null || source == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > NestingLimits.DescentCeiling {
             return false
         }
         candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
@@ -1667,7 +1668,7 @@ class ColumnarConstructionPlanner {
     // Emit the case directly against its declared union type. This is the construction owner used
     // by call arguments, constructor arguments, collection elements, and nested case payloads.
     static func TryAppendTargetTypedGenericUnionCase(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, expectedType: Type, expectedUnionBase: Type): bool {
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() || !CanAdoptGenericUnionCase(expectedUnionBase, expectedType) {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || depth > NestingLimits.DescentCeiling || !CanAdoptGenericUnionCase(expectedUnionBase, expectedType) {
             return false
         }
 
@@ -3558,7 +3559,7 @@ class ColumnarConstructionPlanner {
     // type binding. A malformed node in the admitted simple/repeated-array family remains terminal.
     //  1: admitted exact syntax, 0: excluded well-formed family, -1: malformed admitted family.
     static func ClassifyExactSizedArrayElementSyntax(nodes: ColumnarNodeTable, node: int, depth: int): int {
-        if nodes == null || depth > 200 || node < 0 || node >= nodes.Kinds.Length {
+        if nodes == null || depth > NestingLimits.DescentCeiling || node < 0 || node >= nodes.Kinds.Length {
             return -1
         }
 
@@ -3583,7 +3584,7 @@ class ColumnarConstructionPlanner {
 
     static func TryBuildTypeCanonical(nodes: ColumnarNodeTable, source: string, node: int, depth: int, out canonical: string): bool {
         canonical = ""
-        if depth > 200 || node < 0 || node >= nodes.Kinds.Length {
+        if depth > NestingLimits.DescentCeiling || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
         kind := nodes.Kind(node)

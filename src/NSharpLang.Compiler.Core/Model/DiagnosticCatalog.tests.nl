@@ -222,8 +222,7 @@ test "EVERY code is distinct, and the catalog is exactly its two builders" {
     codes := DctCodes()
     // 123 active diagnostics include NL354 for hidden virtual members, NL355 for by-reference or
     // ref-like parameters on a `func*`, `async func*` or `async func`, and NL416 for invalid entry points.
-    // NL111 (an expression nested past what the toolchain reads), NL413 (a member that
-    // must be called or passed as a delegate), NL414 (a call two overloads match equally well), NL415
+    // NL111 (code nested past what the toolchain reads), NL413 (a member that
     // (a type named bare before `(`, where N# wants `new`), NL328
     // (a field initializer reaching the instance), NL329 (a struct field initializer with no
     // constructor to run in), NL330 (a loop variable annotated with a type its elements cannot become),

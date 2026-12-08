@@ -1018,7 +1018,7 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     // claims as one of its own nested declarations. A position no owner claims is left exactly as
     // written, so a spelling with nothing to rewrite produces no contextual attempt at all.
     func RewriteLexicalCanonicalInContext(enclosingTypeName: string, canonical: string, depth: int): string {
-        if canonical == null || canonical.Length == 0 || depth > 200 {
+        if canonical == null || canonical.Length == 0 || depth > NestingLimits.DescentCeiling {
             return canonical
         }
 
@@ -1181,7 +1181,7 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         exactName = ""
         claimed = false
         facts := new ColumnarSourceBindingFacts()
-        if depth > 200 || canonical == null || canonical.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete || facts.HasUnresolvedFileImport || !IsExactExplicitSimpleName(canonical) {
+        if depth > NestingLimits.DescentCeiling || canonical == null || canonical.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete || facts.HasUnresolvedFileImport || !IsExactExplicitSimpleName(canonical) {
             return false
         }
 
@@ -1403,7 +1403,7 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
             return true
         }
 
-        if canonical == null || depth > 200 || TypeArityNames.HasArity(canonical) || !IsExactExplicitSimpleName(canonical) {
+        if canonical == null || depth > NestingLimits.DescentCeiling || TypeArityNames.HasArity(canonical) || !IsExactExplicitSimpleName(canonical) {
             return false
         }
 
@@ -1429,7 +1429,7 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         result = typeof(object)
         claimed = false
         facts := new ColumnarSourceBindingFacts()
-        if depth > 200 || canonical == null || canonical.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete || facts.HasUnresolvedFileImport {
+        if depth > NestingLimits.DescentCeiling || canonical == null || canonical.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete || facts.HasUnresolvedFileImport {
             return false
         }
 

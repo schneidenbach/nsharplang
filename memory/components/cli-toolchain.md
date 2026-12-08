@@ -83,9 +83,12 @@ does not identify an internal compiler failure: NL924 on stderr supplies that di
 **Exit status 134 was a fourth case and is now gone.** A source whose expressions nested past what
 the toolchain reads — a generated file of 2,000 parentheses, 2,000 lambdas or an 8,000-term operator
 chain — exhausted the CLR stack, and `check`, `build`, `lint` and `format` all died with a bare
-`Stack overflow.` and SIGABRT. The parser now bounds expression nesting at 512 levels and reports
-**NL111** with a file and a position; every command refuses such a file instead of crashing.
-`ColumnarParserRecovery.MaxExpressionNestingDepth` holds the number and the measurements behind it.
+`Stack overflow.` and SIGABRT. The parser now bounds ALL nesting — blocks, statements, expressions,
+patterns and types — at 512 levels and reports **NL111** with a file and a position; every command
+refuses such a file instead of crashing, and the emit side never refuses what `check` accepted (#440,
+#442). `NestingLimits` (Compiler.Model) holds the number; `memory/components/parser.md` says what
+counts. Else-if chains are not nesting and are walked by loops. Daemon connection threads run on a
+64 MB stack like the CLI's own workers, because a source at the limit is ~10,000 parser frames deep.
 `LinterWalk.MaxRecursionDepth` (1,000 frames) remains as the walkers' own backstop.
 
 ## Command Reference

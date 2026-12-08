@@ -211,7 +211,7 @@ class ColumnarTypeOfPlanner {
 
     static func TryBuildTypeCanonical(nodes: ColumnarNodeTable, source: string, node: int, depth: int, out canonical: string): bool {
         canonical = ""
-        if depth > 200 || node < 0 || node >= nodes.Kinds.Length {
+        if depth > NestingLimits.DescentCeiling || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
 

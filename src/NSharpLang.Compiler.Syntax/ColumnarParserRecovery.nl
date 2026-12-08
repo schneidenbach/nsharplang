@@ -287,9 +287,11 @@ class ColumnarParserRecovery {
     // requested length > 0 the resolver already ignores the line.
     HoleDepth: int
 
-    // THE DEPTH OF THE EXPRESSION CURRENTLY BEING BUILT. See `MaxExpressionNestingDepth` for what it
-    // counts and why the compiler refuses to go past it.
-    ExpressionNestingDepth: int
+    // THE DEPTH OF THE TREE CURRENTLY BEING BUILT — blocks, statements, expressions, patterns and types
+    // on one count. See `ReportNestingTooDeep` for what it counts and `NestingLimits` for the bound.
+    NestingDepth: int
+    TypeNestingPeak: int
+    NestingRefusals: int
 
     // THE ONE TOKEN A `{` MAY NOT BE READ AS AN OBJECT INITIALIZER AT — the index of the brace that
     // opens a `using` statement's BODY. `using r := new Res() { … }` is the shape the ambiguity lives
@@ -330,7 +332,9 @@ class ColumnarParserRecovery {
         HasRecoveryBoundaryColumn = false
         ScanPosition = 0
         ScanSplit = 0
-        ExpressionNestingDepth = 0
+        NestingDepth = 0
+        TypeNestingPeak = 0
+        NestingRefusals = 0
         UsingBodyBraceIndex = -1
         ThrowExpressionValuePosition = -1
         ReportedReservedWordNames = new List<string>()
@@ -1880,7 +1884,14 @@ class ColumnarParserRecovery {
         members := new List<Declaration>()
         TypeMemberStack.Add(members)
         ConsumeToken(TokenType.LeftBrace, "Expected '{'", "{")
-        ParseMemberList(typeBodyDiagnosticSpan)
+        bodyEntryDepth := NestingDepth
+        if bodyEntryDepth >= NestingLimits.MaxDepth {
+            SkipOverdeepBlock(Previous(), "Type body")
+        } else {
+            NestingDepth = bodyEntryDepth + 1
+            ParseMemberList(typeBodyDiagnosticSpan)
+            NestingDepth = bodyEntryDepth
+        }
         TypeMemberStack.RemoveAt(TypeMemberStack.Count - 1)
         return members
     }
@@ -3679,9 +3690,24 @@ class ColumnarParserRecovery {
     // suffixes only shape the consumed extent so a FOLLOWING error (a trailing union `|`, or the next
     // declaration) anchors byte-exact.
     func ParsePostfixTypeReferenceRecovery(): TypeReference? {
+        // A TYPE INSIDE A TYPE IS ONE LEVEL (`ReportNestingTooDeep`): generic arguments, tuple elements,
+        // `&T` and union arms all come back through here.
+        typeEntryDepth := NestingDepth
+        if typeEntryDepth + 1 > NestingLimits.MaxDepth {
+            ReportNestingTooDeep(Current(), "Type", false)
+            return null
+        }
+        NestingDepth = typeEntryDepth + 1
+        priorTypePeak := TypeNestingPeak
+        TypeNestingPeak = NestingDepth
         baseType := ParseBaseTypeReferenceRecovery()
+
+        // A suffix wraps the entire base type, including its deepest argument. Arguments of the
+        // same generic type are siblings, so use the maximum depth reached by any of them.
+        NestingDepth = TypeNestingPeak
         suffixLooping := true
         while suffixLooping {
+            suffixToken := Current()
             if Check(TokenType.LeftBracket) && LookAhead(1).Type == TokenType.RightBracket {
                 Advance()
                 // '[' (Parser.cs :1823)
@@ -3710,7 +3736,16 @@ class ColumnarParserRecovery {
                     }
                 }
             }
+            if suffixLooping {
+                NestingDepth = NestingDepth + (suffixToken.Type == TokenType.QuestionBracket ? 2 : 1)
+                if NestingDepth > NestingLimits.MaxDepth && baseType != null {
+                    ReportNestingTooDeep(suffixToken, "Type", false)
+                    baseType = null
+                }
+            }
         }
+        TypeNestingPeak = MaxInt(priorTypePeak, NestingDepth)
+        NestingDepth = typeEntryDepth
         // Parser.cs :1864 break
 
         return baseType
@@ -3796,10 +3831,17 @@ class ColumnarParserRecovery {
                 ReportMissingGenericTypeArgument(typeNameToken, lessToken)
             } else {
                 // `Name<>` (Parser.cs :1930)
+                firstArgToken := Current()
+                refusalsBeforeFirstArg := NestingRefusals
                 firstArg := ParseTypeReferenceRecovery()
                 // first type argument (full grammar, Parser.cs :1936)
                 if firstArg != null {
                     typeArgs.Add(firstArg)
+                } else if NestingRefusals > refusalsBeforeFirstArg {
+                    // THE ARGUMENT THE NESTING BOUND REFUSED STILL OCCUPIES ITS SLOT. NL111 has been
+                    // reported for it; leaving the slot empty would add a second, false diagnostic —
+                    // "takes 1 type argument(s), but 0 were provided" — about a type that has one.
+                    typeArgs.Add(new SimpleTypeReference("object", firstArgToken.Line, firstArgToken.Column))
                 }
                 scanning := true
                 while scanning {
@@ -3810,9 +3852,13 @@ class ColumnarParserRecovery {
                             ReportMissingGenericTypeArgument(typeNameToken, lessToken)
                             scanning = false
                         } else {
+                            nextArgToken := Current()
+                            refusalsBeforeNextArg := NestingRefusals
                             nextArg := ParseTypeReferenceRecovery()
                             if nextArg != null {
                                 typeArgs.Add(nextArg)
+                            } else if NestingRefusals > refusalsBeforeNextArg {
+                                typeArgs.Add(new SimpleTypeReference("object", nextArgToken.Line, nextArgToken.Column))
                             }
                         }
                     } else {
@@ -4612,6 +4658,16 @@ class ColumnarParserRecovery {
     // materialization. A decline does NOT change the parse: the loop keeps running (the same Advance /
     // Report / synchronize sequence), so the diagnostic stream is byte-identical either way.
     func ParseBlockStatementsLoop(diagnosticSpan: RecoverySpan, openingLine: int): List<Statement>? {
+        // EVERY BLOCK IS ONE LEVEL (see `ReportNestingTooDeep`). Past the bound the block is read to its
+        // own `}` without being built, and that `}` is consumed here, so the enclosing statement goes on
+        // exactly as if a well-formed block had declined.
+        blockEntryDepth := NestingDepth
+        if blockEntryDepth + 1 > NestingLimits.MaxDepth {
+            SkipOverdeepBlock(Previous(), "Block")
+            return null
+        }
+        NestingDepth = blockEntryDepth + 1
+
         statements := new List<Statement>()
         declined := false
         while !Check(TokenType.RightBrace) && !IsAtEnd() {
@@ -4622,6 +4678,7 @@ class ColumnarParserRecovery {
             // checks are both no-ops on this path).
             if IsBlockClosingDeclarationStart() {
                 ReportBlockMissingClosingBraceFoundDeclaration(diagnosticSpan, openingLine)
+                NestingDepth = blockEntryDepth
                 if declined {
                     return null
                 }
@@ -4670,6 +4727,7 @@ class ColumnarParserRecovery {
                 ReportMissingClosingBrace(diagnosticSpan, openingLine)
             }
         }
+        NestingDepth = blockEntryDepth
         if declined {
             return null
         }
@@ -4895,6 +4953,21 @@ class ColumnarParserRecovery {
                 ReportMissingStatementBody(owner)
                 // Parser.cs :2235 `new EmptyStatement(ownerSpan.Line, ownerSpan.Column)`.
                 return new EmptyStatement(owner.Line, owner.Column)
+            }
+
+            // A BODY WRITTEN WITHOUT BRACES IS STILL ONE LEVEL. `while c while c … x` nests as surely as
+            // the braced form does, and without this count it recursed with no bound at all. A braced
+            // body is counted by its block instead, so it is not counted twice.
+            if !Check(TokenType.LeftBrace) {
+                bodyEntryDepth := NestingDepth
+                if bodyEntryDepth + 1 > NestingLimits.MaxDepth {
+                    ReportNestingTooDeep(Current(), "Statement", false)
+                    return null
+                }
+                NestingDepth = bodyEntryDepth + 1
+                bodyStatement := ParseStatement(null)
+                NestingDepth = bodyEntryDepth
+                return bodyStatement
             }
         }
 
@@ -5160,34 +5233,69 @@ class ColumnarParserRecovery {
     // Stage N+1c tranche 10: `new IfStatement(condition, thenStatement, elseStatement, line, column)`
     // (Parser.cs :2659) — line/column are the `if` keyword's. An ABSENT else is a materialized null;
     // a PRESENT-but-declined else declines the whole statement (no-stub).
+    //
+    // AN `else if` CHAIN IS READ BY A LOOP, NOT BY RECURSION. Its arms are siblings — a 500-arm dispatch in
+    // generated code is as deep as its deepest arm — so the chain neither costs stack here nor counts
+    // against the nesting bound (`ReportNestingTooDeep`). The tree is the one the recursive reading
+    // built: each `else if` is an `IfStatement` in its predecessor's else slot, assembled innermost
+    // first once every arm has been read, so every consumer sees exactly the nodes it always did. The
+    // arm is taken only where `ParseStatement` would have dispatched to `ParseIfStatement` itself: an
+    // `if` that is a NAME (`else if := 1`) still goes through `ParseStatement`.
     func ParseIfStatement(): Statement? {
-        ifToken := Current()
-        line := ifToken.Line
-        column := ifToken.Column
-        Advance()
-        // consume 'if'
-        condition := ParseRequiredExpressionAfter(ifToken, "a condition expression", "This if statement", null)
-        // An operator that cannot start a statement belongs to an invalid header here. Recover
-        // through its operand so the following body and else stay attached to this if.
-        while condition != null && ParserTokenFacts.IsOperator(Current().Type) && !ParserTokenFacts.IsExpressionStart(Current().Type) && !CheckInfixOperator(Current().Type) && ParserTokenFacts.IsExpressionStart(LookAhead(1).Type) {
-            ReportUnexpectedExpressionToken()
-            Advance()
-            ParseExprValue()
-        }
-        thenStatement := ParseStatement(SpanFromToken(ifToken))
-        // then-branch, with the missing-body owner span
+        armTokens := new List<Token>()
+        armConditions := new List<Expression>()
+        armBodies := new List<Statement>()
+        declined := false
         elseStatement: Statement? = null
-        elseDeclined := false
-        if Check(TokenType.Else) {
-            elseToken := Current()
+        readingArms := true
+        while readingArms {
+            ifToken := Current()
             Advance()
-            elseStatement = ParseStatement(SpanFromToken(elseToken))
-            elseDeclined = elseStatement == null
+            // consume 'if'
+            condition := ParseRequiredExpressionAfter(ifToken, "a condition expression", "This if statement", null)
+            // An operator that cannot start a statement belongs to an invalid header here. Recover
+            // through its operand so the following body and else stay attached to this if.
+            while condition != null && ParserTokenFacts.IsOperator(Current().Type) && !ParserTokenFacts.IsExpressionStart(Current().Type) && !CheckInfixOperator(Current().Type) && ParserTokenFacts.IsExpressionStart(LookAhead(1).Type) {
+                ReportUnexpectedExpressionToken()
+                Advance()
+                ParseExprValue()
+            }
+            thenStatement := ParseStatement(SpanFromToken(ifToken))
+            // then-branch, with the missing-body owner span
+            if condition == null || thenStatement == null {
+                declined = true
+            } else {
+                armTokens.Add(ifToken)
+                armConditions.Add(condition)
+                armBodies.Add(thenStatement)
+            }
+
+            readingArms = false
+            if Check(TokenType.Else) {
+                elseToken := Current()
+                Advance()
+                if Check(TokenType.If) && !IsReservedWordNameBindingStart() && !IsReservedWordMemberAccessStart() {
+                    readingArms = true
+                } else {
+                    elseStatement = ParseStatement(SpanFromToken(elseToken))
+                    if elseStatement == null {
+                        declined = true
+                    }
+                }
+            }
         }
-        if condition == null || thenStatement == null || elseDeclined {
+        if declined {
             return null
         }
-        return new IfStatement(condition, thenStatement, elseStatement, line, column)
+
+        chained := elseStatement
+        arm := armTokens.Count - 1
+        while arm >= 0 {
+            armToken := armTokens[arm]
+            chained = new IfStatement(armConditions[arm], armBodies[arm], chained, armToken.Line, armToken.Column)
+            arm = arm - 1
+        }
+        return chained
     }
 
     // Stage N+1c tranche 10: `new WhileStatement(condition, body, line, column)` (Parser.cs :2829).
@@ -6084,11 +6192,17 @@ class ColumnarParserRecovery {
         switchLine := Current().Line
         switchColumn := Current().Column
         switchToken := Current()
+        switchEntryDepth := NestingDepth
+        if switchEntryDepth >= NestingLimits.MaxDepth {
+            ReportNestingTooDeep(switchToken, "Statement", false)
+            return null
+        }
         Advance()
         // consume 'switch'
         value := ParseRequiredExpressionAfter(switchToken, "a value expression", "This switch statement", null)
         ConsumeToken(TokenType.LeftBrace, "Expected '{'", "{")
 
+        NestingDepth = switchEntryDepth + 1
         cases := new List<SwitchCase>()
         declined := value == null
         caseLoopActive := true
@@ -6159,6 +6273,7 @@ class ColumnarParserRecovery {
         } else {
             ReportSwitchMissingClosingBrace(switchToken, switchLine)
         }
+        NestingDepth = switchEntryDepth
         if declined || value == null {
             return null
         }
@@ -6827,62 +6942,92 @@ class ColumnarParserRecovery {
     // IsLambdaExpression, which admits only a well-formed `( ident, … ) =>`, so its ConsumeIdentifier /
     // Consume(RightParen) / Consume(Arrow) sites never fire). The `on` subscription prefix (:3649) is a
     // separate family (deferred); the corpus uses no `on` expression.
-    // THE BOUND ON EXPRESSION NESTING, AND WHY THERE IS ONE.
+    // THE BOUND ON NESTING, AND WHY THERE IS ONE. The number and what counts as a level live in
+    // `NestingLimits`, the one owner every stage reads; this parser is the one place that REFUSES.
     //
-    // Every stage that reads an expression walks it recursively — this parser, the linter's expression
-    // walk, the formatter, the analyzer — so an expression's DEPTH is a multiplier on the CLR stack.
-    // Measured at 0bd1cf46d with a generated source: 2,000 nested parentheses killed `nlc check`,
-    // `nlc build`, `nlc lint` and `nlc format` with a bare `Stack overflow.` and exit 134 — no
-    // diagnostic, no file name, no line. 2,000 nested lambdas did the same, and an 8,000-term `||`
-    // chain (which this parser folds iteratively, so IT survived) killed the walkers downstream.
-    // A crash is not a diagnostic, and a compiler that dies on its input has no way to say why.
+    // Every stage that reads code walks it recursively — this parser, the linter, the formatter, the
+    // analyzer, and on the emit side the kernels, planners and IL emitter — so DEPTH is a multiplier on
+    // the CLR stack. Measured before the bound covered statements: 2,000 nested parentheses or lambdas
+    // killed `nlc check`, `build`, `lint` and `format` with a bare `Stack overflow.` (exit 134), and so
+    // did ~9,300 nested `if` blocks, 100,000 nested `{ }` and 10,000 chained `- - - 1` (#440), while the
+    // emit side quietly refused 100 nested `if`s and 201 unary operators at `parse.function` 1:1 (#442).
     //
-    // 512 IS MEASURED, NOT CHOSEN. The deepest expression in `src/NSharpLang.Compiler.Core` — 819 files,
-    // ~412K lines — nests 8 levels. The deepest in the converted corpus at `nsharp-cs2nl/out` is 70: a
-    // 70-alternative keyword test, `word == "func" || word == "class" || …`, machine-written from C# and
-    // fully parenthesised. 512 is more than seven times the deepest expression any real N# source has
-    // been observed to contain, and it is comfortably under every measured failure point: this parser
-    // overflows between 1,800 and 2,000 levels of descent, and `LinterWalk.MaxRecursionDepth` refuses at
-    // 1,000 frames. So the bound refuses only sources that were going to crash something, and it refuses
-    // them with a sentence naming the file and the position.
+    // `NestingDepth` IS THE DEPTH OF THE TREE BEING BUILT, counted where the tree gets deeper:
+    //   * `ParseBlockStatementsLoop` — every block, so a function's body is level 1;
+    //   * `ParseStatement` — a statement written as a body without braces;
+    //   * `ParseExprValue` — every expression (a parenthesis, an argument, an element, a lambda body);
+    //   * `ParseUnary` / `ParseUnaryOperandOrMissing` — every prefix operator;
+    //   * `ComposeBinary` — one more operand folded onto an operator chain, because `a || b || c` is
+    //     parsed by a LOOP that would otherwise cost this counter nothing while costing every walker
+    //     downstream one frame per operator;
+    //   * `ParsePattern` / `ParseNotPattern` and `ParsePostfixTypeReferenceRecovery` — nested patterns
+    //     and nested types, and `ScanBaseTypeReference` bounds the speculative scan of a type the same way.
+    // Each counts on the way in and restores its own entry value on the way out, so SIBLINGS — the
+    // statements of a block, the elements of an array, the arms of a `match` — never accumulate; only one
+    // root-to-leaf path does. An `else if` chain is read by a loop in `ParseIfStatement` and costs
+    // nothing: its arms are siblings, not children.
     //
-    // WHAT IT COUNTS IS THE DEPTH OF THE TREE, NOT THE DEPTH OF THE PARSER. Two things make an
-    // expression deeper: descending into a nested one (a parenthesis, a lambda body, an argument), and
-    // folding one more operand onto a left-associative chain. The first is counted on entry here; the
-    // second in `ComposeBinary`, because `a || b || c` is parsed by a LOOP and would otherwise cost this
-    // counter nothing while costing every downstream walker one frame per operator. Each
-    // `ParseExprValue` restores the counter to its own entry value on the way out, so sibling
-    // expressions — the 300 elements of an array literal, the arguments of a call — do not accumulate;
-    // only a single root-to-leaf path does.
-    //
-    // THE COUNT IS AN UPPER BOUND ON THE TREE'S DEPTH, AND DELIBERATELY SO. It is exact for pure
-    // descent (`((((1))))`) and for a chain of ONE precedence (`a || b || c`). Where a chain mixes
+    // THE COUNT IS AN UPPER BOUND ON THE TREE'S DEPTH, AND DELIBERATELY SO. Where a chain mixes
     // precedences — `w == "a" || w == "b" || …`, whose `==` folds happen in the same frame as the `||`
-    // folds — it counts each operator rather than each LEVEL, so the same source is refused at roughly
-    // half the stated depth. Over-counting is the safe direction for a bound whose job is to refuse
-    // before the stack does, and the margin is still large: the deepest expression measured in any real
-    // N# source is 70 operators, which this counts as about 73.
-    static func MaxExpressionNestingDepth(): int {
-        return 512
-    }
-
-    // One sentence, at the token that went too deep. `Report` sets panic, so the unwinding parse cannot
-    // turn one over-deep expression into a thousand cascading diagnostics.
+    // folds — it counts each operator rather than each LEVEL. Over-counting is the safe direction for a
+    // bound whose job is to refuse before the stack does.
+    //
+    // ONE SENTENCE, AT THE TOKEN THAT WENT TOO DEEP, AND NOTHING AFTER IT. `Report` sets panic, and the
+    // rest of the over-deep construct is then READ WITHOUT BEING BUILT: tokens are skipped up to the
+    // closer that belongs to an enclosing construct (`wholeRegion` for a block, whose own `}` is that
+    // closer) or, at bracket depth zero, to the end of the line. Without the skip the unwinding parse
+    // re-entered the rest of the construct from each enclosing statement and reported it again, and the
+    // unclosed parentheses cascaded into NL101s. The skip is a loop, so it costs no stack however deep
+    // the remainder is.
     //
     // NO `Suggestions` LIST: that block renders as "Did you mean one of these?", which is a question
     // about a NAME. What this diagnostic owes the reader is what to DO, and that belongs in the hint.
-    func ReportExpressionNestingTooDeep(token: Token) {
-        limit := MaxExpressionNestingDepth().ToString()
+    func SkipOverdeepBlock(opening: Token, construct: string) {
+        ReportNestingTooDeep(opening, construct, true)
+        if Check(TokenType.RightBrace) {
+            Advance()
+        }
+    }
+
+    func ReportNestingTooDeep(token: Token, construct: string, wholeRegion: bool) {
+        NestingRefusals = NestingRefusals + 1
+        limit := NestingLimits.MaxDepth.ToString()
+        hint := "Move the innermost part into a function of its own and call it: a function's body starts again at level 1. Code nested past " + limit + " levels is almost always generated, and the generator is the place to fix it."
+        if construct == "Expression" {
+            hint = "Give part of the expression a name with `:=` and use the name here: a long chain of `||`, `&&` or `+` split into a few named values is both shallower and easier to read. The deepest expression measured in any real N# source is 70 levels, so a tree past " + limit + " is almost always generated code."
+        }
         Report(
-            ErrorCode.ExpressionNestingTooDeep,
-            "Expression nested more than " + limit + " levels deep",
+            ErrorCode.NestingTooDeep,
+            construct + " nested more than " + limit + " levels deep",
             token.Line,
             token.Column,
-            "This expression nests more than " + limit + " levels deep, which is deeper than N# reads. Every stage that reads an expression — the parser, the linter, the formatter and the type checker — walks it one level at a time, so a tree this deep is a limit on the compiler, not a judgement about your program.",
-            "Give part of the expression a name with `:=` and use the name here: a long chain of `||`, `&&` or `+` split into a few named values is both shallower and easier to read. The deepest expression measured in any real N# source is 70 levels, so a tree past " + limit + " is almost always generated code.",
+            "This " + construct.ToLowerInvariant() + " nests more than " + limit + " levels deep, which is deeper than N# reads. Every stage that reads code — the parser, the linter, the formatter, the type checker and the emitter — walks it one level at a time, so code this deep is a limit on the compiler, not a judgement about your program.",
+            hint,
             null,
             MaxInt(1, token.Value.Length)
         )
+
+        startLine := Current().Line
+        bracketDepth := 0
+        skipping := true
+        while skipping && !IsAtEnd() {
+            skippedType := Current().Type
+            if bracketDepth == 0 && !wholeRegion && Current().Line != startLine {
+                skipping = false
+            } else if skippedType == TokenType.LeftParen || skippedType == TokenType.LeftBracket || skippedType == TokenType.LeftBrace || skippedType == TokenType.QuestionBracket {
+                bracketDepth = bracketDepth + 1
+                Advance()
+            } else if skippedType == TokenType.RightParen || skippedType == TokenType.RightBracket || skippedType == TokenType.RightBrace {
+                if bracketDepth == 0 {
+                    skipping = false
+                } else {
+                    bracketDepth = bracketDepth - 1
+                    Advance()
+                }
+            } else {
+                Advance()
+            }
+        }
     }
 
     // PUBLISH THE ONE POSITION A THROW EXPRESSION MAY STAND AT — the token the caller is about to
@@ -6914,18 +7059,19 @@ class ColumnarParserRecovery {
 
     // The guarded door onto every expression. The body is `ParseExprValueAtDepth`; this counts.
     func ParseExprValue(): ExprResult {
-        entryDepth := ExpressionNestingDepth
-        if entryDepth + 1 > MaxExpressionNestingDepth() {
-            ReportExpressionNestingTooDeep(Current())
-            return new ExprResult(new RecoverySpan(Current().Line, Current().Column, 1), false)
+        entryDepth := NestingDepth
+        if entryDepth + 1 > NestingLimits.MaxDepth {
+            refusedToken := Current()
+            ReportNestingTooDeep(refusedToken, "Expression", false)
+            return new ExprResult(new RecoverySpan(refusedToken.Line, refusedToken.Column, 1), false)
         }
 
         // Restored on the straight line, with no `finally`: this parser reports and recovers rather than
         // throwing, so there is no path that leaves the counter raised. (The same argument `LinterWalk`
         // makes for its own depth counter.)
-        ExpressionNestingDepth = entryDepth + 1
+        NestingDepth = entryDepth + 1
         result := ParseExprValueAtDepth()
-        ExpressionNestingDepth = entryDepth
+        NestingDepth = entryDepth
         return result
     }
 
@@ -7279,11 +7425,11 @@ class ColumnarParserRecovery {
     func ComposeBinary(leftNode: Expression?, op: BinaryOperator, rightNode: Expression?, opToken: Token): Expression? {
         // ONE MORE OPERAND ON A LEFT-ASSOCIATIVE CHAIN IS ONE MORE LEVEL OF TREE. The tiers fold with a
         // `while` loop rather than by recursing, so this is the only place that sees a chain get deeper.
-        // See `MaxExpressionNestingDepth`. The node declines on overflow, which is the tiers' existing
+        // See `ReportNestingTooDeep`. The node declines on overflow, which is the tiers' existing
         // no-stub gate: the enclosing expression carries no node and the diagnostic is the report above.
-        ExpressionNestingDepth = ExpressionNestingDepth + 1
-        if ExpressionNestingDepth > MaxExpressionNestingDepth() {
-            ReportExpressionNestingTooDeep(opToken)
+        NestingDepth = NestingDepth + 1
+        if NestingDepth > NestingLimits.MaxDepth {
+            ReportNestingTooDeep(opToken, "Expression", false)
             return null
         }
 
@@ -7704,8 +7850,16 @@ class ColumnarParserRecovery {
             opToken := Advance()
             // Stage N+1c tranche 8: materialize `new UnaryExpression(op, operand, opToken.Line, opToken.Column)`
             // (Parser.cs :4380). The operand is the recursive unary; it composes ONLY when its node is non-null.
+            // EACH PREFIX OPERATOR IS ONE LEVEL: `- - x` is `-(-(x))` (see `ReportNestingTooDeep`).
             op := PrefixUnaryOp(opToken.Type)
+            unaryEntryDepth := NestingDepth
+            if unaryEntryDepth + 1 > NestingLimits.MaxDepth {
+                ReportNestingTooDeep(opToken, "Expression", false)
+                return new ExprResult(new RecoverySpan(opToken.Line, opToken.Column, 1), false)
+            }
+            NestingDepth = unaryEntryDepth + 1
             operand := ParseUnary()
+            NestingDepth = unaryEntryDepth
             // A UnaryExpression is anchored on the operator and is never a bare identifier.
             unaryResult := new ExprResult(new RecoverySpan(opToken.Line, opToken.Column, 1), false)
             if operand.Node != null {
@@ -7777,7 +7931,14 @@ class ColumnarParserRecovery {
         Report(ErrorCode.InvalidSyntax, "Prefix '+' is not supported", span.Line, span.Column, "A leading '+' does not change the value in N#, so it is not part of the expression grammar.", "Remove the leading '+'. Numeric literals and variables are already positive unless you subtract or negate them.", suggestions, span.Length)
 
         if !IsMissingOperandBoundary(plusToken) && ParserTokenFacts.CanStartExpression(Current().Type) {
-            ParseUnary()
+            plusEntryDepth := NestingDepth
+            if plusEntryDepth + 1 > NestingLimits.MaxDepth {
+                ReportNestingTooDeep(plusToken, "Expression", false)
+            } else {
+                NestingDepth = plusEntryDepth + 1
+                ParseUnary()
+                NestingDepth = plusEntryDepth
+            }
         }
         // Stage N+1c tranche 11: Parser.cs returns `new IdentifierExpression("<error>", plusToken.Line,
         // plusToken.Column)` (:3850) — not a visible name, so its DiagnosticSpanFromExpression is the
@@ -7794,7 +7955,16 @@ class ColumnarParserRecovery {
     // markerColumn = operatorToken.Column + Max(1, operatorToken.Value.Length).
     func ParseUnaryOperandOrMissing(operatorToken: Token, expectedDescription: string, ownerDescription: string): Expression? {
         if !IsMissingRequiredExpressionBoundary(operatorToken) {
-            return ParseUnary().Node
+            // `await`, `must` and `throw` are prefix operators too: one level each.
+            operandEntryDepth := NestingDepth
+            if operandEntryDepth + 1 > NestingLimits.MaxDepth {
+                ReportNestingTooDeep(operatorToken, "Expression", false)
+                return null
+            }
+            NestingDepth = operandEntryDepth + 1
+            operandNode := ParseUnary().Node
+            NestingDepth = operandEntryDepth
+            return operandNode
         }
         span := SpanFromToken(operatorToken)
         suggestions := new List<string>()
@@ -7815,8 +7985,10 @@ class ColumnarParserRecovery {
         chainStartToken := Current()
         result := ParsePrimaryExprValue()
 
+        postfixEntryDepth := NestingDepth
         looping := true
         while looping {
+            operatorToken := Current()
             // A new line without a continuing `.` / `?.` ends the postfix chain (Parser.cs :4411).
             if Current().Line > Previous().Line && !Check(TokenType.Dot) && !Check(TokenType.QuestionDot) {
                 looping = false
@@ -7941,7 +8113,16 @@ class ColumnarParserRecovery {
                     }
                 }
             }
+            if looping {
+                NestingDepth = NestingDepth + 1
+                if NestingDepth > NestingLimits.MaxDepth {
+                    ReportNestingTooDeep(operatorToken, "Expression", false)
+                    result.Node = null
+                    looping = false
+                }
+            }
         }
+        NestingDepth = postfixEntryDepth
 
         return result
     }
@@ -8646,7 +8827,14 @@ class ColumnarParserRecovery {
                         allocOperand = ParsePrimaryExprValue().Node
                     } else {
                         // Parser.cs :5190 routes a string through ParsePrimaryExpression
-                        allocOperand = ParseUnary().Node
+                        allocEntryDepth := NestingDepth
+                        if allocEntryDepth + 1 > NestingLimits.MaxDepth {
+                            ReportNestingTooDeep(Current(), "Expression", false)
+                        } else {
+                            NestingDepth = allocEntryDepth + 1
+                            allocOperand = ParseUnary().Node
+                            NestingDepth = allocEntryDepth
+                        }
                     }
                 }
             }
@@ -8716,7 +8904,16 @@ class ColumnarParserRecovery {
             castTypeNode := ParseMaterializedTypeReference()
             // the cast type
             ConsumeToken(TokenType.RightParen, "Expected ')'", ")")
-            castOperandNode := ParseUnary().Node
+            // A cast is a prefix operator: its operand is one level down (`ReportNestingTooDeep`).
+            castOperandNode: Expression? = null
+            castEntryDepth := NestingDepth
+            if castEntryDepth + 1 > NestingLimits.MaxDepth {
+                ReportNestingTooDeep(Current(), "Expression", false)
+            } else {
+                NestingDepth = castEntryDepth + 1
+                castOperandNode = ParseUnary().Node
+                NestingDepth = castEntryDepth
+            }
             // the cast operand (Parser.cs ParseUnaryExpression :4799)
             castResult := new ExprResult(new RecoverySpan(line, column, 1), false)
             // Stage N+1c tranche 9a: `new CastExpression(castExpr, castType, CastKind.Hard, line, column)`
@@ -9837,55 +10034,70 @@ class ColumnarParserRecovery {
 
     // Parser.cs ScanBaseTypeReference (:5679): `&T`, a parenthesized tuple type, or an identifier with
     // optional qualified `.` segments and a `<…>` generic argument list.
+    //
+    // THE SCAN IS BOUNDED BY THE SAME NESTING LIMIT AS THE PARSE (`ReportNestingTooDeep`). It is
+    // speculative — `x := ((((…` is asked "is this a tuple type?" before it is read as parentheses — so
+    // a source nested past the limit simply is not a type here, and the real parse then refuses it with
+    // a position. Unbounded, 50,000 nested parentheses overflowed the stack in this scan alone (#440).
+    // One exit, so the counter is restored on every path.
     func ScanBaseTypeReference(): bool {
-        if ScanCurrentType() == TokenType.BitwiseAnd {
-            ScanAdvance()
-            return ScanPostfixTypeReference()
-        }
-        if ScanCurrentType() == TokenType.LeftParen {
-            ScanAdvance()
-            if ScanCurrentType() == TokenType.RightParen {
-                return false
-            }
-            tupleLooping := true
-            while tupleLooping {
-                if ScanCurrentType() == TokenType.Identifier && ScanPosition + 1 < Tokens.Count && Tokens[ScanPosition + 1].Type == TokenType.Colon {
-                    ScanAdvance()
-                    ScanAdvance()
-                }
-                if !ScanTypeReference() {
-                    return false
-                }
-                if !ScanConsume(TokenType.Comma) {
-                    tupleLooping = false
-                }
-            }
-            return ScanConsume(TokenType.RightParen)
-        }
-        if ScanCurrentType() != TokenType.Identifier {
+        scanEntryDepth := NestingDepth
+        if scanEntryDepth + 1 > NestingLimits.MaxDepth {
             return false
         }
-        ScanAdvance()
-        while ScanConsume(TokenType.Dot) {
-            if ScanCurrentType() != TokenType.Identifier {
-                return false
-            }
+        NestingDepth = scanEntryDepth + 1
+        matched := false
+        if ScanCurrentType() == TokenType.BitwiseAnd {
             ScanAdvance()
-        }
-        if ScanConsume(TokenType.Less) {
-            if !ScanTypeReference() {
-                return false
-            }
-            while ScanConsume(TokenType.Comma) {
-                if !ScanTypeReference() {
-                    return false
+            matched = ScanPostfixTypeReference()
+        } else if ScanCurrentType() == TokenType.LeftParen {
+            ScanAdvance()
+            if ScanCurrentType() != TokenType.RightParen {
+                matched = true
+                tupleLooping := true
+                while tupleLooping {
+                    if ScanCurrentType() == TokenType.Identifier && ScanPosition + 1 < Tokens.Count && Tokens[ScanPosition + 1].Type == TokenType.Colon {
+                        ScanAdvance()
+                        ScanAdvance()
+                    }
+                    if !ScanTypeReference() {
+                        matched = false
+                        tupleLooping = false
+                    } else if !ScanConsume(TokenType.Comma) {
+                        tupleLooping = false
+                    }
+                }
+                if matched {
+                    matched = ScanConsume(TokenType.RightParen)
                 }
             }
-            if !ScanConsumeGreater() {
-                return false
+        } else if ScanCurrentType() == TokenType.Identifier {
+            ScanAdvance()
+            matched = true
+            qualifying := true
+            while matched && qualifying {
+                if ScanConsume(TokenType.Dot) {
+                    if ScanCurrentType() != TokenType.Identifier {
+                        matched = false
+                    } else {
+                        ScanAdvance()
+                    }
+                } else {
+                    qualifying = false
+                }
+            }
+            if matched && ScanConsume(TokenType.Less) {
+                matched = ScanTypeReference()
+                while matched && ScanConsume(TokenType.Comma) {
+                    matched = ScanTypeReference()
+                }
+                if matched {
+                    matched = ScanConsumeGreater()
+                }
             }
         }
-        return true
+        NestingDepth = scanEntryDepth
+        return matched
     }
 
     // ============================================================================
@@ -10000,16 +10212,31 @@ class ColumnarParserRecovery {
     // Stage N+1c tranche 9c: each tier RETURNS its byte-exact Pattern node (or null when a sub-part is a
     // still-deferred / synthetic-error shape — the established no-stub gate). The Advance/Report/Consume
     // sequence is unchanged, so the diagnostic stream is unperturbed.
+    // A NESTED PATTERN IS ONE LEVEL (`ReportNestingTooDeep`): list, positional and property patterns
+    // recurse through here, and `not` recurses in `ParseNotPattern`.
     func ParsePattern(): Pattern? {
-        return ParseOrPattern()
+        patternEntryDepth := NestingDepth
+        if patternEntryDepth + 1 > NestingLimits.MaxDepth {
+            ReportNestingTooDeep(Current(), "Pattern", false)
+            return null
+        }
+        NestingDepth = patternEntryDepth + 1
+        pattern := ParseOrPattern()
+        NestingDepth = patternEntryDepth
+        return pattern
     }
 
     func ParseOrPattern(): Pattern? {
         left := ParseAndPattern()
         while Check(TokenType.OrKeyword) {
-            orLine := Current().Line
-            orColumn := Current().Column
-            Advance()
+            operatorToken := Advance()
+            orLine := operatorToken.Line
+            orColumn := operatorToken.Column
+            NestingDepth = NestingDepth + 1
+            if NestingDepth > NestingLimits.MaxDepth {
+                ReportNestingTooDeep(operatorToken, "Pattern", false)
+                return null
+            }
             right := ParseAndPattern()
             // `new OrPattern(left, right, line, column)` (Parser.cs :3290), anchored on the `or` keyword.
             if left != null && right != null {
@@ -10024,9 +10251,14 @@ class ColumnarParserRecovery {
     func ParseAndPattern(): Pattern? {
         left := ParseNotPattern()
         while Check(TokenType.AndKeyword) {
-            andLine := Current().Line
-            andColumn := Current().Column
-            Advance()
+            operatorToken := Advance()
+            andLine := operatorToken.Line
+            andColumn := operatorToken.Column
+            NestingDepth = NestingDepth + 1
+            if NestingDepth > NestingLimits.MaxDepth {
+                ReportNestingTooDeep(operatorToken, "Pattern", false)
+                return null
+            }
             right := ParseNotPattern()
             // `new AndPattern(left, right, line, column)` (Parser.cs :3306).
             if left != null && right != null {
@@ -10043,7 +10275,14 @@ class ColumnarParserRecovery {
             notLine := Current().Line
             notColumn := Current().Column
             Advance()
+            notEntryDepth := NestingDepth
+            if notEntryDepth + 1 > NestingLimits.MaxDepth {
+                ReportNestingTooDeep(Previous(), "Pattern", false)
+                return null
+            }
+            NestingDepth = notEntryDepth + 1
             inner := ParseNotPattern()
+            NestingDepth = notEntryDepth
             // recursive for multiple `not` (Parser.cs :3308)
             // `new NotPattern(pattern, line, column)` (Parser.cs :3320).
             if inner == null {

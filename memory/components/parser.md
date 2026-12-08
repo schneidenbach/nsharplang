@@ -22,27 +22,66 @@ Converts token stream into an Abstract Syntax Tree (AST).
 
 ## Key Design Decisions
 
-### Expression nesting is bounded at 512 levels (NL111)
+### Nesting is bounded at 512 levels, one limit for every construct (NL111)
 
-Every stage that reads an expression walks it recursively — this parser, `LinterWalk`, the formatter,
-the analyzer — so an expression's DEPTH is a multiplier on the CLR stack. Measured at `0bd1cf46d`:
-2,000 nested parentheses and 2,000 nested lambdas killed `nlc check`, `nlc build`, `nlc lint` and
-`nlc format` with a bare `Stack overflow.` and exit 134, and an 8,000-term `||` chain — which this
-parser folds ITERATIVELY and survived — killed the walkers downstream.
+Every stage that reads source walks it recursively — this parser, `LinterWalk`, the formatter, the
+analyzer, and on the emit side the columnar kernels, the planners and `ColumnarIlEmitter` — so DEPTH
+is a multiplier on the CLR stack. Measured at `0bd1cf46d`: 2,000 nested parentheses or lambdas killed
+`check`, `build`, `lint` and `format` with a bare `Stack overflow.` (exit 134). Measured before #462
+step 2: an else-if chain of 199 arms, 100 nested ifs, 200 blocks or 201 prefix operators passed `nlc
+check` and was then refused by the emit side with NL103 `parse.function` at 1:1, because the emit
+kernels carried their own cutoff of 200 (and 64 for types); 10,000 nested ifs, blocks or prefix
+operators overflowed `check` itself (#440, #442).
 
-`ColumnarParserRecovery.MaxExpressionNestingDepth` is the bound and carries the measurements. Two
-things deepen an expression and both are counted: entering a nested one (counted in `ParseExprValue`,
-which restores the counter on the way out so siblings do not accumulate) and folding one more operand
-onto a left-associative chain (counted in `ComposeBinary`, the single door every binary tier folds
-through). The count is an UPPER BOUND on tree depth — exact for plain nesting and for a chain of one
-operator, roughly double for a chain that mixes precedences — which is the safe direction for a bound
-whose job is to refuse before the stack does.
+**`NestingLimits` (Compiler.Model) is the one place the number lives.** `MaxDepth` is 512;
+`DescentCeiling` (`16 * MaxDepth`) is what every OTHER stage's own guard compares against — the emit
+kernels and planner recursion guards. The linter guards its AST walk at `3 * MaxDepth` to allow
+constructs such as `new N { … }` that create both construction and initializer nodes.
+
+**What counts, in `ColumnarParserRecovery`, on one counter (`NestingDepth`).** A function body is
+level 1 at the top level. +1 for: every block (`ParseBlockStatementsLoop`), type body, switch body,
+braceless statement body, every expression
+entry (`ParseExprValue`), each prefix operator (unary, cast operand, `await`/`must`/`throw` operand,
+`alloc`), each operand folded onto a binary chain (`ComposeBinary`), each postfix operation, each pattern layer,
+and each type inside a type or postfix type suffix (`ParsePostfixTypeReferenceRecovery`; `ScanBaseTypeReference` is
+bounded the same way). Siblings never count: block statements, match arms, array elements, call
+arguments — and **else-if arms**: `ParseIfStatement` reads the chain with a loop and builds the
+`IfStatement` chain innermost first, and the emit kernel (kind 23) does the same with `argStack`.
+
+**Refusal.** `ReportNestingTooDeep(token, construct, wholeRegion)` reports NL111 with a construct-
+specific message ("Expression/Block/Statement/Pattern/Type nested more than 512 levels deep") at the
+first token that would be level 513, then skips the rest of the construct without building it
+(bracket-balanced; to end of line for expressions and types, the whole region for a block), so a
+100,000-deep source can be diagnosed without recursing into the excess nesting. A refused generic
+type argument keeps its slot so the analyzer does not add a false NL207 arity error.
+
+**Downstream, else-if chains are walked by loops, not recursion**, because a chain is not counted:
+`Analyzer.DriveLoopStatement` trampolines nested `if` states, `LinterWalk`, both walks in
+`AnalyzerStatementTermination`, `ColumnarMethodBodyPlanner.Leaves`/`ContainsBreakTargetingThisLoop`,
+and `ColumnarIlEmitter.EmitStatement` (which parks each arm in a `ColumnarIfChainFrame` and finishes
+the arms innermost first). Known costs that remain: the analyzer opens one narrowing scope per arm, so
+a chain is QUADRATIC in time (10,000 arms ~5 s, 20,000 ~20 s, 50,000 > 10 min); and the planners'
+array-literal / call-argument / object-initializer typing plans each child twice
+(`ColumnarConstructionPlanner.TryAppendInferredArray` → `TryGetPlannableValueType` then
+`TryAppendConstructionValue`), so emission of those three shapes is EXPONENTIAL in nesting (~20 levels
+of `[[[…]]]` already takes minutes) although the parser admits 510.
+
+**Stack.** At the limit the parser is ~10,000 CLR frames deep. That fits the CLI main thread (8 MB),
+the 64 MB parse/analysis/emit workers and — since #462 — daemon connection threads (64 MB); it does
+NOT fit a ~1 MB thread-pool or test-host thread, so estate tests that parse at the limit run on a
+64 MB thread (`ColumnarParserNestingLimit.tests.nl`). The language server still parses on default
+threads.
 
 512 is measured: the deepest expression in Compiler Core's own ~412K lines is 8 levels and the deepest
-in the machine-converted corpus at `nsharp-cs2nl/out` is 70, while this parser overflows between 1,800
-and 2,000 levels of descent and `LinterWalk.MaxRecursionDepth` refuses at 1,000 frames. Over the bound,
-`Report` emits NL111 at the offending token; `Report` sets panic, so one over-deep expression cannot
-become a thousand cascading diagnostics.
+in the machine-converted corpus at `nsharp-cs2nl/out` is 70. Binary chains still count one level per
+operand because the current AST and downstream walks are recursive; making long `||`/`+` chains uncounted would need each of those walkers to fold
+chains iteratively first.
+
+Pins: `src/NSharpLang.Compiler.Syntax/ColumnarParserNestingLimit.tests.nl` (every construct at its
+deepest accepted level and one more, code + line + column + length) and the #440/#442 rows in
+`tests/native/cli-command-contracts` (selected boundary cases run end to end, with printed values asserted).
+`ColumnarParserAgreement.tests.nl` exercises both parsers directly on the example and native test
+corpus and generated valid source.
 
 
 ### Lambda Parsing

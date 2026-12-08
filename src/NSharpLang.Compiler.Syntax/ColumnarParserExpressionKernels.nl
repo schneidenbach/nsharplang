@@ -212,7 +212,7 @@ import NSharpLang.Compiler.Columnar
 //   outChildIndices[]  : flattened child node-id edges (post-order; root is the last node)
 //   nodes.SpanStarts[i] / nodes.SpanLengths[i] : full source byte span of the node
 //   outResult[0] = root node id (== nodeCount-1), outResult[1] = token index past the consumed expression
-// Returns the node count, or -1 on refusal / depth > 200.
+// Returns the node count, or -1 on refusal / depth > NestingLimits.DescentCeiling.
 //
 // ParserState `st`: st.Pos=pos, st.NodeCursor=nodeCursor, st.ChildCursor=childCursor, st.ArgStackTop=argStackTop. Calls gather the
 // callee + argument node ids on the caller-owned LIFO `argStack` (recursion is LIFO) and append the
@@ -470,7 +470,7 @@ func AppendExpressionChild(st: ParserState, children: ParserChildIndexTable, chi
 }
 
 func ParseArrayLiteralExpressionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -746,7 +746,7 @@ func ParseAndPatternNode(tokens: ParserTokenTable, count: int, st: ParserState, 
 }
 
 func ParseNotPatternNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -874,7 +874,7 @@ func ParseRelationalPatternNode(tokens: ParserTokenTable, count: int, st: Parser
 }
 
 func ParseObjectPatternNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -926,7 +926,7 @@ func ParseObjectPatternNode(tokens: ParserTokenTable, count: int, st: ParserStat
 }
 
 func ParsePropertyPatternEntryNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -958,7 +958,7 @@ func ParsePropertyPatternEntryNode(tokens: ParserTokenTable, count: int, st: Par
 }
 
 func ParseListPatternNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -1032,7 +1032,7 @@ func ParseListPatternNode(tokens: ParserTokenTable, count: int, st: ParserState,
 }
 
 func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2208,7 +2208,7 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
 }
 
 func ParseCallArgumentNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2260,7 +2260,7 @@ func ParseCallArgumentNode(tokens: ParserTokenTable, count: int, st: ParserState
 // writing the word is the caller saying out loud what the signature already said. Kind 28 is the same
 // token `for x in xs` reads; an argument list is not a position that reading can occur in.
 func ParseCallArgumentModifierOrValueNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2283,7 +2283,7 @@ func ParseCallArgumentModifierOrValueNode(tokens: ParserTokenTable, count: int, 
 }
 
 func ParseConstructorArgumentNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2306,7 +2306,7 @@ func ParseConstructorArgumentNode(tokens: ParserTokenTable, count: int, st: Pars
 }
 
 func ParseUnaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2382,7 +2382,7 @@ func IsRangeExpressionEndKind(kind: int): bool {
 }
 
 func ParseRangeExpressionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2497,7 +2497,7 @@ func BinaryOpPrecedence(kind: int): int {
 }
 
 func ParseBinaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, minPrec: int, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2603,7 +2603,7 @@ func ParseBinaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserS
 // never parses here at all. The operand is a full assignment-level expression, exactly as the
 // statement form's is, and a bare `throw` (no operand) is refused: the rethrow is a statement.
 func ParseThrowExpressionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 || st.Pos >= count || tokens.Kinds[st.Pos] != 37 {
+    if depth > NestingLimits.DescentCeiling || st.Pos >= count || tokens.Kinds[st.Pos] != 37 {
         return -1
     }
 
@@ -2683,7 +2683,7 @@ func ParseTernaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
 }
 
 func ParseAssignmentExpressionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2744,7 +2744,7 @@ func ParserTokenIsOffKeyword(tokens: ParserTokenTable, count: int, st: ParserSta
 // happen has no handle to answer with, and the analyzer reports that shape at its own position.
 // Returns the chain root, or -1.
 func ParseEventTargetNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2817,7 +2817,7 @@ func ParseEventTargetNode(tokens: ParserTokenTable, count: int, st: ParserState,
 // disagreeing about one program. Whether the name IS an event is the analyzer's and the emitter's
 // question, and both answer it by name at the enclosing type.
 func ParseOnSubscriptionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 
@@ -2894,7 +2894,7 @@ func ScanTypedLambdaParameterEnd(tokens: ParserTokenTable, count: int, start: in
 }
 
 func ParseLambdaOrAssignmentExpressionNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
-    if depth > 200 {
+    if depth > NestingLimits.DescentCeiling {
         return -1
     }
 

@@ -51,13 +51,11 @@ class LinterWalk {
     // because the guard THROWS it took the whole `nlc check` down with it rather than reporting
     // anything about the project.
     //
-    // 1000 IS MEASURED, NOT CHOSEN. The columnar parser is itself recursive and overflows the stack
-    // somewhere between 1,800 and 2,000 alternatives of that same shape, so anything this walk is
-    // ever handed has already survived a deeper descent than it is about to make; 1,000 frames is
-    // 500 alternatives, an order of magnitude past the deepest shape a real source file has, and
-    // still inside what the walk itself is measured to survive.
+    // One source level can materialize more than one expression node, as in
+    // `new N { Next: new N { ... } }`, which has separate construction and initializer
+    // nodes. This guard also serves callers that supply a synthetic AST.
     static func MaxRecursionDepth(): int {
-        return 1000
+        return 3 * NestingLimits.MaxDepth
     }
 
     // ---- the function arm -------------------------------------------------------------------------
@@ -240,16 +238,29 @@ class LinterWalk {
             return
         }
 
+        // AN `else if` CHAIN IS WALKED BY A LOOP: each arm is a sibling of the last (see
+        // `NestingLimits`), so a long chain must not cost a frame per arm. The order is the recursive
+        // walk's — condition, then-branch, then the next arm.
         ifStatement := statement as IfStatement
         if ifStatement != null {
-            VisitExpression(ifStatement.Condition)
-            // NL003 and NL016 both read the condition and neither walks it.
-            state.CheckUnnecessaryNullCheck(ifStatement.Condition)
-            state.CheckRedundantNullCheck(ifStatement.Condition)
-            VisitStatement(ifStatement.ThenStatement)
-            elseStatement := ifStatement.ElseStatement
-            if elseStatement != null {
-                VisitStatement(elseStatement)
+            arm := ifStatement
+            walkingArms := true
+            while walkingArms {
+                VisitExpression(arm.Condition)
+                // NL003 and NL016 both read the condition and neither walks it.
+                state.CheckUnnecessaryNullCheck(arm.Condition)
+                state.CheckRedundantNullCheck(arm.Condition)
+                VisitStatement(arm.ThenStatement)
+                elseStatement := arm.ElseStatement
+                nextArm := elseStatement as IfStatement
+                if nextArm != null {
+                    arm = nextArm
+                } else {
+                    walkingArms = false
+                    if elseStatement != null {
+                        VisitStatement(elseStatement)
+                    }
+                }
             }
 
             return

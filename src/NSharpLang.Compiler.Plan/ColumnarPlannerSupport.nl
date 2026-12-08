@@ -1,6 +1,7 @@
 namespace NSharpLang.Compiler.Columnar
 
 import System
+import NSharpLang.Compiler
 
 // THE WALKS AND GUARDS EVERY FRAGMENT PLANNER NEEDED, OWNED ONCE.
 //
@@ -43,7 +44,7 @@ static class ColumnarPlannerSupport {
     static func UnwrapParentheses(nodes: ColumnarNodeTable, node: int): int {
         depth := 0
         while node >= 0 && node < nodes.Kinds.Length && nodes.Kind(node) == ColumnarExpressionNodeKind.ParenthesizedExpression {
-            if depth > 200 || nodes.ChildCount(node) != 1 {
+            if depth > NestingLimits.DescentCeiling || nodes.ChildCount(node) != 1 {
                 return -1
             }
 
@@ -111,7 +112,7 @@ static class ColumnarPlannerSupport {
     static func TryGetQualifiedName(nodes: ColumnarNodeTable, source: string, node: int, depth: int, rejectExplicitThis: bool, out qualifiedName: string, out rootName: string): bool {
         qualifiedName = ""
         rootName = ""
-        if depth > 200 || node < 0 || node >= nodes.Kinds.Length {
+        if depth > NestingLimits.DescentCeiling || node < 0 || node >= nodes.Kinds.Length {
             return false
         }
 
