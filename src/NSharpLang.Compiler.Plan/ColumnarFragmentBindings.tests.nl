@@ -362,3 +362,44 @@ test "a static member of the enclosing type is a value binding, through the whol
     assert !bindings.HasEnclosingStaticValue("Absent")
     assert !bindings.IsValueBinding("Absent")
 }
+
+// THE PLANNING MEMOS LIVE ONLY AS LONG AS THE FACTS THEY WERE RECORDED UNDER (#438, #439). A binding
+// set reused for another node table or source text, a binding declared or retired, or a binding map
+// swapped for another one of the same size all drop every memo, because each memo key names a node and
+// takes the binding facts as given. The stamp compares maps by reference, so two distinct maps never
+// pass for one.
+test "planning memos are dropped when the node table, the source or a binding map changes" {
+    bindings := BindingEmpty()
+    zero := new int[](1)
+    nodes := new ColumnarNodeTable(zero, zero, zero, zero, zero, new int[](0), zero, zero)
+    source := "a + b"
+
+    bindings.ScopePlanningMemos(nodes, source)
+    bindings.PrimitiveBinaryAdmissionMemo[7L] = true
+    bindings.ScopePlanningMemos(nodes, source)
+    assert bindings.PrimitiveBinaryAdmissionMemo.ContainsKey(7L)
+
+    otherNodes := new ColumnarNodeTable(zero, zero, zero, zero, zero, new int[](0), zero, zero)
+    bindings.ScopePlanningMemos(otherNodes, source)
+    assert !bindings.PrimitiveBinaryAdmissionMemo.ContainsKey(7L)
+
+    bindings.PrimitiveBinaryAdmissionMemo[7L] = true
+    bindings.ScopePlanningMemos(otherNodes, "a + c")
+    assert !bindings.PrimitiveBinaryAdmissionMemo.ContainsKey(7L)
+
+    bindings.PrimitiveBinaryAdmissionMemo[7L] = true
+    bindings.ParameterTypes["p"] = typeof(int)
+    bindings.ScopePlanningMemos(otherNodes, "a + c")
+    assert !bindings.PrimitiveBinaryAdmissionMemo.ContainsKey(7L)
+
+    bindings.PrimitiveBinaryAdmissionMemo[7L] = true
+    swapped := new Dictionary<string, string[]>(StringComparer.Ordinal)
+    bindings.TupleNames = swapped
+    bindings.ScopePlanningMemos(otherNodes, "a + c")
+    assert !bindings.PrimitiveBinaryAdmissionMemo.ContainsKey(7L)
+
+    bindings.PrimitiveBinaryAdmissionMemo[7L] = true
+    bindings.OverflowCheckingEnabled = !bindings.OverflowCheckingEnabled
+    bindings.ScopePlanningMemos(otherNodes, "a + c")
+    assert !bindings.PrimitiveBinaryAdmissionMemo.ContainsKey(7L)
+}

@@ -567,6 +567,32 @@ no republish there. Gap 4's `lastDeclaredName` local is an EMITTER route-around 
 - Input: syntax plus semantic context
 - Output: managed PE assembly
 - Process: the N# columnar backend emits metadata and IL directly.
+- Planning and preflight cost stay close to linear in expression length (#438, #439). The recursive
+  planners type a receiver or argument in a scratch plan before appending it for real, and both the
+  scratch and the real append re-type the next link down, so a call chain or nested call doubled its
+  compile time per link. `ColumnarFragmentBindings` therefore memoizes, per binding set and node table,
+  the type-discovery answer (`TryGetPlannableValueType`), each call site's normal-form instance
+  overload selection, and the primitive-binary admission gate; `ScopePlanningMemos` drops all three when
+  the node table, source text or any binding fact changes (`ColumnarPlanningMemoStamp` holds every
+  binding map by reference identity and size, as well as the active state machine and semantic
+  model). Scratch plans model await results without allocating the live machine's spill fields.
+  Inside a type-discovery scratch, a nested value whose type the same binding set already
+  discovered is loaded as a typed stand-in
+  (`ColumnarCodePlan.AppendTypedStandIn`, a mirror-like plan local that bars execution) instead of being
+  appended again, so typing link k no longer re-appends the k links below it.
+- The emitter keeps raw preflight answers, refusals included, in `_preflightStableTypes` for as long as
+  the emission state they were taken under holds (`ColumnarPreflightStamp`: node table, IL offset, and
+  the binding and flow maps by identity and size). A left-associated operand spine is probed at every
+  level before any operand is written, and a labeled-context walk types every receiver of a chain, so
+  without it each level re-typed everything below it. The cache key includes the node table and the
+  open null-conditional root so nested interpolation holes and the unlifted type of a null-conditional
+  chain retain their own answers. A labeled-context walk types a receiver only when some source type
+  declares the member.
+- The planners' expression depth bound is `ColumnarPlannerSupport.MaxPlanningDepth()` (1024), above
+  the language's 512-level NL111 limit; at 200 it sent 201-to-512-operand chains to the residual
+  emitter, which was the #439 cliff. `tests/native/long-expression-chains` compiles 200- and 300-link
+  call chains (a source generic receiver included) and 400- and 500-operand chains (coalesce,
+  interpolation and `await` operands included) and checks their values.
 
 ### Incrementality (within a project)
 Two layers, both owned by `MultiFileCompiler` in Driver

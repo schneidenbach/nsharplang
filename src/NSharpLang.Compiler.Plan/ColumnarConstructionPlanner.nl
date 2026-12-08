@@ -31,7 +31,7 @@ class ColumnarConstructionPlanner {
     // DirectCall's syntax preflight may use this without walking NewExpression's type child as a
     // value. Exact type-shape and semantic rejection remain this planner's responsibility.
     static func IsAdmittedValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, depth: int): bool {
-        if nodes == null || depth > 200 {
+        if nodes == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 
@@ -107,7 +107,7 @@ class ColumnarConstructionPlanner {
     // proves the exact operand surface the primitive-binary planner owns; every unproven binary
     // shape remains a whole-subtree exit.
     static func IsAdmittedConstructionValueSyntax(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, depth: int): bool {
-        if nodes == null || source == null || bindings == null || handles == null || depth > 200 {
+        if nodes == null || source == null || bindings == null || handles == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
 
@@ -237,7 +237,7 @@ class ColumnarConstructionPlanner {
         ownership = ColumnarDirectCallOwnership.NotOwned
         legacyWholeSubtreePlanning = false
         resultType = typeof(int)
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
         // 015-B6: a schema-v4 METHOD BODY is admitted alongside v3. This gate threw — a hard crash out
@@ -608,7 +608,7 @@ class ColumnarConstructionPlanner {
     // Element conversions are the call-argument conversion owner's, so boxing a value element and
     // upcasting a reference one behave exactly as they do for a parameter.
     static func TryAppendTargetTypedArray(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, targetType: Type): bool {
-        if nodes == null || source == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > 200 {
+        if nodes == null || source == null || plan == null || node < 0 || node >= nodes.Kinds.Length || depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
         }
         candidate := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
@@ -1568,7 +1568,7 @@ class ColumnarConstructionPlanner {
     // Emit the case directly against its declared union type. This is the construction owner used
     // by call arguments, constructor arguments, collection elements, and nested case payloads.
     static func TryAppendTargetTypedGenericUnionCase(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, expectedType: Type, expectedUnionBase: Type): bool {
-        if nodes == null || source == null || bindings == null || handles == null || plan == null || depth > 200 || !CanAdoptGenericUnionCase(expectedUnionBase, expectedType) {
+        if nodes == null || source == null || bindings == null || handles == null || plan == null || depth > ColumnarPlannerSupport.MaxPlanningDepth() || !CanAdoptGenericUnionCase(expectedUnionBase, expectedType) {
             return false
         }
 
@@ -3412,7 +3412,7 @@ class ColumnarConstructionPlanner {
             return true
         }
         syntaxAdmitted := false
-        if ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth) {
+        if ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, source, node, depth, bindings) {
             syntaxAdmitted = true
         } else if MayPlanRoot(nodes, node) {
             syntaxAdmitted = IsAdmittedConstructionValueSyntax(nodes, source, node, bindings, handles, depth)

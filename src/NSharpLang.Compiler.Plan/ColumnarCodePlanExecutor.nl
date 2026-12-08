@@ -185,8 +185,8 @@ class ColumnarCodePlanExecutor {
         // slot the body never uses and break that identity silently. Every scratch that arms a mirror is
         // validated-or-inspected and thrown away, so this bar costs nothing and closes the one way a
         // typing convenience could reach emitted IL.
-        if plan.HasPlanLocalMirror() {
-            throw new InvalidOperationException("A code plan that mirrors plan locals is a type-discovery scratch and cannot be executed.")
+        if plan.HasPlanLocalMirror() || plan.HasTypedStandIn() {
+            throw new InvalidOperationException("A code plan that mirrors plan locals or holds a typed stand-in is a type-discovery scratch and cannot be executed.")
         }
 
         if plan.SchemaVersion == ColumnarCodePlanContract.CurrentSchemaVersion() {
@@ -1584,7 +1584,7 @@ class ColumnarCodePlanExecutor {
     }
 
     static func ValidateStorableType(valueType: Type, role: string, schemaName: string) {
-        if valueType.FullName == "System.Void" {
+        if IsVoidType(valueType) {
             throw new InvalidOperationException(schemaName + " " + role + " types cannot be void.")
         }
         if valueType.IsByRef {
@@ -1620,8 +1620,10 @@ class ColumnarCodePlanExecutor {
         ValidateStorableType(valueType, "method return", schemaName)
     }
 
+    // `void` is never a constructed generic, and a constructed generic over a source type builds its
+    // whole name on every `FullName` read, so that shape is answered before the name is asked for.
     static func IsVoidType(valueType: Type): bool {
-        return valueType.FullName == "System.Void"
+        return !valueType.IsConstructedGenericType && valueType.FullName == "System.Void"
     }
 
     static func ValidateAllUsed(used: bool[], poolName: string, schemaName: string) {

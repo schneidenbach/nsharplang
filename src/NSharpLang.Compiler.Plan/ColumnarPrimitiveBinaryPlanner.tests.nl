@@ -91,6 +91,15 @@ func PrimitiveBinaryExecuteParameters(
     )
 }
 
+test "primitive binary admission distinguishes adjacent nodes across the old depth stride" {
+    literal := ColumnarExpressionNodeKind.IntLiteralExpression
+    binary := ColumnarExpressionNodeKind.BinaryExpression
+    nodes := new ColumnarNodeTable([literal, binary, literal, literal], [0, 1, 0, 2], [1, 1, 1, 1], [0, 0, 0, 0], [0, 2, 0, 0], [2, 3])
+    bindings := ColumnarRangePlannerEmptyBindings()
+    assert !ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, "1+2", 0, 256, bindings)
+    assert ColumnarPrimitiveBinaryPlanner.IsAdmittedSyntax(nodes, "1+2", 1, 0, bindings)
+}
+
 test "primitive binary planner owns and executes every retained primitive addition family" {
     intPlan := PrimitiveBinaryPlan(
         "20 + 22",

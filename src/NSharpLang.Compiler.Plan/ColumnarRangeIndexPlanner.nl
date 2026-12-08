@@ -434,8 +434,28 @@ class ColumnarRangeIndexPlanner {
     static func TryAppendPlannableValueCore(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, parentFragment: int, depth: int, allowPrimitiveBinary: bool, out resultType: Type, out nestedOwnership: ColumnarDirectCallOwnership): bool {
         resultType = typeof(int)
         nestedOwnership = ColumnarDirectCallOwnership.NotOwned
-        if depth > 200 {
+        if depth > ColumnarPlannerSupport.MaxPlanningDepth() {
             return false
+        }
+
+        // INSIDE A TYPE-DISCOVERY SCRATCH, A NESTED VALUE ALREADY TYPED UNDER THE SAME INPUTS IS NOT
+        // APPENDED AGAIN. The scratch types a receiver or an argument only after the same binding set
+        // typed that value's own receiver or argument, and appending the whole subtree here repeated
+        // that work at every enclosing level: one scratch per link, each as long as the chain below it
+        // (#438, #439). The value is loaded as a typed stand-in instead.
+        if parentFragment >= 0 && plan.HasNestedValueFrame() {
+            let discovered: ColumnarValueTypeDiscovery? = null
+            if ColumnarDirectCallPlanner.TryGetDiscoveredValueType(nodes, source, node, bindings, depth, allowPrimitiveBinary, plan.IsMethodBodySchema(), out discovered) && discovered != null {
+                standInNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
+                if standInNode >= 0 && standInNode < nodes.Kinds.Length {
+                    standInFragment := plan.BeginFragment(parentFragment, nodes.Kind(standInNode), standInNode)
+                    plan.AppendTypedStandIn(discovered.ResultType)
+                    plan.CompleteFragment(standInFragment, discovered.ResultType)
+                    resultType = discovered.ResultType
+                    nestedOwnership = discovered.Ownership
+                    return true
+                }
+            }
         }
 
         node = ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
