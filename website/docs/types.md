@@ -195,6 +195,30 @@ exactly as `+` does: `label += count` is `label = label + count`.
 `x ??= y` stores `y` only when `x` is null, and as an expression its value is the non-null result:
 for a `string?` target and a `string` value it is a `string`.
 
+### Numeric casts
+
+A written cast `(T)value` between numeric types converts exactly as the same C# cast does. The
+source's own signedness counts, not only the target's: a `uint` widens to `long` by zero extension,
+a `uint` or `ulong` becomes a `float` or `double` as an unsigned value, and a `double` converts to
+`ulong` as an unsigned magnitude.
+
+```n#
+u: uint = 4294967295
+print (long)u                 // 4294967295
+print (double)u               // 4294967295
+big: ulong = 18446744073709551615
+print (double)big             // 1.8446744073709552E+19
+print (ulong)9.3e18           // 9300000000000000000
+```
+
+The same holds wherever the cast is written, an interpolation hole included: `$"{(double)u}"`
+prints `4294967295`.
+
+Outside `checked`, a narrowing cast keeps the low bits (`(int)4000000000u` is `-294967296`), as in
+C#. Inside `checked(...)`, a cast whose target cannot hold the value throws `OverflowException`
+instead — `checked((int)4000000000u)`, `checked((uint)-1)` and `checked((int)1e10)` all throw —
+while a cast that always fits (`checked((long)u)`) never does.
+
 ## Arrays
 
 An array is written `T[]`, indexed from zero, and sized by `.Length`. A literal `[a, b, c]` builds
@@ -1117,7 +1141,8 @@ distance := p1.distanceFrom(p2)  // 5.0
 ### A struct method may write its own fields
 
 A struct's method receives `this` as a pointer to the RECEIVER'S OWN storage whenever the receiver
-has storage — a local, a parameter, or a field of either — so a field it assigns is the caller's:
+has storage — a local, a parameter, an array element, a static field, or a field of any of those,
+however deep the chain — so a field it assigns is the caller's:
 
 ```n#
 struct Counter {
@@ -1133,11 +1158,41 @@ counter := new Counter()
 counter.Bump()
 counter.Bump()
 print counter.value       // 2 — the caller's own variable moved
+
+counters := [new Counter(), new Counter()]
+counters[0].Bump()
+print counters[0].value   // 1 — the array's own element moved
+i := 0
+counters[i++].Bump()      // the index is evaluated once, then the element is called
+print counters[0].value   // 2
+
+class Scoreboard {
+    static home: Counter
+    away: Counter
+}
+Scoreboard.home.Bump()
+print Scoreboard.home.value   // 1 — the static field moved
+board := new Scoreboard()
+board.away.Bump()
+print board.away.value        // 1 — the instance's field moved
 ```
 
-A receiver with no storage of its own — the result of a call, a literal, a property read — is a
-temporary, and mutating it changes only that temporary. That is the same rule C# applies, and it is
-the reason to bind such a value to a name before calling a method that mutates it.
+A receiver with no storage of its own — the result of a call, a literal, a property read, a
+`List<T>` indexer — is a temporary, and mutating it changes only that temporary. A `readonly` field
+(static or instance) is not a variable outside its initializer, so a method called on it runs on a
+copy too. That is the same rule C# applies, and it is the reason to bind such a value to a name before
+calling a method that mutates it:
+
+```n#
+counterList := new List<Counter>()
+counterList.Add(new Counter())
+counterList[0].Bump()
+print counterList[0].value   // 0 — the indexer returned a copy
+
+first := counterList[0]
+first.Bump()
+counterList[0] = first       // write the changed copy back
+```
 
 Value semantics still apply everywhere else: passing a struct copies it, so a method that bumps a
 struct PARAMETER moves that frame's copy and not the caller's variable.

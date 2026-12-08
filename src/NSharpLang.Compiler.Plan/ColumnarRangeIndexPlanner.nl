@@ -743,6 +743,12 @@ class ColumnarRangeIndexPlanner {
             return false
         }
 
+        // A checked conversion that can lose the value is `conv.ovf.*`, which this table does not
+        // model: it stays with the emitter's cast owner, which selects it by source signedness.
+        if bindings != null && bindings.OverflowCheckingEnabled && ColumnarNumericFacts.CheckedConversionCanOverflow(operandType, targetType) {
+            return false
+        }
+
         // RULING (task 006, family f): a non-literal cast of an exact int/uint source, or of a known
         // int-backed enum source, to int/uint is an i4-slot reinterpretation the legacy case-16 arm
         // emits as a NO-OP (enum->int and int<->uint share the Int32 stack slot). A no-op would seal
@@ -778,26 +784,19 @@ class ColumnarRangeIndexPlanner {
 
         // The legacy target-driven opcode table. A non-identity ushort target shares conv.u2 with
         // char but the validation stack models conv.u2 as char, so that form stays legacy-owned.
-        // An unsigned operand is read as unsigned (`conv.r.un`, `conv.u8`), as in C#.
+        // The SOURCE's signedness selects too (`ColumnarNumericFacts`): a uint/ulong is read as
+        // unsigned before it becomes floating, and a uint widens to 64 bits by zero extension.
+        if ColumnarNumericFacts.NeedsUnsignedToFloating(operandType, targetType) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+        }
         if targetType == typeof(double) {
-            if operandType == typeof(uint) || operandType == typeof(ulong) {
-                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
-            }
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
         } else if targetType == typeof(float) {
-            if operandType == typeof(uint) || operandType == typeof(ulong) {
-                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
-            }
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
-        } else if targetType == typeof(long) {
-            if operandType == typeof(uint) {
-                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
-            } else {
-                plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
-            }
-        } else if targetType == typeof(ulong) {
-            // N# unchecked: int sign-extends, uint zero-extends — exactly the legacy selection.
-            if operandType == typeof(uint) {
+        } else if targetType == typeof(long) || targetType == typeof(ulong) {
+            // N# unchecked: a signed source sign-extends, a uint zero-extends, and a floating
+            // source converts to ulong as an unsigned magnitude.
+            if ColumnarNumericFacts.ConvertsToInt64Unsigned(operandType, targetType) {
                 plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
             } else {
                 plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
@@ -1253,6 +1252,16 @@ class ColumnarRangeIndexPlanner {
             return false
         }
 
+        AppendArrayIndexOffset(plan, handles, arrayType)
+        AppendArrayElementLoad(plan, elementType)
+        resultType = elementType
+        return true
+    }
+
+    // `array, index` (a `System.Index`) on the stack becomes `array, offset`: the array is evaluated
+    // once and the offset is `index.GetOffset(array.Length)`, so `^1` names the last element. The
+    // element load (`PlanArrayIndex`) and the element ADDRESS a struct call takes share it.
+    static func AppendArrayIndexOffset(plan: ColumnarCodePlan, handles: ColumnarRangeIndexHandles, arrayType: Type) {
         indexLocal := DeclarePlanLocal(plan, typeof(Index))
         arrayLocal := DeclarePlanLocal(plan, arrayType)
         plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), indexLocal)
@@ -1264,9 +1273,6 @@ class ColumnarRangeIndexPlanner {
         plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI4())
         getOffset := plan.AddMethod(handles.IndexGetOffset)
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), getOffset)
-        AppendArrayElementLoad(plan, elementType)
-        resultType = elementType
-        return true
     }
 
     static func PlanArrayRange(plan: ColumnarCodePlan, handles: ColumnarRangeIndexHandles, arrayType: Type, out resultType: Type): bool {

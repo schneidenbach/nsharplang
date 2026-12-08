@@ -421,6 +421,8 @@ class ColumnarCodePlanExecutor {
                 il.Emit(OpCodes.Ldobj, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Stobj() {
                 il.Emit(OpCodes.Stobj, operandType)
+            } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+                il.Emit(OpCodes.Ldelema, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Newarr() {
                 il.Emit(OpCodes.Newarr, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -1011,7 +1013,7 @@ class ColumnarCodePlanExecutor {
             if opCodeValue == ColumnarCodePlanContract.Initobj() {
                 return -1
             }
-            if opCodeValue == ColumnarCodePlanContract.Ldelem() {
+            if opCodeValue == ColumnarCodePlanContract.Ldelem() || opCodeValue == ColumnarCodePlanContract.Ldelema() {
                 return -1
             }
             if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -2025,6 +2027,20 @@ class ColumnarCodePlanExecutor {
             if address.ValueKind == ColumnarCodePlanStackValueKind.UnassignedPlanLocalAddress() {
                 state.MarkPlanLocalAssigned(localIndex)
             }
+        } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+            // The address of a VALUE-TYPE element of an exact single-dimension array, typed by the
+            // element so the struct call or field address that consumes it is checked against it.
+            elementType := plan.Types[operandIndex]
+            indexValue := state.Pop()
+            if indexValue.IsAddress || !IsArrayIndex(indexValue.ValueType, indexValue.ValueKind, indexValue.LiteralKnown) {
+                throw new InvalidOperationException(schemaName + " ldelema requires an exact Int32 or literal I4 index.")
+            }
+            arrayValue := state.Pop()
+            arrayElementType := RequireSzArray(arrayValue.ValueType, arrayValue.IsAddress, schemaName)
+            if !elementType.IsValueType || elementType.IsGenericParameter || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(elementType, arrayElementType) {
+                throw new InvalidOperationException(schemaName + " ldelema type operands must be the array's exact value-type element type.")
+            }
+            state.Push(elementType, true, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Ldobj() {
             targetType := plan.Types[operandIndex]
             address := state.Pop()
@@ -2217,6 +2233,14 @@ class ColumnarCodePlanExecutor {
                 throw new InvalidOperationException(schemaName + " conv.r4 requires an exact int-promotable or Int64 scalar.")
             }
             state.Push(typeof(float), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            // conv.r.un reads only an integer slot, and only the unsigned ones mean anything else
+            // under it: a signed source would change value, so the schema admits uint and ulong.
+            value := state.Pop()
+            if value.IsAddress || value.ValueKind != ColumnarCodePlanStackValueKind.Exact() || (value.ValueType != typeof(uint) && value.ValueType != typeof(ulong)) {
+                throw new InvalidOperationException(schemaName + " conv.r.un requires an exact UInt32 or UInt64 scalar.")
+            }
+            state.Push(typeof(double), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.ConvR8() {
             value := state.Pop()
             if value.IsAddress || !CanWidenToR8(value.ValueType, value.ValueKind) {
@@ -2243,13 +2267,6 @@ class ColumnarCodePlanExecutor {
             // conv.u8 produces an int64 stack slot whose signedness is contextual, exactly like
             // ldc.i8: the consuming fragment boundary refines it to its declared long or ulong.
             state.Push(typeof(long), false, ColumnarCodePlanStackValueKind.I8Slot(), false, 0)
-        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
-            value := state.Pop()
-            if value.IsAddress || value.ValueKind != ColumnarCodePlanStackValueKind.Exact() || (value.ValueType != typeof(uint) && value.ValueType != typeof(ulong)) {
-                throw new InvalidOperationException(schemaName + " conv.r.un requires an exact UInt32 or UInt64 scalar.")
-            }
-            // conv.r.un leaves an F value; the conv.r4/conv.r8 that follows fixes its declared width.
-            state.Push(typeof(double), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Ldlen() {
             arrayValue := state.Pop()
             RequireSzArray(arrayValue.ValueType, arrayValue.IsAddress, schemaName)

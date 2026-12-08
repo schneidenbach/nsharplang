@@ -310,8 +310,8 @@ class ColumnarCodePlanContract {
     static func ConvU8(): short {
         return 110
     }
-    // conv.r.un reads an int32/int64 stack slot as UNSIGNED and produces an F value; a following
-    // conv.r4/conv.r8 narrows it to the declared float or double (C#'s uint/ulong-to-floating lowering).
+    // conv.r.un (0x76) reads an int32/int64 slot as UNSIGNED and pushes it as a floating value; a
+    // uint/ulong source goes through it before conv.r4/conv.r8, or its high bit would read as a sign.
     static func ConvRUn(): short {
         return 118
     }
@@ -523,6 +523,12 @@ class ColumnarCodePlanContract {
     // Span<T>.this[int].
     static func Stobj(): short {
         return 129
+    }
+    // ldelema (0x8F) pops an index and an array and pushes the managed ADDRESS of that element. A
+    // struct method called on an array element takes `this` as that address, so the call mutates the
+    // array's own slot rather than a copy loaded out of it.
+    static func Ldelema(): short {
+        return 143
     }
     // constrained. (0xFE 0x16) is a PREFIX, not an instruction of its own: it modifies the `callvirt`
     // that follows it so the call runs on the value a managed pointer addresses rather than on a box
@@ -1404,7 +1410,7 @@ class ColumnarCodePlan {
 
     func AppendTypeInstruction(opCodeValue: short, typeIndex: int) {
         EnsureV2Building()
-        if (opCodeValue != ColumnarCodePlanContract.Ldelem() && (!AllowsScalarOrMethodBodyInstructions() || (opCodeValue != ColumnarCodePlanContract.Ldtoken() && opCodeValue != ColumnarCodePlanContract.Box() && opCodeValue != ColumnarCodePlanContract.Castclass() && opCodeValue != ColumnarCodePlanContract.Initobj() && opCodeValue != ColumnarCodePlanContract.Ldobj() && opCodeValue != ColumnarCodePlanContract.Stobj() && opCodeValue != ColumnarCodePlanContract.Newarr() && opCodeValue != ColumnarCodePlanContract.Stelem() && opCodeValue != ColumnarCodePlanContract.Constrained())) && !(IsMethodBodySchema() && (opCodeValue == ColumnarCodePlanContract.Isinst() || opCodeValue == ColumnarCodePlanContract.UnboxAny() || opCodeValue == ColumnarCodePlanContract.Constrained() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj()))) || typeIndex < 0 || typeIndex >= TypeCount {
+        if (opCodeValue != ColumnarCodePlanContract.Ldelem() && (!AllowsScalarOrMethodBodyInstructions() || (opCodeValue != ColumnarCodePlanContract.Ldtoken() && opCodeValue != ColumnarCodePlanContract.Box() && opCodeValue != ColumnarCodePlanContract.Castclass() && opCodeValue != ColumnarCodePlanContract.Initobj() && opCodeValue != ColumnarCodePlanContract.Ldobj() && opCodeValue != ColumnarCodePlanContract.Stobj() && opCodeValue != ColumnarCodePlanContract.Ldelema() && opCodeValue != ColumnarCodePlanContract.Newarr() && opCodeValue != ColumnarCodePlanContract.Stelem() && opCodeValue != ColumnarCodePlanContract.Constrained())) && !(IsMethodBodySchema() && (opCodeValue == ColumnarCodePlanContract.Isinst() || opCodeValue == ColumnarCodePlanContract.UnboxAny() || opCodeValue == ColumnarCodePlanContract.Constrained() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj()))) || typeIndex < 0 || typeIndex >= TypeCount {
             throw new InvalidOperationException("The opcode does not use this type pool entry.")
         }
         AppendV2Row(ColumnarCodePlanContract.EmitInstructionOperation(), opCodeValue, ColumnarCodePlanContract.TypeOperand(), typeIndex)
@@ -2126,7 +2132,7 @@ class ColumnarCodePlan {
         if opCodeValue == ColumnarCodePlanContract.Br() || opCodeValue == ColumnarCodePlanContract.Brfalse() || opCodeValue == ColumnarCodePlanContract.Brtrue() {
             return operandKind == ColumnarCodePlanContract.LabelOperand() && operandIndex >= 0 && operandIndex < LabelCount
         }
-        if opCodeValue == ColumnarCodePlanContract.Ldelem() || (SchemaVersion == ColumnarCodePlanContract.ScalarSchemaVersion() && (opCodeValue == ColumnarCodePlanContract.Ldtoken() || opCodeValue == ColumnarCodePlanContract.Box() || opCodeValue == ColumnarCodePlanContract.Castclass() || opCodeValue == ColumnarCodePlanContract.Initobj() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj() || opCodeValue == ColumnarCodePlanContract.Newarr() || opCodeValue == ColumnarCodePlanContract.Stelem() || opCodeValue == ColumnarCodePlanContract.Constrained())) || (IsMethodBodySchema() && (opCodeValue == ColumnarCodePlanContract.Isinst() || opCodeValue == ColumnarCodePlanContract.UnboxAny() || opCodeValue == ColumnarCodePlanContract.Constrained() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj())) {
+        if opCodeValue == ColumnarCodePlanContract.Ldelem() || (SchemaVersion == ColumnarCodePlanContract.ScalarSchemaVersion() && (opCodeValue == ColumnarCodePlanContract.Ldtoken() || opCodeValue == ColumnarCodePlanContract.Box() || opCodeValue == ColumnarCodePlanContract.Castclass() || opCodeValue == ColumnarCodePlanContract.Initobj() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj() || opCodeValue == ColumnarCodePlanContract.Ldelema() || opCodeValue == ColumnarCodePlanContract.Newarr() || opCodeValue == ColumnarCodePlanContract.Stelem() || opCodeValue == ColumnarCodePlanContract.Constrained())) || (IsMethodBodySchema() && (opCodeValue == ColumnarCodePlanContract.Isinst() || opCodeValue == ColumnarCodePlanContract.UnboxAny() || opCodeValue == ColumnarCodePlanContract.Constrained() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj())) {
             return operandKind == ColumnarCodePlanContract.TypeOperand() && operandIndex >= 0 && operandIndex < TypeCount
         }
         return false

@@ -224,6 +224,32 @@ func ConversionFromArgumentPlan(sourceType: Type, opCodeValue: short, resultType
     return plan
 }
 
+// An UNSIGNED source read as floating: `conv.r.un` then the float/double conversion (#303).
+func ConversionUnsignedToFloatingPlan(sourceType: Type, floatingOpCode: short, resultType: Type): ColumnarCodePlan {
+    plan := new ColumnarCodePlan()
+    plan.PrepareV3()
+    root := plan.BeginFragment(-1, 1221, 0)
+    sourceIndex := plan.AddType(sourceType)
+    argument := plan.AddArgument(0, sourceIndex)
+    plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), argument)
+    plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+    plan.AppendInstructionWithoutOperand(floatingOpCode)
+    plan.CompleteFragment(root, resultType)
+    plan.CompleteV3(resultType)
+    return plan
+}
+
+test "schema v3 admits conv.r.un over an unsigned source and nothing else" {
+    assert ColumnarCodePlanContract.ConvRUn() == 118
+    assert ColumnarCodePlanContract.ConvRUn() == OpCodes.Conv_R_Un.Value
+    ColumnarCodePlanExecutor.Validate(ConversionUnsignedToFloatingPlan(typeof(uint), ColumnarCodePlanContract.ConvR8(), typeof(double)))
+    ColumnarCodePlanExecutor.Validate(ConversionUnsignedToFloatingPlan(typeof(ulong), ColumnarCodePlanContract.ConvR4(), typeof(float)))
+    // A signed source would change value under conv.r.un, so the schema refuses it.
+    assert throws InvalidOperationException {
+        ColumnarCodePlanExecutor.Validate(ConversionUnsignedToFloatingPlan(typeof(int), ColumnarCodePlanContract.ConvR8(), typeof(double)))
+    }
+}
+
 test "schema v3 admits the explicit-cast conversion opcodes over castable scalars" {
     // Narrowing/reinterpreting conversions from an Int32-slot literal.
     ColumnarCodePlanExecutor.Validate(

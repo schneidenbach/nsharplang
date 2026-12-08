@@ -4669,8 +4669,17 @@ class ColumnarDirectCallPlanner {
         receiverType := typeof(int)
         directStorage := false
         byRefParameter := false
-        if !receiverIsReference && ColumnarInstanceMemberPlanner.TryAppendAddressableValueReceiver(nodes, source, receiverNode, bindings, plan, parentFragment, expectedType) {
-            return true
+        // A VALUE-TYPE RECEIVER THAT IS A VARIABLE is called through its own address, so a mutating
+        // method changes the variable; only a receiver with no storage of its own is copied below.
+        if !receiverIsReference {
+            addressCheckpoint := plan.CreateCheckpoint()
+            storageType := typeof(int)
+            if ColumnarInstanceMemberPlanner.TryAppendValueStorageAddress(nodes, source, receiverNode, bindings, handles, plan, parentFragment, depth, out storageType) {
+                if RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(storageType, expectedType) {
+                    return true
+                }
+                plan.Rollback(addressCheckpoint)
+            }
         }
 
         if ColumnarBoundIdentifierPlanner.TryGetReceiverType(nodes, source, receiverNode, bindings, out receiverType, out directStorage, out byRefParameter) {
