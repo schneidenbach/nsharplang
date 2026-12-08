@@ -154,18 +154,6 @@ class AnalyzerInterfaceSlotImplementation {
     }
 }
 
-// The analyzer's construction bindings as a lowering reads them: by the position of the `new`
-// keyword, with only a semantic model in hand.
-class AnalyzerConstructionBindings {
-    static func TryGetAt(semanticModel: SemanticModel?, line: int, column: int, out binding: AnalyzerConstructionBinding?): bool {
-        binding = null
-        if semanticModel == null || line < 1 || column < 1 {
-            return false
-        }
-        return semanticModel.ConstructionBindings.TryGetValue((Line: line, Column: column), out binding) && binding != null
-    }
-}
-
 class AnalyzerConstructionBinding {
     ReflectedConstructor: ConstructorInfo?
     SourceConstructor: Declaration?

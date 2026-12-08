@@ -1,6 +1,7 @@
 namespace NSharpLang.Compiler.Columnar
 
 import System
+import System.IO
 import System.Reflection
 import System.Reflection.Emit
 import System.Text
@@ -26,19 +27,22 @@ import NSharpLang.Compiler
 class ColumnarAnalyzerCallSelection {
 
     // The analyzer's binding for the call whose columnar node is `callNode`. The analyzer keys a call
-    // by its `(` token, and the columnar call node's span is its callee's, so the parenthesis is
-    // found by scanning forward from the callee over trivia and a balanced type-argument list.
-    // `sourceOffset` is where `nodes`' spans start in the file `source` belongs to: zero for a
-    // whole-file table.
+    // by its `(` token. The columnar parser anchors `nodes.ValueStart(callNode)` directly at `(`; if
+    // a synthetic or hand-built node does not carry that anchor, scan forward from the callee over
+    // trivia and a balanced type-argument list. `sourceOffset` is where `nodes`' spans start in
+    // `fileSource`: zero for a whole-file table.
     static func TryGetInvocationBinding(semanticModel: SemanticModel?, nodes: ColumnarNodeTable, source: string, sourceOffset: int, fileSource: string, callNode: int, out binding: AnalyzerInvocationBinding?): bool {
         binding = null
         if semanticModel == null || nodes == null || source == null || fileSource == null || callNode < 0 || callNode >= nodes.Kinds.Length || nodes.ChildCount(callNode) < 1 {
             return false
         }
 
-        callee := nodes.Child(callNode, 0)
-        calleeEnd := nodes.SpanStart(callee) + nodes.SpanLength(callee)
-        parenthesis := FindArgumentListStart(source, calleeEnd)
+        parenthesis := CallOpenParenOffset(nodes, source, callNode)
+        if parenthesis < 0 {
+            callee := nodes.Child(callNode, 0)
+            calleeEnd := nodes.SpanStart(callee) + nodes.SpanLength(callee)
+            parenthesis = FindArgumentListStart(source, calleeEnd)
+        }
         if parenthesis < 0 {
             return false
         }
@@ -48,11 +52,76 @@ class ColumnarAnalyzerCallSelection {
         line: int = position.Line
         column: int = position.Column
         selected: AnalyzerInvocationBinding? = null
-        if AnalyzerInvocationBindings.TryGetAt(semanticModel, line, column, out selected) {
+        if semanticModel.TryGetInvocationBindingAt(line, column, out selected) {
             binding = selected
             return true
         }
         return false
+    }
+
+    // Both parsers anchor an invocation at its opening parenthesis.
+    static func CallOpenParenOffset(nodes: ColumnarNodeTable, source: string, callIdx: int): int {
+        offset := nodes.ValueStart(callIdx)
+        if offset < 0 || offset >= source.Length || source[offset] != '(' {
+            return -1
+        }
+        return offset
+    }
+
+    // The reflected method the analyzer bound the call at `callIdx` to when its name matches and
+    // its arguments are positional (including a `params` tail; for a reduced extension, the receiver
+    // fills parameter 0).
+    static func TryGetBoundReflectedMethod(model: SemanticModel?, nodes: ColumnarNodeTable, source: string, callIdx: int, memberName: string, out method: MethodInfo?, out isExtension: bool): bool {
+        method = null
+        isExtension = false
+        let binding: AnalyzerInvocationBinding? = null
+        if !TryGetInvocationBinding(model, nodes, source, 0, source, callIdx, out binding) || binding == null {
+            return false
+        }
+
+        reflected := binding.ReflectedMethod
+        if reflected == null || reflected.Name != memberName {
+            return false
+        }
+
+        if binding.IsExtension {
+            if !IsPositional(binding.ParameterIndexByArgument, 0) && !IsPositional(binding.ParameterIndexByArgument, 1) {
+                return false
+            }
+        } else if !IsPositional(binding.ParameterIndexByArgument, 0) {
+            return false
+        }
+
+        method = reflected
+        isExtension = binding.IsExtension
+        return true
+    }
+
+    // Arguments written in parameter order, permitting a `params` tail that packs trailing arguments
+    // into one parameter slot.
+    static func IsPositional(parameterIndexByArgument: int[]?, offset: int): bool {
+        if parameterIndexByArgument == null {
+            return true
+        }
+
+        tailSlot := -1
+        index := 0
+        while index < parameterIndexByArgument.Length {
+            placed := parameterIndexByArgument[index]
+            if placed >= 0 && placed != index + offset {
+                if tailSlot < 0 && placed < index + offset && index > 0 && parameterIndexByArgument[index - 1] == placed {
+                    tailSlot = placed
+                } else if placed != tailSlot {
+                    return false
+                }
+            } else if placed >= 0 && tailSlot >= 0 {
+                return false
+            }
+
+            index = index + 1
+        }
+
+        return true
     }
 
     // The analyzer's binding for the `new` expression whose columnar node is `newNode`, keyed by the
@@ -68,7 +137,7 @@ class ColumnarAnalyzerCallSelection {
         line: int = position.Line
         column: int = position.Column
         selected: AnalyzerConstructionBinding? = null
-        if AnalyzerConstructionBindings.TryGetAt(semanticModel, line, column, out selected) {
+        if semanticModel.TryGetConstructionBindingAt(line, column, out selected) {
             binding = selected
             return true
         }
@@ -168,36 +237,59 @@ class ColumnarAnalyzerCallSelection {
     // declaration's own type parameters. A closed instantiation and its open definition are the
     // same declaration, which is what lets a candidate the lowering has not closed yet be matched.
     static func IsSameDeclaration(candidate: MethodInfo?, selected: MethodInfo?): bool {
-        if candidate == null || selected == null {
+        left := DeclarationKey(candidate)
+        if left == null {
             return false
         }
 
-        return DeclarationKey(candidate) == DeclarationKey(selected)
+        right := DeclarationKey(selected)
+        return right != null && left == right
     }
 
-    static func DeclarationKey(method: MethodInfo): string {
-        definition := DeclarationOf(method)
-        builder := new StringBuilder()
-        declaringType := definition.DeclaringType
-        if declaringType != null {
-            builder.Append(TypeKey(GenericDefinitionOf(declaringType)))
+    // THE DECLARATION A METHOD HANDLE NAMES, as text that is equal across load contexts
+    // (`Declaring.Type.FullName::Name`arity(param, param)`). Null when the handle cannot be read
+    // (for example a builder-bound instantiation that answers no metadata queries).
+    static func DeclarationKey(method: MethodInfo?): string? {
+        if method == null {
+            return null
         }
-        builder.Append("::")
-        builder.Append(definition.Name)
-        builder.Append("`")
-        builder.Append(definition.IsGenericMethod ? definition.GetGenericArguments().Length : 0)
-        builder.Append("(")
-        parameters := definition.GetParameters()
-        index := 0
-        while index < parameters.Length {
-            if index > 0 {
-                builder.Append(",")
+
+        try {
+            definition := DeclarationOf(method)
+            declaringType := definition.DeclaringType
+            if declaringType == null {
+                return null
             }
-            builder.Append(TypeKey(parameters[index].ParameterType))
-            index += 1
+
+            builder := new StringBuilder()
+            builder.Append(TypeKey(GenericDefinitionOf(declaringType)))
+            builder.Append("::")
+            builder.Append(definition.Name)
+            builder.Append("`")
+            builder.Append(definition.IsGenericMethod ? definition.GetGenericArguments().Length : 0)
+            builder.Append("(")
+            parameters := definition.GetParameters()
+            index := 0
+            while index < parameters.Length {
+                if index > 0 {
+                    builder.Append(",")
+                }
+                builder.Append(TypeKey(parameters[index].ParameterType))
+                index += 1
+            }
+            builder.Append(")")
+            return builder.ToString()
+        } catch ex: NotSupportedException {
+            return null
+        } catch ex: NotImplementedException {
+            return null
+        } catch ex: InvalidOperationException {
+            return null
+        } catch ex: ArgumentException {
+            return null
+        } catch ex: TypeLoadException {
+            return null
         }
-        builder.Append(")")
-        return builder.ToString()
     }
 
     // The method as declared: a closed generic method answers its generic method definition, and a
@@ -256,10 +348,10 @@ class ColumnarAnalyzerCallSelection {
             }
             if type.IsArray {
                 rank := type.GetArrayRank()
-                if rank == 1 && type.Name.EndsWith("[]") {
+                if rank == 1 && ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(type) {
                     return TypeKey(element) + "[]"
                 }
-                return TypeKey(element) + "[" + rank.ToString() + "]"
+                return TypeKey(element) + "[" + new string(',', rank - 1) + "]"
             }
         }
         if type.IsGenericType && !type.IsGenericTypeDefinition {
@@ -454,5 +546,147 @@ class ColumnarAnalyzerCallSelection {
         }
 
         return types[argumentIndex]
+    }
+
+    // THE ANALYZER'S TYPE ARGUMENTS, APPLIED TO THE EMITTER'S DECLARATION. Only shared-framework
+    // types are carried across by assembly-qualified identity; application references stay with
+    // the emitter's own resolution.
+    static func TryCloseLikeAnalyzer(analyzerMethod: MethodInfo?, runtimeDefinition: MethodInfo?, out closed: MethodInfo?): bool {
+        closed = null
+        if analyzerMethod == null || runtimeDefinition == null || !runtimeDefinition.IsGenericMethodDefinition || !analyzerMethod.IsGenericMethod || analyzerMethod.IsGenericMethodDefinition {
+            return false
+        }
+
+        analyzerArguments := analyzerMethod.GetGenericArguments()
+        if analyzerArguments.Length != runtimeDefinition.GetGenericArguments().Length {
+            return false
+        }
+
+        runtimeArguments := new Type[](analyzerArguments.Length)
+        index := 0
+        while index < analyzerArguments.Length {
+            let mapped: Type? = null
+            if !TryGetFrameworkRuntimeType(analyzerArguments[index], out mapped) || mapped == null {
+                return false
+            }
+
+            runtimeArguments[index] = mapped
+            index = index + 1
+        }
+
+        let made: MethodInfo? = null
+        try {
+            made = runtimeDefinition.MakeGenericMethod(runtimeArguments)
+        } catch ex: ArgumentException {
+            made = null
+        }
+
+        closed = made
+        return made != null
+    }
+
+    private static func TryGetFrameworkRuntimeType(shape: Type, out runtimeType: Type?): bool {
+        runtimeType = null
+        if shape == null || shape.IsGenericParameter || shape.IsPointer || shape.IsByRef {
+            return false
+        }
+
+        if shape.IsArray {
+            let element: Type? = null
+            if !TryGetFrameworkRuntimeType(RequiredElement(shape), out element) || element == null {
+                return false
+            }
+
+            if ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(shape) {
+                runtimeType = element.MakeArrayType()
+            } else {
+                runtimeType = element.MakeArrayType(shape.GetArrayRank())
+            }
+
+            return true
+        }
+
+        if shape.IsGenericType && !shape.IsGenericTypeDefinition {
+            let definition: Type? = null
+            if !TryGetFrameworkRuntimeType(shape.GetGenericTypeDefinition(), out definition) || definition == null {
+                return false
+            }
+
+            arguments := shape.GetGenericArguments()
+            runtimeArguments := new Type[](arguments.Length)
+            index := 0
+            while index < arguments.Length {
+                let argument: Type? = null
+                if !TryGetFrameworkRuntimeType(arguments[index], out argument) || argument == null {
+                    return false
+                }
+
+                runtimeArguments[index] = argument
+                index = index + 1
+            }
+
+            runtimeType = definition.MakeGenericType(runtimeArguments)
+            return true
+        }
+
+        qualifiedName := shape.AssemblyQualifiedName
+        if qualifiedName == null {
+            return false
+        }
+
+        let resolved: Type? = null
+        try {
+            resolved = Type.GetType(qualifiedName, false)
+        } catch ex: IOException {
+            resolved = null
+        } catch ex: BadImageFormatException {
+            resolved = null
+        }
+
+        if resolved == null || !IsSharedFrameworkAssembly(resolved.Assembly) {
+            return false
+        }
+
+        runtimeType = resolved
+        return true
+    }
+
+    private static func IsSharedFrameworkAssembly(assembly: Assembly): bool {
+        location := assembly.Location
+        coreLocation := typeof(object).Assembly.Location
+        if location == null || location.Length == 0 || coreLocation == null || coreLocation.Length == 0 {
+            return false
+        }
+
+        return String.Equals(System.IO.Path.GetDirectoryName(location), System.IO.Path.GetDirectoryName(coreLocation), StringComparison.Ordinal)
+    }
+
+    private static func RequiredElement(shape: Type): Type {
+        element := shape.GetElementType()
+        if element == null {
+            throw new InvalidOperationException("An array, pointer or by-ref type has no element type.")
+        }
+
+        return element
+    }
+}
+
+// THE ANALYZER'S CHOICE, FOUND ON THE EMITTER'S OWN TYPES AND NOT YET WRITTEN.
+//
+// Choosing and writing are two steps so that preflight can ask for the result type before any
+// instruction exists. Exactly one of `Ordinary` and `Contextual` is set.
+class ColumnarAnalyzerBoundCallSelection {
+    Ordinary: ColumnarOrdinaryRuntimeDirectCallSelection?
+    Contextual: ColumnarExtensionMethodCandidate?
+    IsExtension: bool
+    IsStatic: bool
+    ReturnType: Type
+
+    constructor(ordinary: ColumnarOrdinaryRuntimeDirectCallSelection?, contextual: ColumnarExtensionMethodCandidate?, isExtension: bool, isStatic: bool, returnType: Type) {
+        Ordinary = ordinary
+        Contextual = contextual
+        IsExtension = isExtension
+        IsStatic = isStatic
+        ReturnType = returnType
     }
 }

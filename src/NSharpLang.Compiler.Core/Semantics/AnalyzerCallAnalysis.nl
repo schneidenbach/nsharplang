@@ -102,18 +102,6 @@ class AnalyzerInvocationBinding {
     }
 }
 
-// The analyzer's invocation bindings as a lowering reads them: by the position of a call's `(`,
-// with only a semantic model in hand.
-class AnalyzerInvocationBindings {
-    static func TryGetAt(semanticModel: SemanticModel?, line: int, column: int, out binding: AnalyzerInvocationBinding?): bool {
-        binding = null
-        if semanticModel == null || line < 1 || column < 1 {
-            return false
-        }
-        return semanticModel.InvocationBindings.TryGetValue((Line: line, Column: column), out binding) && binding != null
-    }
-}
-
 // THE CALL WALK'S WHOLE STATE, SUSPENDED BETWEEN TWO STEPS.
 //
 // `Phase` is the walk's program counter and `Pending` names the answer it is waiting for. Everything

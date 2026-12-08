@@ -4555,7 +4555,7 @@ sealed class ColumnarIlEmitter {
     // The analyzer has already answered the question all of them ask (C# §12.6.4, over the same
     // candidates, with every argument typed), and recorded the answer in the file's semantic model. This
     // door reads that answer back, finds the SAME declaration on the emitter's own owner type (the two
-    // sides do not share type objects; see `ColumnarAnalyzerBoundCallFacts.DeclarationKey`), and writes
+    // sides do not share type objects; see `ColumnarAnalyzerCallSelection.DeclarationKey`), and writes
     // the call: each argument emitted against its declared parameter type — which is what shapes a
     // lambda or a target-typed literal — then `call`, `callvirt`, or `constrained. callvirt` for a member
     // a value type inherits.
@@ -4590,10 +4590,10 @@ sealed class ColumnarIlEmitter {
         }
         let analyzerMethod: System.Reflection.MethodInfo? = null
         let analyzerExtension: bool = false
-        if (!ColumnarAnalyzerBoundCallFacts.TryGetBoundReflectedMethod(_context.SemanticModelForCurrentFile(), _nodes, _source, callIdx, member, out analyzerMethod, out analyzerExtension) || analyzerMethod == null) {
+        if (!ColumnarAnalyzerCallSelection.TryGetBoundReflectedMethod(_context.SemanticModelForCurrentFile(), _nodes, _source, callIdx, member, out analyzerMethod, out analyzerExtension) || analyzerMethod == null) {
             return false
         }
-        key := ColumnarAnalyzerBoundCallFacts.DeclarationKey(analyzerMethod)
+        key := ColumnarAnalyzerCallSelection.DeclarationKey(analyzerMethod)
         if (key == null) {
             return false
         }
@@ -4636,7 +4636,7 @@ sealed class ColumnarIlEmitter {
         }
         let matched: System.Reflection.MethodInfo? = null
         for candidate in candidates {
-            if (candidate == null || candidate.Name != member || candidate.IsStatic != expectedStatic || ColumnarAnalyzerBoundCallFacts.DeclarationKey(candidate) != key) {
+            if (candidate == null || candidate.Name != member || candidate.IsStatic != expectedStatic || ColumnarAnalyzerCallSelection.DeclarationKey(candidate) != key) {
                 continue
             }
             if (matched != null && !Object.ReferenceEquals(matched, candidate)) {
@@ -4659,7 +4659,7 @@ sealed class ColumnarIlEmitter {
             // `Run` overloads accept) leaves inference with nothing to fix a type parameter from; the
             // analyzer's closed binding names CLR types, and they are carried across when they can be.
             let analyzerClosed: System.Reflection.MethodInfo? = null
-            if (builderBound || !ColumnarAnalyzerBoundCallFacts.TryCloseLikeAnalyzer(analyzerMethod, selectedMethod, out analyzerClosed) || analyzerClosed == null) {
+            if (builderBound || !ColumnarAnalyzerCallSelection.TryCloseLikeAnalyzer(analyzerMethod, selectedMethod, out analyzerClosed) || analyzerClosed == null) {
                 return false
             }
             selectedMethod = analyzerClosed
@@ -4991,7 +4991,7 @@ sealed class ColumnarIlEmitter {
         let chosen: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
         let declared: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate? = null
         for extensionCandidate in scope.ExtensionCandidates(member) {
-            if (extensionCandidate == null || ColumnarAnalyzerBoundCallFacts.DeclarationKey(extensionCandidate.Method) != key) {
+            if (extensionCandidate == null || ColumnarAnalyzerCallSelection.DeclarationKey(extensionCandidate.Method) != key) {
                 continue
             }
             declared = extensionCandidate
@@ -5007,7 +5007,7 @@ sealed class ColumnarIlEmitter {
         if (chosen == null || !TryRunContextualInference(callIdx, chosen, argCount) || !ColumnarContextualExtensionInference.TryClose(chosen, out closed) || closed == null) {
             // As for a generic member: the analyzer's closed binding, carried across.
             let analyzerClosed: System.Reflection.MethodInfo? = null
-            if (declared == null || !ColumnarAnalyzerBoundCallFacts.TryCloseLikeAnalyzer(analyzerMethod, declared.Method, out analyzerClosed) || analyzerClosed == null) {
+            if (declared == null || !ColumnarAnalyzerCallSelection.TryCloseLikeAnalyzer(analyzerMethod, declared.Method, out analyzerClosed) || analyzerClosed == null) {
                 return false
             }
             closedMethod := analyzerClosed
@@ -5044,7 +5044,7 @@ sealed class ColumnarIlEmitter {
         }
         let chosen: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
         for contextualBinding in ContextualDirectBindings(lookupType, member, argCount, expectedStatic) {
-            if (contextualBinding != null && ColumnarAnalyzerBoundCallFacts.DeclarationKey(contextualBinding.Candidate.Method) == key) {
+            if (contextualBinding != null && ColumnarAnalyzerCallSelection.DeclarationKey(contextualBinding.Candidate.Method) == key) {
                 chosen = contextualBinding
             }
         }
