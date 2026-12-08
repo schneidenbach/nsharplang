@@ -21,6 +21,7 @@ fi
 echo "Publishing N# playground WASM host..."
 dotnet build "$CLI_PROJECT" -c Debug -v q
 dotnet "$CLI_DLL" build --project "$PLAYGROUND_PROJECT" --release --emit-reference-assembly
+mkdir -p "$PLAYGROUND_PROJECT/obj/Release/net10.0"
 cp "$PLAYGROUND_PROJECT/bin/Release/net10.0/NSharpLang.Playground.dll" "$PLAYGROUND_PROJECT/obj/Release/net10.0/NSharpLang.Playground.dll"
 for reference_directory in "$REPO_ROOT"/src/*/bin/Release/net10.0/nsharpref; do
     if [ ! -d "$reference_directory" ]; then
