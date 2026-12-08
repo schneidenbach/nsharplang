@@ -96,7 +96,7 @@ class StatementKernelProbe {
 
     constructor(source: string) {
         Source = source
-        capacity := source.Length + 8
+        capacity := 3 * (source.Length + 1) + 8
         rawKinds := new int[](capacity)
         rawStarts := new int[](capacity)
         rawLengths := new int[](capacity)

@@ -99,8 +99,27 @@ sealed class ColumnarProgramInputBuilder {
     }
 
     // Parse one interpolation hole with the same expression kernels as a source body. The caller
-    // supplies the enclosing table separately so it can inherit the live binding context.
+    // supplies the enclosing table separately so it can inherit the live binding context. The hole is
+    // the owner of its parse: a parse that exhausts its scratch grows the scale and runs again (see
+    // `ColumnarScratch`).
     static func TryBuildExpressionNodeTable(source: string, out nodes: ColumnarNodeTable, out root: int): bool {
+        nodes = null
+        root = -1
+        openedScale := ColumnarScratch.OpenGrowthScope()
+        try {
+            while true {
+                try {
+                    return TryBuildExpressionNodeTableOnce(source, out nodes, out root)
+                } catch exhausted: ColumnarScratchExhaustedException {
+                    ColumnarScratch.Grow()
+                }
+            }
+        } finally {
+            ColumnarScratch.CloseGrowthScope(openedScale)
+        }
+    }
+
+    private static func TryBuildExpressionNodeTableOnce(source: string, out nodes: ColumnarNodeTable, out root: int): bool {
         nodes = null
         root = -1
         if source == null || source.Length == 0 {
@@ -168,8 +187,8 @@ sealed class ColumnarProgramInputBuilder {
             copyIndex = copyIndex + 1
         }
 
-        nodeCapacity := Math.Max(expressionTokenCount * 4 + 4, 8)
-        childCapacity := Math.Max(nodeCapacity * 4, 16)
+        nodeCapacity := ColumnarScratch.Capacity(Math.Max(expressionTokenCount * 4 + 4, 8))
+        childCapacity := ColumnarScratch.Capacity(Math.Max(expressionTokenCount * 16 + 16, 16))
         nodeKinds := new int[](nodeCapacity)
         valueStarts := new int[](nodeCapacity)
         valueLengths := new int[](nodeCapacity)
@@ -214,27 +233,50 @@ sealed class ColumnarProgramInputBuilder {
         return true
     }
 
+    // ONE SOURCE FILE'S PROGRAM INPUT, AND THE OWNER OF ITS PARSE'S SCRATCH. Every column the
+    // declaration kernels write is sized from an estimate (`ColumnarScratch`); when a parse exhausts
+    // one, the declines that attempt recorded are dropped, the growth scale doubles and the file is
+    // parsed again from its first token, so a program the analyzer accepted is never refused, or
+    // crashed, by the size of a table.
     private static func TryBuild(source: string, out program: ColumnarProgramInput): bool {
         program = null
         // One source file read by the columnar IL pipeline (CompilerWorkCounters, `--stats`).
         CompilerWorkCounters.Shared.CountEmitParse()
+        declineMark := ColumnarDeclineTrace.Mark()
+        openedScale := ColumnarScratch.OpenGrowthScope()
+        try {
+            while true {
+                try {
+                    return TryBuildOnce(source, out program)
+                } catch exhausted: ColumnarScratchExhaustedException {
+                    ColumnarDeclineTrace.RollbackTo(declineMark)
+                    ColumnarScratch.Grow()
+                }
+            }
+        } finally {
+            ColumnarScratch.CloseGrowthScope(openedScale)
+        }
+    }
+
+    private static func TryBuildOnce(source: string, out program: ColumnarProgramInput): bool {
+        program = null
         tokens: ColumnarTokenizedSource = null
         if !TryTokenizeColumnarSource(source, out tokens) {
             return Decline(ColumnarParseDeclines.Tokenize, -1, 0, "")
         }
 
         n := tokens.Count
-        funcIndices := new int[](n + 1)
-        funcAsyncFlags := new int[](n + 1)
-        funcGeneratorFlags := new int[](n + 1)
-        enumIndices := new int[](n + 1)
-        unionIndices := new int[](n + 1)
-        interfaceIndices := new int[](n + 1)
-        structIndices := new int[](n + 1)
-        structReferenceFlags := new int[](n + 1)
-        structRecordFlags := new int[](n + 1)
-        structVisibilityFlags := new int[](n + 1)
-        structEnclosingTypeNames := new string[](n + 1)
+        funcIndices := new int[](ColumnarScratch.Capacity(n + 1))
+        funcAsyncFlags := new int[](ColumnarScratch.Capacity(n + 1))
+        funcGeneratorFlags := new int[](ColumnarScratch.Capacity(n + 1))
+        enumIndices := new int[](ColumnarScratch.Capacity(n + 1))
+        unionIndices := new int[](ColumnarScratch.Capacity(n + 1))
+        interfaceIndices := new int[](ColumnarScratch.Capacity(n + 1))
+        structIndices := new int[](ColumnarScratch.Capacity(n + 1))
+        structReferenceFlags := new int[](ColumnarScratch.Capacity(n + 1))
+        structRecordFlags := new int[](ColumnarScratch.Capacity(n + 1))
+        structVisibilityFlags := new int[](ColumnarScratch.Capacity(n + 1))
+        structEnclosingTypeNames := new string[](ColumnarScratch.Capacity(n + 1))
         declarationResult := new int[](6)
         declarationRowCount := ColumnarProgramDeclarationIndicesInto(
             source,
@@ -631,11 +673,11 @@ sealed class ColumnarProgramInputBuilder {
     // one `Value` field and one synthesized primary-constructor initializer.
     private static func TryGetColumnarNewtypeInputs(source: string, tokens: ColumnarTokenizedSource, structs: List<ColumnarStructInput>): bool {
         n := tokens.Count
-        indices := new int[](n + 1)
-        nameStarts := new int[](n + 1)
-        nameLengths := new int[](n + 1)
-        typeStarts := new int[](n + 1)
-        typeLengths := new int[](n + 1)
+        indices := new int[](ColumnarScratch.Capacity(n + 1))
+        nameStarts := new int[](ColumnarScratch.Capacity(n + 1))
+        nameLengths := new int[](ColumnarScratch.Capacity(n + 1))
+        typeStarts := new int[](ColumnarScratch.Capacity(n + 1))
+        typeLengths := new int[](ColumnarScratch.Capacity(n + 1))
         scan := new int[](1)
         newtypeCount := TopLevelColumnarNewtypeDeclarationIndicesInto(
             source,
@@ -745,7 +787,7 @@ sealed class ColumnarProgramInputBuilder {
         cv := tokens.ValueLengths
         n := tokens.Count
 
-        testIndices := new int[](n + 1)
+        testIndices := new int[](ColumnarScratch.Capacity(n + 1))
         testScan := new int[](1)
         testCount := TopLevelColumnarTestDeclarationIndicesInto(source, ck, cs, cv, n, testIndices, testScan)
         if testCount < 0 {

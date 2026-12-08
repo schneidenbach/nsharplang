@@ -35879,8 +35879,26 @@ sealed class ColumnarIlEmitter {
     }
 
     // `offset` places the parsed nodes at the hole's position in the source that holds it (0 when the
-    // hole text is the whole source).
+    // hole text is the whole source). The hole is the owner of its parse's scratch: a parse that
+    // exhausts a column grows the scale and runs again (see `ColumnarScratch`).
     private static func TryParseInterpolationExpressionHole(text: string, offset: int, out nodes: ColumnarNodeTable, out root: int): bool {
+        nodes = null
+        root = -1
+        openedScale := ColumnarScratch.OpenGrowthScope()
+        try {
+            while true {
+                try {
+                    return TryParseInterpolationExpressionHoleOnce(text, offset, out nodes, out root)
+                } catch exhausted: ColumnarScratchExhaustedException {
+                    ColumnarScratch.Grow()
+                }
+            }
+        } finally {
+            ColumnarScratch.CloseGrowthScope(openedScale)
+        }
+    }
+
+    private static func TryParseInterpolationExpressionHoleOnce(text: string, offset: int, out nodes: ColumnarNodeTable, out root: int): bool {
         nodes = null
         root = -1
         if (string.IsNullOrWhiteSpace(text)) {
@@ -35910,8 +35928,8 @@ sealed class ColumnarIlEmitter {
             return false
         }
 
-        nodeCapacity := capacity
-        childCapacity := Math.Max(capacity * 4, 32)
+        nodeCapacity := ColumnarScratch.Capacity(capacity)
+        childCapacity := ColumnarScratch.Capacity(Math.Max(capacity * 4, 32))
         nodeKinds := new int[nodeCapacity]
         valueStarts := new int[nodeCapacity]
         valueLengths := new int[nodeCapacity]

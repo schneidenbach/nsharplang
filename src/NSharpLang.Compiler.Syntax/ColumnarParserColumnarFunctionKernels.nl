@@ -432,60 +432,59 @@ func EmitColumnarPrimaryConstructorAssignmentNode(body: ColumnarConstructorBodyT
         return -1
     }
 
-    if nodeCursor + 4 > body.NodeKinds.Length || childCursor + 3 > body.ChildIndices.Length {
-        return -1
-    }
+    ColumnarScratch.Require(body.NodeKinds, nodeCursor + 4)
+    ColumnarScratch.Require(body.ChildIndices, childCursor + 3)
 
     targetNode := nodeCursor
-    body.NodeKinds[targetNode] = 6
-    body.ValueStarts[targetNode] = fieldStart
-    body.ValueLengths[targetNode] = fieldLength
-    body.ChildStart[targetNode] = -1
-    body.ChildCount[targetNode] = 0
-    body.SpanStarts[targetNode] = fieldStart
-    body.SpanLengths[targetNode] = fieldLength
+    ColumnarScratch.Write(body.NodeKinds, targetNode, 6)
+    ColumnarScratch.Write(body.ValueStarts, targetNode, fieldStart)
+    ColumnarScratch.Write(body.ValueLengths, targetNode, fieldLength)
+    ColumnarScratch.Write(body.ChildStart, targetNode, -1)
+    ColumnarScratch.Write(body.ChildCount, targetNode, 0)
+    ColumnarScratch.Write(body.SpanStarts, targetNode, fieldStart)
+    ColumnarScratch.Write(body.SpanLengths, targetNode, fieldLength)
     nodeCursor = nodeCursor + 1
 
     valueNode := nodeCursor
-    body.NodeKinds[valueNode] = valueKind
-    body.ValueStarts[valueNode] = valueStart
-    body.ValueLengths[valueNode] = valueLength
-    body.ChildStart[valueNode] = -1
-    body.ChildCount[valueNode] = 0
-    body.SpanStarts[valueNode] = valueStart
-    body.SpanLengths[valueNode] = valueLength
+    ColumnarScratch.Write(body.NodeKinds, valueNode, valueKind)
+    ColumnarScratch.Write(body.ValueStarts, valueNode, valueStart)
+    ColumnarScratch.Write(body.ValueLengths, valueNode, valueLength)
+    ColumnarScratch.Write(body.ChildStart, valueNode, -1)
+    ColumnarScratch.Write(body.ChildCount, valueNode, 0)
+    ColumnarScratch.Write(body.SpanStarts, valueNode, valueStart)
+    ColumnarScratch.Write(body.SpanLengths, valueNode, valueLength)
     nodeCursor = nodeCursor + 1
 
     assignmentNode := nodeCursor
-    body.NodeKinds[assignmentNode] = 14
-    body.ValueStarts[assignmentNode] = eqStart
-    body.ValueLengths[assignmentNode] = eqLength
-    body.ChildStart[assignmentNode] = childCursor
-    body.ChildCount[assignmentNode] = 2
-    body.ChildIndices[childCursor] = targetNode
-    body.ChildIndices[childCursor + 1] = valueNode
-    body.SpanStarts[assignmentNode] = fieldStart
+    ColumnarScratch.Write(body.NodeKinds, assignmentNode, 14)
+    ColumnarScratch.Write(body.ValueStarts, assignmentNode, eqStart)
+    ColumnarScratch.Write(body.ValueLengths, assignmentNode, eqLength)
+    ColumnarScratch.Write(body.ChildStart, assignmentNode, childCursor)
+    ColumnarScratch.Write(body.ChildCount, assignmentNode, 2)
+    ColumnarScratch.Write(body.ChildIndices, childCursor, targetNode)
+    ColumnarScratch.Write(body.ChildIndices, childCursor + 1, valueNode)
+    ColumnarScratch.Write(body.SpanStarts, assignmentNode, fieldStart)
     if valueStart >= 0 {
-        body.SpanLengths[assignmentNode] = valueStart + valueLength - fieldStart
+        ColumnarScratch.Write(body.SpanLengths, assignmentNode, valueStart + valueLength - fieldStart)
     } else {
-        body.SpanLengths[assignmentNode] = fieldLength
+        ColumnarScratch.Write(body.SpanLengths, assignmentNode, fieldLength)
     }
 
     childCursor = childCursor + 2
     nodeCursor = nodeCursor + 1
 
     statementNode := nodeCursor
-    body.NodeKinds[statementNode] = 23
-    body.ValueStarts[statementNode] = -1
-    body.ValueLengths[statementNode] = 0
-    body.ChildStart[statementNode] = childCursor
-    body.ChildCount[statementNode] = 1
-    body.ChildIndices[childCursor] = assignmentNode
-    body.SpanStarts[statementNode] = fieldStart
+    ColumnarScratch.Write(body.NodeKinds, statementNode, 23)
+    ColumnarScratch.Write(body.ValueStarts, statementNode, -1)
+    ColumnarScratch.Write(body.ValueLengths, statementNode, 0)
+    ColumnarScratch.Write(body.ChildStart, statementNode, childCursor)
+    ColumnarScratch.Write(body.ChildCount, statementNode, 1)
+    ColumnarScratch.Write(body.ChildIndices, childCursor, assignmentNode)
+    ColumnarScratch.Write(body.SpanStarts, statementNode, fieldStart)
     if valueStart >= 0 {
-        body.SpanLengths[statementNode] = valueStart + valueLength - fieldStart
+        ColumnarScratch.Write(body.SpanLengths, statementNode, valueStart + valueLength - fieldStart)
     } else {
-        body.SpanLengths[statementNode] = fieldLength
+        ColumnarScratch.Write(body.SpanLengths, statementNode, fieldLength)
     }
 
     childCursor = childCursor + 1
@@ -501,42 +500,44 @@ func EmitColumnarPrimaryConstructorAssignmentRootNode(body: ColumnarConstructorB
         return -1
     }
 
-    if valueRoot < 0 || valueRoot >= nodeCursor || nodeCursor + 3 > body.NodeKinds.Length || childCursor + 3 > body.ChildIndices.Length {
+    ColumnarScratch.Require(body.NodeKinds, nodeCursor + 3)
+    ColumnarScratch.Require(body.ChildIndices, childCursor + 3)
+    if valueRoot < 0 || valueRoot >= nodeCursor {
         return -1
     }
 
     targetNode := nodeCursor
-    body.NodeKinds[targetNode] = 6
-    body.ValueStarts[targetNode] = fieldStart
-    body.ValueLengths[targetNode] = fieldLength
-    body.ChildStart[targetNode] = -1
-    body.ChildCount[targetNode] = 0
-    body.SpanStarts[targetNode] = fieldStart
-    body.SpanLengths[targetNode] = fieldLength
+    ColumnarScratch.Write(body.NodeKinds, targetNode, 6)
+    ColumnarScratch.Write(body.ValueStarts, targetNode, fieldStart)
+    ColumnarScratch.Write(body.ValueLengths, targetNode, fieldLength)
+    ColumnarScratch.Write(body.ChildStart, targetNode, -1)
+    ColumnarScratch.Write(body.ChildCount, targetNode, 0)
+    ColumnarScratch.Write(body.SpanStarts, targetNode, fieldStart)
+    ColumnarScratch.Write(body.SpanLengths, targetNode, fieldLength)
     nodeCursor = nodeCursor + 1
 
     assignmentNode := nodeCursor
-    body.NodeKinds[assignmentNode] = 14
-    body.ValueStarts[assignmentNode] = eqStart
-    body.ValueLengths[assignmentNode] = eqLength
-    body.ChildStart[assignmentNode] = childCursor
-    body.ChildCount[assignmentNode] = 2
-    body.ChildIndices[childCursor] = targetNode
-    body.ChildIndices[childCursor + 1] = valueRoot
-    body.SpanStarts[assignmentNode] = fieldStart
-    body.SpanLengths[assignmentNode] = body.SpanStarts[valueRoot] + body.SpanLengths[valueRoot] - fieldStart
+    ColumnarScratch.Write(body.NodeKinds, assignmentNode, 14)
+    ColumnarScratch.Write(body.ValueStarts, assignmentNode, eqStart)
+    ColumnarScratch.Write(body.ValueLengths, assignmentNode, eqLength)
+    ColumnarScratch.Write(body.ChildStart, assignmentNode, childCursor)
+    ColumnarScratch.Write(body.ChildCount, assignmentNode, 2)
+    ColumnarScratch.Write(body.ChildIndices, childCursor, targetNode)
+    ColumnarScratch.Write(body.ChildIndices, childCursor + 1, valueRoot)
+    ColumnarScratch.Write(body.SpanStarts, assignmentNode, fieldStart)
+    ColumnarScratch.Write(body.SpanLengths, assignmentNode, body.SpanStarts[valueRoot] + body.SpanLengths[valueRoot] - fieldStart)
     childCursor = childCursor + 2
     nodeCursor = nodeCursor + 1
 
     statementNode := nodeCursor
-    body.NodeKinds[statementNode] = 23
-    body.ValueStarts[statementNode] = -1
-    body.ValueLengths[statementNode] = 0
-    body.ChildStart[statementNode] = childCursor
-    body.ChildCount[statementNode] = 1
-    body.ChildIndices[childCursor] = assignmentNode
-    body.SpanStarts[statementNode] = fieldStart
-    body.SpanLengths[statementNode] = body.SpanStarts[valueRoot] + body.SpanLengths[valueRoot] - fieldStart
+    ColumnarScratch.Write(body.NodeKinds, statementNode, 23)
+    ColumnarScratch.Write(body.ValueStarts, statementNode, -1)
+    ColumnarScratch.Write(body.ValueLengths, statementNode, 0)
+    ColumnarScratch.Write(body.ChildStart, statementNode, childCursor)
+    ColumnarScratch.Write(body.ChildCount, statementNode, 1)
+    ColumnarScratch.Write(body.ChildIndices, childCursor, assignmentNode)
+    ColumnarScratch.Write(body.SpanStarts, statementNode, fieldStart)
+    ColumnarScratch.Write(body.SpanLengths, statementNode, body.SpanStarts[valueRoot] + body.SpanLengths[valueRoot] - fieldStart)
     childCursor = childCursor + 1
     nodeCursor = nodeCursor + 1
 
@@ -589,7 +590,7 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
     }
 
     declarationTokens := new ParserDeclarationTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths)
-    primaryParameters := new PrimaryConstructorParameterTable(new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1))
+    primaryParameters := new PrimaryConstructorParameterTable(new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
     primaryResult := new ParserDeclarationResultTable(new int[](1))
     paramCount := 0
     if pos < tokens.Count && tokens.Kinds[pos] == 127 {
@@ -598,7 +599,13 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
         primaryResult.Values[0] = pos
     }
 
-    if paramCount < 0 || paramCount > signatureOutputs.ParamNameTexts.Length || paramCount > signatureOutputs.ParamTypeTexts.Length || paramCount > signatureOutputs.ParamLabeledTypeTexts.Length || paramCount > signatureOutputs.ParamModifierKinds.Length || paramCount > signatureOutputs.ArgKinds.Length || paramCount > signatureOutputs.ArgTexts.Length {
+    ColumnarScratch.Require(signatureOutputs.ParamNameTexts, paramCount)
+    ColumnarScratch.Require(signatureOutputs.ParamTypeTexts, paramCount)
+    ColumnarScratch.Require(signatureOutputs.ParamLabeledTypeTexts, paramCount)
+    ColumnarScratch.Require(signatureOutputs.ArgTexts, paramCount)
+    ColumnarScratch.Require(signatureOutputs.ParamModifierKinds, paramCount)
+    ColumnarScratch.Require(signatureOutputs.ArgKinds, paramCount)
+    if paramCount < 0 {
         return -1
     }
 
@@ -610,27 +617,27 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
             return -1
         }
 
-        signatureOutputs.ParamNameTexts[p] = paramName
+        ColumnarScratch.Write(signatureOutputs.ParamNameTexts, p, paramName)
         if primaryParameters.ModifierKinds[p] == 1 || primaryParameters.ModifierKinds[p] == 2 || primaryParameters.ModifierKinds[p] == 5 {
             paramType = "&" + paramType
         }
-        signatureOutputs.ParamTypeTexts[p] = paramType
-        signatureOutputs.ParamModifierKinds[p] = primaryParameters.ModifierKinds[p]
+        ColumnarScratch.Write(signatureOutputs.ParamTypeTexts, p, paramType)
+        ColumnarScratch.Write(signatureOutputs.ParamModifierKinds, p, primaryParameters.ModifierKinds[p])
         if p < signatureOutputs.ParamLabeledTypeTexts.Length {
             // A PRIMARY constructor's parameter types are read as text spans rather than from a
             // type-reference tree, so the labelled spelling is the spelling already read.
-            signatureOutputs.ParamLabeledTypeTexts[p] = paramType
+            ColumnarScratch.Write(signatureOutputs.ParamLabeledTypeTexts, p, paramType)
         }
 
-        signatureOutputs.ArgKinds[p] = primaryParameters.DefaultKinds[p]
+        ColumnarScratch.Write(signatureOutputs.ArgKinds, p, primaryParameters.DefaultKinds[p])
         if primaryParameters.DefaultKinds[p] >= 0 {
             if primaryParameters.DefaultKinds[p] == ParserDeclarationDefaultMemberAccessKind() {
-                signatureOutputs.ArgTexts[p] = ParserDeclarationCanonicalDottedNameText(source, primaryParameters.DefaultStarts[p], primaryParameters.DefaultLengths[p])
+                ColumnarScratch.Write(signatureOutputs.ArgTexts, p, ParserDeclarationCanonicalDottedNameText(source, primaryParameters.DefaultStarts[p], primaryParameters.DefaultLengths[p]))
             } else {
-                signatureOutputs.ArgTexts[p] = ParserDeclarationSpanText(source, primaryParameters.DefaultStarts[p], primaryParameters.DefaultLengths[p])
+                ColumnarScratch.Write(signatureOutputs.ArgTexts, p, ParserDeclarationSpanText(source, primaryParameters.DefaultStarts[p], primaryParameters.DefaultLengths[p]))
             }
         } else {
-            signatureOutputs.ArgTexts[p] = ""
+            ColumnarScratch.Write(signatureOutputs.ArgTexts, p, "")
         }
 
         p = p + 1
@@ -661,7 +668,7 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
         }
     }
 
-    whereScratch := new ParserDeclarationWhereTable(new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1), new int[](tokens.Count + 1))
+    whereScratch := new ParserDeclarationWhereTable(new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)), new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
     whereNext := pos
     if ParseDeclarationWhereClausesCore(declarationTokens, tokens.Count, pos, whereScratch, out whereNext) < 0 {
         return -1
@@ -674,8 +681,8 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
         return -1
     }
 
-    statementIndices := new int[](tokens.Count + 1)
-    assignedFlags := new int[](tokens.Count + 1)
+    statementIndices := new int[](ColumnarScratch.Capacity(tokens.Count + 1))
+    assignedFlags := new int[](ColumnarScratch.Capacity(tokens.Count + 1))
     nodeCursor := 0
     childCursor := 0
     assignmentCount := 0
@@ -686,7 +693,7 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
     expressionTokens := new ParserTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths, source)
     expressionNodes := new ParserExpressionNodeTable(body.NodeKinds, body.ValueStarts, body.ValueLengths, body.ChildStart, body.ChildCount, body.SpanStarts, body.SpanLengths)
     expressionChildren := new ParserChildIndexTable(body.ChildIndices)
-    expressionStack := new ParserArgumentStack(new int[](tokens.Count + 1))
+    expressionStack := new ParserArgumentStack(new int[](ColumnarScratch.Capacity(tokens.Count + 1)))
 
     // THE WHOLE BODY, NOT THE RUN OF FIELDS AT THE TOP OF IT. This scan used to stop at the first
     // `func` or constructor, exactly as the member scan did, so a field written AFTER a method kept
@@ -803,7 +810,7 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
                     if tokens.Kinds[scan] == 0 && expressionState.Pos == scan + 1 {
                         paramIndex := PrimaryConstructorParameterIndexOf(source, primaryParameters, paramCount, tokens.Starts[scan], tokens.ValueLengths[scan])
                         if paramIndex >= 0 {
-                            assignedFlags[paramIndex] = 1
+                            ColumnarScratch.Write(assignedFlags, paramIndex, 1)
                         }
                     }
 
@@ -815,7 +822,7 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
                 } else {
                     matchedParam := PrimaryConstructorParameterIndexOf(source, primaryParameters, paramCount, fieldNameStart, fieldNameLength)
                     if matchedParam >= 0 {
-                        assignedFlags[matchedParam] = 1
+                        ColumnarScratch.Write(assignedFlags, matchedParam, 1)
                         valueKind = 6
                         valueStart = primaryParameters.NameStarts[matchedParam]
                         valueLength = primaryParameters.NameLengths[matchedParam]
@@ -824,23 +831,25 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
 
                 if valueKind >= 0 && memberModifiers.Values[0] == 0 {
                     statementNode := EmitColumnarPrimaryConstructorAssignmentNode(body, fieldNameStart, fieldNameLength, valueKind, valueStart, valueLength, eqStart, eqLength, nodeCursor, childCursor, cursorResult)
-                    if statementNode < 0 || assignmentCount >= statementIndices.Length {
+                    ColumnarScratch.Require(statementIndices, assignmentCount + 1)
+                    if statementNode < 0 {
                         return -1
                     }
 
                     nodeCursor = cursorResult.Values[0]
                     childCursor = cursorResult.Values[1]
-                    statementIndices[assignmentCount] = statementNode
+                    ColumnarScratch.Write(statementIndices, assignmentCount, statementNode)
                     assignmentCount = assignmentCount + 1
                 } else if valueRoot >= 0 && memberModifiers.Values[0] == 0 {
                     statementNode := EmitColumnarPrimaryConstructorAssignmentRootNode(body, fieldNameStart, fieldNameLength, valueRoot, eqStart, eqLength, nodeCursor, childCursor, cursorResult)
-                    if statementNode < 0 || assignmentCount >= statementIndices.Length {
+                    ColumnarScratch.Require(statementIndices, assignmentCount + 1)
+                    if statementNode < 0 {
                         return -1
                     }
 
                     nodeCursor = cursorResult.Values[0]
                     childCursor = cursorResult.Values[1]
-                    statementIndices[assignmentCount] = statementNode
+                    ColumnarScratch.Write(statementIndices, assignmentCount, statementNode)
                     assignmentCount = assignmentCount + 1
                 }
             }
@@ -854,13 +863,14 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
         while p < paramCount {
             if assignedFlags[p] == 0 {
                 statementNode := EmitColumnarPrimaryConstructorAssignmentNode(body, primaryParameters.NameStarts[p], primaryParameters.NameLengths[p], 6, primaryParameters.NameStarts[p], primaryParameters.NameLengths[p], -1, 1, nodeCursor, childCursor, cursorResult)
-                if statementNode < 0 || assignmentCount >= statementIndices.Length {
+                ColumnarScratch.Require(statementIndices, assignmentCount + 1)
+                if statementNode < 0 {
                     return -1
                 }
 
                 nodeCursor = cursorResult.Values[0]
                 childCursor = cursorResult.Values[1]
-                statementIndices[assignmentCount] = statementNode
+                ColumnarScratch.Write(statementIndices, assignmentCount, statementNode)
                 assignmentCount = assignmentCount + 1
             }
 
@@ -868,21 +878,20 @@ func ParseColumnarPrimaryConstructorInfoCore(source: string, tokens: ColumnarCon
         }
     }
 
-    if nodeCursor >= body.NodeKinds.Length || childCursor + assignmentCount > body.ChildIndices.Length {
-        return -1
-    }
+    ColumnarScratch.Require(body.NodeKinds, nodeCursor + 1)
+    ColumnarScratch.Require(body.ChildIndices, childCursor + assignmentCount)
 
     root := nodeCursor
-    body.NodeKinds[root] = 25
-    body.ValueStarts[root] = -1
-    body.ValueLengths[root] = 0
-    body.ChildStart[root] = childCursor
-    body.ChildCount[root] = assignmentCount
-    body.SpanStarts[root] = tokens.Starts[bodyBrace]
-    body.SpanLengths[root] = tokens.ValueLengths[bodyBrace]
+    ColumnarScratch.Write(body.NodeKinds, root, 25)
+    ColumnarScratch.Write(body.ValueStarts, root, -1)
+    ColumnarScratch.Write(body.ValueLengths, root, 0)
+    ColumnarScratch.Write(body.ChildStart, root, childCursor)
+    ColumnarScratch.Write(body.ChildCount, root, assignmentCount)
+    ColumnarScratch.Write(body.SpanStarts, root, tokens.Starts[bodyBrace])
+    ColumnarScratch.Write(body.SpanLengths, root, tokens.ValueLengths[bodyBrace])
     i := 0
     while i < assignmentCount {
-        body.ChildIndices[childCursor + i] = statementIndices[i]
+        ColumnarScratch.Write(body.ChildIndices, childCursor + i, statementIndices[i])
         i = i + 1
     }
 

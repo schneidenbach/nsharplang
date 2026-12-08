@@ -1,5 +1,6 @@
 namespace NSharpLang.Compiler.Columnar
 
+import System
 import NSharpLang.Compiler
 
 
@@ -109,7 +110,7 @@ test "a table-driven test's extent runs from its keyword through its rows to the
     assert ColumnarDeclarationTokenEnd(tokens.Kinds, tokens.Count, testIndex) == bodyClosing + 1
 }
 
-test "the scratch capacity is four rows per token of the extent, and never more than the whole file's" {
+test "the scratch estimate is four rows per token of the extent, and never more than the whole file's" {
     tokens := DeclarationScratchTokenize(DeclarationScratchClassSource())
     funcIndex := tokens.IndexOf("func", 0)
     extent := ColumnarDeclarationTokenEnd(tokens.Kinds, tokens.Count, funcIndex) - funcIndex
@@ -117,7 +118,15 @@ test "the scratch capacity is four rows per token of the extent, and never more 
     assert capacity == 4 * (extent + 1) + 64 || capacity == tokens.Count + 1
     assert capacity <= tokens.Count + 1
 
-    // An extent that cannot be measured keeps the whole-file bound.
+    // The whole-file term is an ESTIMATE, not a bound: a body writes more rows than it has tokens
+    // (`x = x + 1` is five tokens, six nodes), so nine reassignments in a small file's `main` need
+    // more than it (#444). The parse's owner grows the scale and parses again -- the growth test
+    // below and tests/native/census-parse-shapes run that shape end to end.
+    small := DeclarationScratchTokenize("func main() {\n    x := 0\n    x = x + 1\n    x = x + 1\n    print x\n}\n")
+    mainIndex := small.IndexOf("func", 0)
+    assert ColumnarDeclarationScratchCapacity(small.Kinds, small.Count, mainIndex) == small.Count + 1
+
+    // An extent that cannot be measured falls back to the whole file.
     assert ColumnarDeclarationScratchCapacity(tokens.Kinds, tokens.Count, -1) == tokens.Count + 1
     assert ColumnarDeclarationScratchCapacity(tokens.Kinds, tokens.Count, tokens.Count) == tokens.Count + 1
 
@@ -152,4 +161,93 @@ test "scratch shared across declarations is the largest one's, and rows accumula
     accumulated := ColumnarAccumulatedDeclarationScratchCapacity(tokens.Kinds, tokens.Count, starts, 4, (tokens.Count + 1) * 4)
     assert accumulated <= (tokens.Count + 1) * 4
     assert accumulated >= largest
+}
+
+// THE CHECKED WRITE AND THE GROWTH SCALE (`ColumnarScratch`): a row past a column's end is refused with
+// `ColumnarScratchExhaustedException` -- never IndexOutOfRange -- and an owner's retry scales every
+// capacity of the parse.
+func DeclarationScratchWriteRefusal(column: int[], row: int): string {
+    outcome := "written"
+    try {
+        ColumnarScratch.Write(column, row, 7)
+    } catch exhausted: ColumnarScratchExhaustedException {
+        outcome = "exhausted " + exhausted.Capacity.ToString() + " " + exhausted.Row.ToString()
+    } catch error: Exception {
+        outcome = error.GetType().Name
+    }
+    return outcome
+}
+
+func DeclarationScratchRequireRefusal(column: int[], rows: int): string {
+    outcome := "room"
+    try {
+        ColumnarScratch.Require(column, rows)
+    } catch exhausted: ColumnarScratchExhaustedException {
+        outcome = "exhausted " + exhausted.Capacity.ToString() + " " + exhausted.Row.ToString()
+    }
+    return outcome
+}
+
+test "a scratch write inside the column lands, and one past its end is refused as exhaustion" {
+    column := new int[](3)
+    assert DeclarationScratchWriteRefusal(column, 2) == "written"
+    assert column[2] == 7
+    assert DeclarationScratchWriteRefusal(column, 3) == "exhausted 3 3"
+    assert DeclarationScratchWriteRefusal(column, 1000) == "exhausted 3 1000"
+    assert DeclarationScratchWriteRefusal(column, -1) == "InvalidOperationException"
+
+    texts := new string[](1)
+    ColumnarScratch.Write(texts, 0, "kept")
+    assert texts[0] == "kept"
+}
+
+test "a scratch room check refuses a run that does not fit, and admits one that does" {
+    column := new int[](4)
+    assert DeclarationScratchRequireRefusal(column, 4) == "room"
+    assert DeclarationScratchRequireRefusal(column, 0) == "room"
+    assert DeclarationScratchRequireRefusal(column, -1) == "room"
+    assert DeclarationScratchRequireRefusal(column, 5) == "exhausted 4 4"
+}
+
+test "a growth scope scales every scratch capacity and restores the enclosing scale" {
+    tokens := DeclarationScratchTokenize(DeclarationScratchClassSource())
+    funcIndex := tokens.IndexOf("func", 0)
+    unscaled := ColumnarDeclarationScratchCapacity(tokens.Kinds, tokens.Count, funcIndex)
+    assert ColumnarScratch.Capacity(10) == 10
+
+    outer := ColumnarScratch.OpenGrowthScope()
+    ColumnarScratch.Grow()
+    assert ColumnarScratch.Capacity(10) == 20
+    assert ColumnarDeclarationScratchCapacity(tokens.Kinds, tokens.Count, funcIndex) == unscaled * 2
+
+    // An owner nested in another's attempt starts from the enclosing scale and gives it back.
+    inner := ColumnarScratch.OpenGrowthScope()
+    ColumnarScratch.Grow()
+    assert ColumnarScratch.Capacity(10) == 40
+    ColumnarScratch.CloseGrowthScope(inner)
+    assert ColumnarScratch.Capacity(10) == 20
+
+    ColumnarScratch.CloseGrowthScope(outer)
+    assert ColumnarScratch.Capacity(10) == 10
+    assert ColumnarDeclarationScratchCapacity(tokens.Kinds, tokens.Count, funcIndex) == unscaled
+}
+
+// A body kernel handed columns too small for the body refuses with exhaustion -- the signal its
+// owner grows on -- where it used to throw IndexOutOfRange from the node writer (#444).
+func DeclarationScratchUndersizedBodyParse(source: string, rows: int): string {
+    tokens := DeclarationScratchTokenize(source)
+    outcome := "exhausted"
+    try {
+        count := ParseColumnarExpressionInto(source, tokens.Kinds, tokens.Starts, tokens.ValueLengths, tokens.Count, new int[](rows), new int[](rows), new int[](rows), new int[](rows), new int[](rows), new int[](rows), new int[](rows), new int[](rows), new int[](3))
+        outcome = "parsed " + count.ToString()
+    } catch exhausted: ColumnarScratchExhaustedException {
+        outcome = "exhausted"
+    }
+    return outcome
+}
+
+test "an expression parse into columns that are too small is refused as exhaustion, and fits when they grow" {
+    source := "a + b * c - d"
+    assert DeclarationScratchUndersizedBodyParse(source, 3) == "exhausted"
+    assert DeclarationScratchUndersizedBodyParse(source, 64) == "parsed 7"
 }

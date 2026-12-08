@@ -19,7 +19,7 @@ func ParseBlockStatementNodeCore(tokens: ParserTokenTable, count: int, st: Parse
             return -1
         }
 
-        argStack.Values[st.ArgStackTop] = stmt
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, stmt)
         st.ArgStackTop = st.ArgStackTop + 1
     }
 
@@ -179,7 +179,7 @@ func ParseStatementCoreNode(tokens: ParserTokenTable, count: int, st: ParserStat
         }
 
         tryArgBase := st.ArgStackTop
-        argStack.Values[st.ArgStackTop] = tryBlock
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, tryBlock)
         st.ArgStackTop = st.ArgStackTop + 1
         while st.Pos < count && tokens.Kinds[st.Pos] == 39 {
             catchStart := tokens.Starts[st.Pos]
@@ -307,7 +307,7 @@ func ParseStatementCoreNode(tokens: ParserTokenTable, count: int, st: ParserStat
 
             AppendExpressionChild(st, children, catchBody)
             clause := EmitExpressionNode(st, nodes, 50, typeStart, typeLen, clauseChildRun, clauseChildCount, catchStart, catchEnd - catchStart)
-            argStack.Values[st.ArgStackTop] = clause
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, clause)
             st.ArgStackTop = st.ArgStackTop + 1
         }
 
@@ -324,7 +324,7 @@ func ParseStatementCoreNode(tokens: ParserTokenTable, count: int, st: ParserStat
                 return -1
             }
 
-            argStack.Values[st.ArgStackTop] = finallyBlock
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, finallyBlock)
             st.ArgStackTop = st.ArgStackTop + 1
         }
 
@@ -1111,7 +1111,7 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
         deconArgBase := st.ArgStackTop
 
         firstName := EmitExpressionNode(st, nodes, 6, tokens.Starts[deconNameStart], tokens.ValueLengths[deconNameStart], -1, 0, tokens.Starts[deconNameStart], tokens.ValueLengths[deconNameStart])
-        argStack.Values[st.ArgStackTop] = firstName
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, firstName)
         st.ArgStackTop = st.ArgStackTop + 1
         st.Pos = deconNameStart + 1
 
@@ -1123,7 +1123,7 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
             }
 
             nextName := EmitExpressionNode(st, nodes, 6, tokens.Starts[st.Pos], tokens.ValueLengths[st.Pos], -1, 0, tokens.Starts[st.Pos], tokens.ValueLengths[st.Pos])
-            argStack.Values[st.ArgStackTop] = nextName
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, nextName)
             st.ArgStackTop = st.ArgStackTop + 1
             st.Pos = st.Pos + 1
         }
@@ -1151,7 +1151,7 @@ func ParseSimpleStatementNode(tokens: ParserTokenTable, count: int, st: ParserSt
             return -1
         }
 
-        argStack.Values[st.ArgStackTop] = deconValue
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, deconValue)
         st.ArgStackTop = st.ArgStackTop + 1
         deconValueEnd := nodes.SpanStarts[deconValue] + nodes.SpanLengths[deconValue]
         deconChildCount := st.ArgStackTop - deconArgBase
@@ -1433,7 +1433,7 @@ func ParseColumnarExpressionInto(source: string, tokenKinds: int[], tokenStarts:
     }
 
     tokens := new ParserTokenTable(tokenKinds, tokenStarts, tokenValueLengths, source)
-    argStack := new ParserArgumentStack(new int[](parseCount + 1))
+    argStack := new ParserArgumentStack(new int[](ColumnarScratch.Capacity(parseCount + 1)))
     nodes := new ParserExpressionNodeTable(outNodeKinds, outValueStarts, outValueLengths, outChildStart, outChildCount, outSpanStarts, outSpanLengths)
     children := new ParserChildIndexTable(outChildIndices)
     st := new ParserState(0, 0, 0, 0, 0, 0, source)

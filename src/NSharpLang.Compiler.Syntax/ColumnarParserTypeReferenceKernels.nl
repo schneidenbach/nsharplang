@@ -397,10 +397,10 @@ func TypeReferenceTupleElementNamesCore(source: string, nodes: TypeReferenceCano
     while i < nodes.ChildCount[root] {
         elem := nodes.ChildIndices[run + i]
         if nodes.Kinds[elem] == 7 {
-            names.Names[i] = source.Substring(nodes.ValueStarts[elem], nodes.ValueLengths[elem])
+            ColumnarScratch.Write(names.Names, i, source.Substring(nodes.ValueStarts[elem], nodes.ValueLengths[elem]))
             named = true
         } else {
-            names.Names[i] = ""
+            ColumnarScratch.Write(names.Names, i, "")
         }
 
         i = i + 1
@@ -415,20 +415,20 @@ func TypeReferenceTupleElementNamesCore(source: string, nodes: TypeReferenceCano
 
 func EmitTypeReferenceNode(st: ParserState, nodes: ParserNodeTable, kind: int, nameStart: int, nameLength: int, childStart: int, childCount: int, spanStart: int, spanLength: int): int {
     id := st.NodeCursor
-    nodes.Kinds[id] = kind
-    nodes.ValueStarts[id] = nameStart
-    nodes.ValueLengths[id] = nameLength
-    nodes.ChildStart[id] = childStart
-    nodes.ChildCount[id] = childCount
-    nodes.SpanStarts[id] = spanStart
-    nodes.SpanLengths[id] = spanLength
+    ColumnarScratch.Write(nodes.Kinds, id, kind)
+    ColumnarScratch.Write(nodes.ValueStarts, id, nameStart)
+    ColumnarScratch.Write(nodes.ValueLengths, id, nameLength)
+    ColumnarScratch.Write(nodes.ChildStart, id, childStart)
+    ColumnarScratch.Write(nodes.ChildCount, id, childCount)
+    ColumnarScratch.Write(nodes.SpanStarts, id, spanStart)
+    ColumnarScratch.Write(nodes.SpanLengths, id, spanLength)
     st.NodeCursor = id + 1
     return id
 }
 
 func AppendTypeReferenceChild(st: ParserState, outChildIndices: ParserChildIndexTable, childId: int): int {
     slot := st.ChildCursor
-    outChildIndices.Indices[slot] = childId
+    ColumnarScratch.Write(outChildIndices.Indices, slot, childId)
     st.ChildCursor = slot + 1
     return slot
 }
@@ -517,7 +517,7 @@ func ParseBaseTypeReferenceNodeCore(tokens: ParserTokenTable, count: int, st: Pa
             firstElem = EmitTypeReferenceNode(st, nodes, 7, firstElemNameStart, firstElemNameLength, firstWrapRun, 1, firstElemNameStart, nodes.SpanStarts[firstElem] + nodes.SpanLengths[firstElem] - firstElemNameStart)
         }
 
-        argStack.Values[st.ArgStackTop] = firstElem
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, firstElem)
         st.ArgStackTop = st.ArgStackTop + 1
 
         if st.Pos >= count || tokens.Kinds[st.Pos] != 134 {
@@ -548,7 +548,7 @@ func ParseBaseTypeReferenceNodeCore(tokens: ParserTokenTable, count: int, st: Pa
                 nextElem = EmitTypeReferenceNode(st, nodes, 7, elemNameStart, elemNameLength, wrapRun, 1, elemNameStart, nodes.SpanStarts[nextElem] + nodes.SpanLengths[nextElem] - elemNameStart)
             }
 
-            argStack.Values[st.ArgStackTop] = nextElem
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, nextElem)
             st.ArgStackTop = st.ArgStackTop + 1
         }
 
@@ -596,7 +596,7 @@ func ParseBaseTypeReferenceNodeCore(tokens: ParserTokenTable, count: int, st: Pa
             return -1
         }
 
-        argStack.Values[st.ArgStackTop] = firstArg
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, firstArg)
         st.ArgStackTop = st.ArgStackTop + 1
 
         // While a `>` is owed from a split `>>` (st.SplitGreaterDepth > 0), the owed `>` is the
@@ -610,7 +610,7 @@ func ParseBaseTypeReferenceNodeCore(tokens: ParserTokenTable, count: int, st: Pa
                 return -1
             }
 
-            argStack.Values[st.ArgStackTop] = nextArg
+            ColumnarScratch.Write(argStack.Values, st.ArgStackTop, nextArg)
             st.ArgStackTop = st.ArgStackTop + 1
         }
 
@@ -697,7 +697,7 @@ func ParseUnionTypeReferenceNodeCore(tokens: ParserTokenTable, count: int, st: P
     }
 
     argBase := st.ArgStackTop
-    argStack.Values[st.ArgStackTop] = firstArm
+    ColumnarScratch.Write(argStack.Values, st.ArgStackTop, firstArm)
     st.ArgStackTop = st.ArgStackTop + 1
 
     while st.SplitGreaterDepth == 0 && st.Pos < count && tokens.Kinds[st.Pos] == 108 {
@@ -707,7 +707,7 @@ func ParseUnionTypeReferenceNodeCore(tokens: ParserTokenTable, count: int, st: P
             return -1
         }
 
-        argStack.Values[st.ArgStackTop] = nextArm
+        ColumnarScratch.Write(argStack.Values, st.ArgStackTop, nextArm)
         st.ArgStackTop = st.ArgStackTop + 1
     }
 

@@ -297,18 +297,21 @@ func ParseFunctionSignatureInfoCore(source: string, tokens: ParserTokenTable, co
 
     typeParamCount := signatureResult.Values[5]
     whereItemCount := signatureResult.Values[7]
-    if paramCount > outputs.ParamNameTexts.Length || paramCount > outputs.ParamTypeTexts.Length || paramCount > outputs.ParamModifierKinds.Length || paramCount > outputs.ParamDefaultKinds.Length || paramCount > outputs.ParamDefaultTexts.Length || paramCount > outputs.ParamTupleNameCounts.Length {
-        return -1
-    }
+    ColumnarScratch.Require(outputs.ParamNameTexts, paramCount)
+    ColumnarScratch.Require(outputs.ParamTypeTexts, paramCount)
+    ColumnarScratch.Require(outputs.ParamDefaultTexts, paramCount)
+    ColumnarScratch.Require(outputs.ParamTupleNameCounts, paramCount)
+    ColumnarScratch.Require(outputs.ParamModifierKinds, paramCount)
+    ColumnarScratch.Require(outputs.ParamDefaultKinds, paramCount)
 
     defaultCount := ParseFunctionParameterDefaultsCore(source, tokens, count, funcIndex, outputs)
     if defaultCount != paramCount {
         return -1
     }
 
-    if typeParamCount > outputs.TypeParamTexts.Length || typeParamCount > outputs.TypeParamSpecials.Length || typeParamCount > outputs.TypeParamConstraintCounts.Length {
-        return -1
-    }
+    ColumnarScratch.Require(outputs.TypeParamTexts, typeParamCount)
+    ColumnarScratch.Require(outputs.TypeParamSpecials, typeParamCount)
+    ColumnarScratch.Require(outputs.TypeParamConstraintCounts, typeParamCount)
 
     declaredTypeParamNames := new FunctionSignatureNameSpanTable(typeParams.Starts, typeParams.Lengths)
     if ParserDeclarationNameSpansDistinct(source, declaredTypeParamNames.Starts, declaredTypeParamNames.Lengths, typeParamCount) == 0 {
@@ -366,22 +369,23 @@ func ParseFunctionSignatureInfoCore(source: string, tokens: ParserTokenTable, co
         }
 
         paramRoot := parameters.TypeRoots[paramIndex]
-        outputs.ParamNameTexts[paramIndex] = paramName
-        outputs.ParamTypeTexts[paramIndex] = TypeReferenceCanonicalTextCore(source, canonicalNodes, paramRoot)
+        ColumnarScratch.Write(outputs.ParamNameTexts, paramIndex, paramName)
+        ColumnarScratch.Write(outputs.ParamTypeTexts, paramIndex, TypeReferenceCanonicalTextCore(source, canonicalNodes, paramRoot))
         if paramIndex < outputs.ParamLabeledTypeTexts.Length {
-            outputs.ParamLabeledTypeTexts[paramIndex] = TypeReferenceLabeledCanonicalTextCore(source, canonicalNodes, paramRoot)
+            ColumnarScratch.Write(outputs.ParamLabeledTypeTexts, paramIndex, TypeReferenceLabeledCanonicalTextCore(source, canonicalNodes, paramRoot))
         }
 
         paramTupleNames := new TypeReferenceTupleNameTable(tupleNames.Names)
         tupleNameCount := TypeReferenceTupleElementNamesCore(source, canonicalNodes, paramRoot, paramTupleNames)
-        if tupleNameCount < 0 || flatParamTupleNameCount + tupleNameCount > outputs.ParamTupleNameTexts.Length {
+        ColumnarScratch.Require(outputs.ParamTupleNameTexts, flatParamTupleNameCount + tupleNameCount)
+        if tupleNameCount < 0 {
             return -1
         }
 
-        outputs.ParamTupleNameCounts[paramIndex] = tupleNameCount
+        ColumnarScratch.Write(outputs.ParamTupleNameCounts, paramIndex, tupleNameCount)
         tupleIndex := 0
         while tupleIndex < tupleNameCount {
-            outputs.ParamTupleNameTexts[flatParamTupleNameCount + tupleIndex] = tupleNames.Names[tupleIndex]
+            ColumnarScratch.Write(outputs.ParamTupleNameTexts, flatParamTupleNameCount + tupleIndex, tupleNames.Names[tupleIndex])
             tupleIndex = tupleIndex + 1
         }
 
@@ -396,9 +400,9 @@ func ParseFunctionSignatureInfoCore(source: string, tokens: ParserTokenTable, co
             return -1
         }
 
-        outputs.TypeParamTexts[typeParamIndex] = typeParamName
-        outputs.TypeParamSpecials[typeParamIndex] = 0
-        outputs.TypeParamConstraintCounts[typeParamIndex] = 0
+        ColumnarScratch.Write(outputs.TypeParamTexts, typeParamIndex, typeParamName)
+        ColumnarScratch.Write(outputs.TypeParamSpecials, typeParamIndex, 0)
+        ColumnarScratch.Write(outputs.TypeParamConstraintCounts, typeParamIndex, 0)
         typeParamIndex = typeParamIndex + 1
     }
 
@@ -421,19 +425,17 @@ func ParseFunctionSignatureInfoCore(source: string, tokens: ParserTokenTable, co
                 if ownerIndices.Indices[whereIndex] == typeParamIndex {
                     itemCode := whereItems.ItemCodes[whereIndex]
                     if itemCode >= 0 {
-                        if flatTypeConstraintCount >= outputs.TypeParamConstraintTypeTexts.Length {
-                            return -1
-                        }
+                        ColumnarScratch.Require(outputs.TypeParamConstraintTypeTexts, flatTypeConstraintCount + 1)
 
-                        outputs.TypeParamConstraintTypeTexts[flatTypeConstraintCount] = TypeReferenceCanonicalTextCore(source, canonicalNodes, itemCode)
-                        outputs.TypeParamConstraintCounts[typeParamIndex] = outputs.TypeParamConstraintCounts[typeParamIndex] + 1
+                        ColumnarScratch.Write(outputs.TypeParamConstraintTypeTexts, flatTypeConstraintCount, TypeReferenceCanonicalTextCore(source, canonicalNodes, itemCode))
+                        ColumnarScratch.Write(outputs.TypeParamConstraintCounts, typeParamIndex, outputs.TypeParamConstraintCounts[typeParamIndex] + 1)
                         flatTypeConstraintCount = flatTypeConstraintCount + 1
                     } else if itemCode == -2 {
-                        outputs.TypeParamSpecials[typeParamIndex] = outputs.TypeParamSpecials[typeParamIndex] | 1
+                        ColumnarScratch.Write(outputs.TypeParamSpecials, typeParamIndex, outputs.TypeParamSpecials[typeParamIndex] | 1)
                     } else if itemCode == -3 {
-                        outputs.TypeParamSpecials[typeParamIndex] = outputs.TypeParamSpecials[typeParamIndex] | 2
+                        ColumnarScratch.Write(outputs.TypeParamSpecials, typeParamIndex, outputs.TypeParamSpecials[typeParamIndex] | 2)
                     } else if itemCode == -4 {
-                        outputs.TypeParamSpecials[typeParamIndex] = outputs.TypeParamSpecials[typeParamIndex] | 4
+                        ColumnarScratch.Write(outputs.TypeParamSpecials, typeParamIndex, outputs.TypeParamSpecials[typeParamIndex] | 4)
                     } else {
                         return -1
                     }
@@ -584,9 +586,8 @@ func ParseFunctionParameterDefaultsCore(source: string, tokens: ParserTokenTable
     paramCount := 0
     foundDefault := 0
     while pos < count && tokens.Kinds[pos] != 128 {
-        if paramCount >= outputs.ParamDefaultKinds.Length || paramCount >= outputs.ParamDefaultTexts.Length {
-            return -1
-        }
+        ColumnarScratch.Require(outputs.ParamDefaultTexts, paramCount + 1)
+        ColumnarScratch.Require(outputs.ParamDefaultKinds, paramCount + 1)
 
         while pos < count && tokens.Kinds[pos] == 131 {
             bracketDepth := 1
@@ -649,9 +650,9 @@ func ParseFunctionParameterDefaultsCore(source: string, tokens: ParserTokenTable
             pos = pos + 2
         }
 
-        outputs.ParamDefaultKinds[paramCount] = -1
-        outputs.ParamDefaultTexts[paramCount] = ""
-        outputs.ParamModifierKinds[paramCount] = modifierKind
+        ColumnarScratch.Write(outputs.ParamDefaultKinds, paramCount, -1)
+        ColumnarScratch.Write(outputs.ParamDefaultTexts, paramCount, "")
+        ColumnarScratch.Write(outputs.ParamModifierKinds, paramCount, modifierKind)
 
         if pos < count && tokens.Kinds[pos] == 93 {
             foundDefault = 1
@@ -700,11 +701,11 @@ func ParseFunctionParameterDefaultsCore(source: string, tokens: ParserTokenTable
                 return -1
             }
 
-            outputs.ParamDefaultKinds[paramCount] = defaultKind
+            ColumnarScratch.Write(outputs.ParamDefaultKinds, paramCount, defaultKind)
             if defaultKind == FunctionSignatureDefaultMemberAccessKind() {
-                outputs.ParamDefaultTexts[paramCount] = FunctionSignatureDefaultDottedNameText(source, tokens, defaultTokenStart, pos)
+                ColumnarScratch.Write(outputs.ParamDefaultTexts, paramCount, FunctionSignatureDefaultDottedNameText(source, tokens, defaultTokenStart, pos))
             } else {
-                outputs.ParamDefaultTexts[paramCount] = FunctionSignatureSpanText(source, defaultStart, defaultLength)
+                ColumnarScratch.Write(outputs.ParamDefaultTexts, paramCount, FunctionSignatureSpanText(source, defaultStart, defaultLength))
             }
         } else if foundDefault == 1 {
             return -1
@@ -729,7 +730,8 @@ func ParseFunctionParameterDefaultsCore(source: string, tokens: ParserTokenTable
 }
 
 func FunctionSignatureWhereOwnerIndicesCore(source: string, typeParams: FunctionSignatureNameSpanTable, typeParamCount: int, whereNames: FunctionSignatureNameSpanTable, whereItemCount: int, result: FunctionSignatureOwnerIndexTable): int {
-    if typeParamCount < 0 || whereItemCount < 0 || whereItemCount > result.Indices.Length {
+    ColumnarScratch.Require(result.Indices, whereItemCount)
+    if typeParamCount < 0 || whereItemCount < 0 {
         return -1
     }
 
@@ -740,7 +742,7 @@ func FunctionSignatureWhereOwnerIndicesCore(source: string, typeParams: Function
             return -1
         }
 
-        result.Indices[w] = ownerIndex
+        ColumnarScratch.Write(result.Indices, w, ownerIndex)
         w = w + 1
     }
 
@@ -1022,13 +1024,11 @@ func ParseWhereClausesCore(tokens: ParserTokenTable, count: int, start: int, st:
                 i = st.Pos
             }
 
-            if whereItemCount >= whereItems.ItemCodes.Length {
-                return -1
-            }
+            ColumnarScratch.Require(whereItems.ItemCodes, whereItemCount + 1)
 
-            whereItems.NameStarts[whereItemCount] = whereNameStart
-            whereItems.NameLengths[whereItemCount] = whereNameLength
-            whereItems.ItemCodes[whereItemCount] = itemCode
+            ColumnarScratch.Write(whereItems.NameStarts, whereItemCount, whereNameStart)
+            ColumnarScratch.Write(whereItems.NameLengths, whereItemCount, whereNameLength)
+            ColumnarScratch.Write(whereItems.ItemCodes, whereItemCount, itemCode)
             whereItemCount = whereItemCount + 1
 
             if i < count && tokens.Kinds[i] == 134 {
@@ -1098,8 +1098,8 @@ func ParseFunctionSignatureCore(tokens: ParserTokenTable, count: int, funcIndex:
         typeParamItemCount := 0
         while i < count && tokens.Kinds[i] != 102 {
             if tokens.Kinds[i] == 0 {
-                typeParams.Starts[typeParamCount] = tokens.Starts[i]
-                typeParams.Lengths[typeParamCount] = tokens.ValueLengths[i]
+                ColumnarScratch.Write(typeParams.Starts, typeParamCount, tokens.Starts[i])
+                ColumnarScratch.Write(typeParams.Lengths, typeParamCount, tokens.ValueLengths[i])
                 typeParamCount = typeParamCount + 1
             } else if tokens.Kinds[i] != 142 {
                 return -1
@@ -1218,9 +1218,9 @@ func ParseFunctionSignatureCore(tokens: ParserTokenTable, count: int, funcIndex:
             i = i + 2
         }
 
-        parameters.NameStarts[paramCount] = paramNameStart
-        parameters.NameLengths[paramCount] = paramNameLength
-        parameters.TypeRoots[paramCount] = typeRoot
+        ColumnarScratch.Write(parameters.NameStarts, paramCount, paramNameStart)
+        ColumnarScratch.Write(parameters.NameLengths, paramCount, paramNameLength)
+        ColumnarScratch.Write(parameters.TypeRoots, paramCount, typeRoot)
         paramCount = paramCount + 1
 
         // Skip a `= default` value without parsing it (balanced to the next depth-0 `,` or `)`).
@@ -1320,13 +1320,12 @@ func ParseConstructorSignatureInfoCore(source: string, tokens: ParserTokenTable,
         return -1
     }
 
-    if paramCount > outputs.ParamNameTexts.Length || paramCount > outputs.ParamTypeTexts.Length || paramCount > outputs.ParamModifierKinds.Length {
-        return -1
-    }
+    ColumnarScratch.Require(outputs.ParamNameTexts, paramCount)
+    ColumnarScratch.Require(outputs.ParamTypeTexts, paramCount)
+    ColumnarScratch.Require(outputs.ParamModifierKinds, paramCount)
 
-    if paramCount > outputs.ArgKinds.Length || paramCount > outputs.ArgTexts.Length {
-        return -1
-    }
+    ColumnarScratch.Require(outputs.ArgTexts, paramCount)
+    ColumnarScratch.Require(outputs.ArgKinds, paramCount)
 
     defaultCount := ParseConstructorParameterDefaultsCore(source, tokens, count, ctorIndex, outputs)
     if defaultCount != paramCount {
@@ -1340,10 +1339,10 @@ func ParseConstructorSignatureInfoCore(source: string, tokens: ParserTokenTable,
             return -1
         }
 
-        outputs.ParamNameTexts[paramIndex] = paramName
-        outputs.ParamTypeTexts[paramIndex] = TypeReferenceCanonicalTextCore(source, canonicalNodes, parameters.TypeRoots[paramIndex])
+        ColumnarScratch.Write(outputs.ParamNameTexts, paramIndex, paramName)
+        ColumnarScratch.Write(outputs.ParamTypeTexts, paramIndex, TypeReferenceCanonicalTextCore(source, canonicalNodes, parameters.TypeRoots[paramIndex]))
         if paramIndex < outputs.ParamLabeledTypeTexts.Length {
-            outputs.ParamLabeledTypeTexts[paramIndex] = TypeReferenceLabeledCanonicalTextCore(source, canonicalNodes, parameters.TypeRoots[paramIndex])
+            ColumnarScratch.Write(outputs.ParamLabeledTypeTexts, paramIndex, TypeReferenceLabeledCanonicalTextCore(source, canonicalNodes, parameters.TypeRoots[paramIndex]))
         }
 
         paramIndex = paramIndex + 1
@@ -1362,10 +1361,10 @@ func ParseConstructorSignatureInfoCore(source: string, tokens: ParserTokenTable,
     }
 
     declarationTokens := new ParserDeclarationTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths)
-    chainArgKinds := new int[](count + 1)
-    chainArgStarts := new int[](count + 1)
-    chainArgLengths := new int[](count + 1)
-    chainArgNames := new string[](count + 1)
+    chainArgKinds := new int[](ColumnarScratch.Capacity(count + 1))
+    chainArgStarts := new int[](ColumnarScratch.Capacity(count + 1))
+    chainArgLengths := new int[](ColumnarScratch.Capacity(count + 1))
+    chainArgNames := new string[](ColumnarScratch.Capacity(count + 1))
     chainArgs := new ConstructorChainArgTable(chainArgKinds, chainArgStarts, chainArgLengths, chainArgNames)
     chainResult := new ParserDeclarationResultTable(result.Values)
     chainArgCount := ParseConstructorChainInfoCore(source, declarationTokens, count, ctorIndex, chainArgs, chainResult)
@@ -1373,17 +1372,18 @@ func ParseConstructorSignatureInfoCore(source: string, tokens: ParserTokenTable,
         return -1
     }
 
-    if outputs.ArgTexts.Length < paramCount + chainArgCount || outputs.ArgKinds.Length < paramCount + chainArgCount || outputs.ArgStarts.Length < paramCount + chainArgCount || outputs.ArgLengths.Length < paramCount + chainArgCount {
-        return -1
-    }
+    ColumnarScratch.Require(outputs.ArgTexts, paramCount + chainArgCount)
+    ColumnarScratch.Require(outputs.ArgKinds, paramCount + chainArgCount)
+    ColumnarScratch.Require(outputs.ArgStarts, paramCount + chainArgCount)
+    ColumnarScratch.Require(outputs.ArgLengths, paramCount + chainArgCount)
 
     chainArgIndex := 0
     while chainArgIndex < chainArgCount {
         chainOutputIndex := paramCount + chainArgIndex
-        outputs.ArgKinds[chainOutputIndex] = chainArgs.Kinds[chainArgIndex]
-        outputs.ArgStarts[chainOutputIndex] = chainArgs.Starts[chainArgIndex]
-        outputs.ArgLengths[chainOutputIndex] = chainArgs.Lengths[chainArgIndex]
-        outputs.ArgTexts[chainOutputIndex] = chainArgs.Names[chainArgIndex]
+        ColumnarScratch.Write(outputs.ArgKinds, chainOutputIndex, chainArgs.Kinds[chainArgIndex])
+        ColumnarScratch.Write(outputs.ArgStarts, chainOutputIndex, chainArgs.Starts[chainArgIndex])
+        ColumnarScratch.Write(outputs.ArgLengths, chainOutputIndex, chainArgs.Lengths[chainArgIndex])
+        ColumnarScratch.Write(outputs.ArgTexts, chainOutputIndex, chainArgs.Names[chainArgIndex])
         chainArgIndex = chainArgIndex + 1
     }
 
@@ -1422,9 +1422,9 @@ func ParseConstructorParameterDefaultsCore(source: string, tokens: ParserTokenTa
     paramCount := 0
     foundDefault := 0
     while pos < count && tokens.Kinds[pos] != 128 {
-        if paramCount >= outputs.ParamModifierKinds.Length || paramCount >= outputs.ArgKinds.Length || paramCount >= outputs.ArgTexts.Length {
-            return -1
-        }
+        ColumnarScratch.Require(outputs.ArgTexts, paramCount + 1)
+        ColumnarScratch.Require(outputs.ParamModifierKinds, paramCount + 1)
+        ColumnarScratch.Require(outputs.ArgKinds, paramCount + 1)
 
         while pos < count && tokens.Kinds[pos] == 131 {
             bracketDepth := 1
@@ -1480,9 +1480,9 @@ func ParseConstructorParameterDefaultsCore(source: string, tokens: ParserTokenTa
 
         pos = st.Pos
 
-        outputs.ArgKinds[paramCount] = -1
-        outputs.ArgTexts[paramCount] = ""
-        outputs.ParamModifierKinds[paramCount] = modifierKind
+        ColumnarScratch.Write(outputs.ArgKinds, paramCount, -1)
+        ColumnarScratch.Write(outputs.ArgTexts, paramCount, "")
+        ColumnarScratch.Write(outputs.ParamModifierKinds, paramCount, modifierKind)
 
         if pos < count && tokens.Kinds[pos] == 93 {
             foundDefault = 1
@@ -1531,11 +1531,11 @@ func ParseConstructorParameterDefaultsCore(source: string, tokens: ParserTokenTa
                 return -1
             }
 
-            outputs.ArgKinds[paramCount] = defaultKind
+            ColumnarScratch.Write(outputs.ArgKinds, paramCount, defaultKind)
             if defaultKind == FunctionSignatureDefaultMemberAccessKind() {
-                outputs.ArgTexts[paramCount] = FunctionSignatureDefaultDottedNameText(source, tokens, defaultTokenStart, pos)
+                ColumnarScratch.Write(outputs.ArgTexts, paramCount, FunctionSignatureDefaultDottedNameText(source, tokens, defaultTokenStart, pos))
             } else {
-                outputs.ArgTexts[paramCount] = FunctionSignatureSpanText(source, defaultStart, defaultLength)
+                ColumnarScratch.Write(outputs.ArgTexts, paramCount, FunctionSignatureSpanText(source, defaultStart, defaultLength))
             }
         } else if foundDefault == 1 {
             return -1
@@ -1565,8 +1565,8 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
     }
 
     declarationTokens := new ParserDeclarationTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths)
-    declarationWhere := new ParserDeclarationWhereTable(new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1))
-    declaration := new InterfaceDeclarationTable(methodOutputs.FuncIndices, baseOutputs.BaseNameStarts, baseOutputs.BaseNameLengths, new int[](count + 1), new int[](count + 1), declarationWhere, new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1), new int[](count + 1))
+    declarationWhere := new ParserDeclarationWhereTable(new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)))
+    declaration := new InterfaceDeclarationTable(methodOutputs.FuncIndices, baseOutputs.BaseNameStarts, baseOutputs.BaseNameLengths, new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), declarationWhere, new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)), new int[](ColumnarScratch.Capacity(count + 1)))
     declarationResult := new ParserDeclarationResultTable(result.Values)
     methodCount := ParseInterfaceDeclarationCore(source, declarationTokens, count, interfaceIndex, declaration, declarationResult)
     if methodCount < 0 {
@@ -1580,9 +1580,8 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
         eventCount = result.Values[7]
     }
 
-    if eventCount > baseOutputs.EventNameTexts.Length || eventCount > baseOutputs.EventTypeTexts.Length {
-        return -1
-    }
+    ColumnarScratch.Require(baseOutputs.EventNameTexts, eventCount)
+    ColumnarScratch.Require(baseOutputs.EventTypeTexts, eventCount)
 
     e := 0
     while e < eventCount {
@@ -1596,8 +1595,8 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
             return -1
         }
 
-        baseOutputs.EventNameTexts[e] = eventName
-        baseOutputs.EventTypeTexts[e] = eventTypeText
+        ColumnarScratch.Write(baseOutputs.EventNameTexts, e, eventName)
+        ColumnarScratch.Write(baseOutputs.EventTypeTexts, e, eventTypeText)
         e = e + 1
     }
 
@@ -1608,9 +1607,8 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
         propertyCount = result.Values[8]
     }
 
-    if propertyCount > baseOutputs.PropertyNameTexts.Length || propertyCount > baseOutputs.PropertyTypeTexts.Length {
-        return -1
-    }
+    ColumnarScratch.Require(baseOutputs.PropertyNameTexts, propertyCount)
+    ColumnarScratch.Require(baseOutputs.PropertyTypeTexts, propertyCount)
 
     v := 0
     while v < propertyCount {
@@ -1624,14 +1622,16 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
             return -1
         }
 
-        baseOutputs.PropertyNameTexts[v] = propertyName
-        baseOutputs.PropertyTypeTexts[v] = propertyTypeText
+        ColumnarScratch.Write(baseOutputs.PropertyNameTexts, v, propertyName)
+        ColumnarScratch.Write(baseOutputs.PropertyTypeTexts, v, propertyTypeText)
         v = v + 1
     }
 
     baseCount := result.Values[2]
     typeParamCount := result.Values[4]
-    if baseOutputs.InterfaceNameTexts.Length < 1 || baseCount > baseOutputs.BaseNameTexts.Length || typeParamCount > baseOutputs.TypeParamTexts.Length {
+    ColumnarScratch.Require(baseOutputs.BaseNameTexts, baseCount)
+    ColumnarScratch.Require(baseOutputs.TypeParamTexts, typeParamCount)
+    if baseOutputs.InterfaceNameTexts.Length < 1 {
         return -1
     }
 
@@ -1651,9 +1651,9 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
         ifaceWhereCount = result.Values[6]
     }
 
-    if ifaceWhereCount > baseOutputs.WhereOwnerTexts.Length || ifaceWhereCount > baseOutputs.WhereItemCodes.Length || ifaceWhereCount > baseOutputs.WhereTypeTexts.Length {
-        return -1
-    }
+    ColumnarScratch.Require(baseOutputs.WhereOwnerTexts, ifaceWhereCount)
+    ColumnarScratch.Require(baseOutputs.WhereItemCodes, ifaceWhereCount)
+    ColumnarScratch.Require(baseOutputs.WhereTypeTexts, ifaceWhereCount)
 
     w := 0
     while w < ifaceWhereCount {
@@ -1662,8 +1662,8 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
             return -1
         }
 
-        baseOutputs.WhereOwnerTexts[w] = ownerName
-        baseOutputs.WhereItemCodes[w] = declaration.Where.ItemCodes[w]
+        ColumnarScratch.Write(baseOutputs.WhereOwnerTexts, w, ownerName)
+        ColumnarScratch.Write(baseOutputs.WhereItemCodes, w, declaration.Where.ItemCodes[w])
         constraintText := ""
         if declaration.Where.ItemCodes[w] == 0 {
             constraintText = ParserDeclarationCanonicalTypeText(source, declaration.Where.TypeStarts[w], declaration.Where.TypeLengths[w])
@@ -1672,7 +1672,7 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
             }
         }
 
-        baseOutputs.WhereTypeTexts[w] = constraintText
+        ColumnarScratch.Write(baseOutputs.WhereTypeTexts, w, constraintText)
         w = w + 1
     }
 
@@ -1685,7 +1685,7 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
             return -1
         }
 
-        baseOutputs.BaseNameTexts[baseIndex] = baseName
+        ColumnarScratch.Write(baseOutputs.BaseNameTexts, baseIndex, baseName)
         baseIndex = baseIndex + 1
     }
 
@@ -1696,16 +1696,17 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
             return -1
         }
 
-        baseOutputs.TypeParamTexts[typeParamIndex] = typeParamName
+        ColumnarScratch.Write(baseOutputs.TypeParamTexts, typeParamIndex, typeParamName)
         typeParamIndex = typeParamIndex + 1
     }
 
-    if methodCount > methodOutputs.NameTexts.Length || methodCount > methodOutputs.ReturnTexts.Length || methodCount > methodOutputs.ParamCounts.Length || methodCount > methodOutputs.BodyFlags.Length {
-        return -1
-    }
+    ColumnarScratch.Require(methodOutputs.NameTexts, methodCount)
+    ColumnarScratch.Require(methodOutputs.ReturnTexts, methodCount)
+    ColumnarScratch.Require(methodOutputs.ParamCounts, methodCount)
+    ColumnarScratch.Require(methodOutputs.BodyFlags, methodCount)
 
-    modifierScratch := new int[](count + 1)
-    modifierOutputs := new FunctionSignatureInfoOutputTable(new string[](0), new string[](0), new string[](0), new string[](0), modifierScratch, new int[](count + 1), new string[](count + 1), new int[](0), new string[](0), new string[](0), new string[](0), new string[](0), new string[](0), new int[](0), new int[](0), new string[](0))
+    modifierScratch := new int[](ColumnarScratch.Capacity(count + 1))
+    modifierOutputs := new FunctionSignatureInfoOutputTable(new string[](0), new string[](0), new string[](0), new string[](0), modifierScratch, new int[](ColumnarScratch.Capacity(count + 1)), new string[](ColumnarScratch.Capacity(count + 1)), new int[](0), new string[](0), new string[](0), new string[](0), new string[](0), new string[](0), new int[](0), new int[](0), new string[](0))
 
     flatParamCount := 0
     methodIndex := 0
@@ -1734,7 +1735,7 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
             return -1
         }
 
-        methodOutputs.NameTexts[methodIndex] = methodName
+        ColumnarScratch.Write(methodOutputs.NameTexts, methodIndex, methodName)
 
         returnRoot := signatureResult.Values[1]
         if returnRoot >= 0 {
@@ -1742,14 +1743,14 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
                 return -1
             }
 
-            methodOutputs.ReturnTexts[methodIndex] = TypeReferenceCanonicalTextCore(source, canonicalNodes, returnRoot)
+            ColumnarScratch.Write(methodOutputs.ReturnTexts, methodIndex, TypeReferenceCanonicalTextCore(source, canonicalNodes, returnRoot))
         } else {
-            methodOutputs.ReturnTexts[methodIndex] = "void"
+            ColumnarScratch.Write(methodOutputs.ReturnTexts, methodIndex, "void")
         }
 
-        if flatParamCount + paramCount > methodOutputs.ParamNameTexts.Length || flatParamCount + paramCount > methodOutputs.ParamTypeTexts.Length || flatParamCount + paramCount > methodOutputs.ParamModifierKinds.Length {
-            return -1
-        }
+        ColumnarScratch.Require(methodOutputs.ParamNameTexts, flatParamCount + paramCount)
+        ColumnarScratch.Require(methodOutputs.ParamTypeTexts, flatParamCount + paramCount)
+        ColumnarScratch.Require(methodOutputs.ParamModifierKinds, flatParamCount + paramCount)
 
         paramIndex := 0
         while paramIndex < paramCount {
@@ -1764,13 +1765,13 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
             }
 
             flatSlot := flatParamCount + paramIndex
-            methodOutputs.ParamNameTexts[flatSlot] = paramName
-            methodOutputs.ParamTypeTexts[flatSlot] = TypeReferenceCanonicalTextCore(source, canonicalNodes, paramRoot)
-            methodOutputs.ParamModifierKinds[flatSlot] = modifierScratch[paramIndex]
+            ColumnarScratch.Write(methodOutputs.ParamNameTexts, flatSlot, paramName)
+            ColumnarScratch.Write(methodOutputs.ParamTypeTexts, flatSlot, TypeReferenceCanonicalTextCore(source, canonicalNodes, paramRoot))
+            ColumnarScratch.Write(methodOutputs.ParamModifierKinds, flatSlot, modifierScratch[paramIndex])
             paramIndex = paramIndex + 1
         }
 
-        methodOutputs.ParamCounts[methodIndex] = paramCount
+        ColumnarScratch.Write(methodOutputs.ParamCounts, methodIndex, paramCount)
         flatParamCount = flatParamCount + paramCount
 
         // WHAT FOLLOWS A SIGNATURE SAYS WHETHER IT HAS A BODY: a `{` opens one, and the next member or
@@ -1779,9 +1780,9 @@ func ParseInterfaceDeclarationSignatureInfoCore(source: string, tokens: ParserTo
         // named here too, or a bodiless method followed by one reads as a malformed declaration.
         declarationTokensAfterSignature := new ParserDeclarationTokenTable(tokens.Kinds, tokens.Starts, tokens.ValueLengths)
         if tokens.Kinds[afterSignature] == 129 {
-            methodOutputs.BodyFlags[methodIndex] = 1
+            ColumnarScratch.Write(methodOutputs.BodyFlags, methodIndex, 1)
         } else if tokens.Kinds[afterSignature] == 7 || tokens.Kinds[afterSignature] == 130 || ParseInterfaceDeclarationMemberIsEvent(source, declarationTokensAfterSignature, count, afterSignature) || ParseInterfaceDeclarationMemberIsValue(declarationTokensAfterSignature, count, afterSignature) {
-            methodOutputs.BodyFlags[methodIndex] = 0
+            ColumnarScratch.Write(methodOutputs.BodyFlags, methodIndex, 0)
         } else {
             return -1
         }
@@ -1842,17 +1843,16 @@ func DirectLocalFunctionTokenIndicesCore(tokens: LocalFunctionTokenTable, nodes:
         }
 
         if nodes.Kinds[stmtNode] == 41 {
-            if resultCount >= results.NodeIndices.Length || resultCount >= results.FuncTokenIndices.Length {
-                return -1
-            }
+            ColumnarScratch.Require(results.NodeIndices, resultCount + 1)
+            ColumnarScratch.Require(results.FuncTokenIndices, resultCount + 1)
 
             funcTokenIndex := TokenIndexByKindStartCore(declarationTokens, tokens.Count, 7, nodes.ValueStarts[stmtNode])
             if funcTokenIndex < 0 {
                 return -1
             }
 
-            results.NodeIndices[resultCount] = stmtNode
-            results.FuncTokenIndices[resultCount] = funcTokenIndex
+            ColumnarScratch.Write(results.NodeIndices, resultCount, stmtNode)
+            ColumnarScratch.Write(results.FuncTokenIndices, resultCount, funcTokenIndex)
             resultCount = resultCount + 1
         }
 
