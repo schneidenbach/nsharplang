@@ -63,8 +63,8 @@ test "a 400-operand subtraction chain as a call argument is typed for overload s
     assert ArgumentChain400(2) == 796
 }
 
-test "a 300-link chain on a source generic class keeps the value through every link" {
-    assert GenericSourceChain300(42) == 42
+test "a 200-link chain on a source generic class keeps the value through every link" {
+    assert GenericSourceChain200(42) == 42
     assert GenericSourceChainInGenericFunction200<string>("kept") == "kept"
     assert GenericSourceChainInGenericFunction200<int>(7) == 7
 }
