@@ -2655,14 +2655,15 @@ class ColumnarIteratorEmitContext {
             return true
         }
         // Reflection.Emit's constructed source types throw from IsAssignableFrom, including for
-        // the universally valid reference conversion to object. Keep that exact widening explicit.
-        if fieldType == typeof(object) && valueType != null && !valueType.IsValueType {
+        // the universally valid reference conversion to object. Keep that exact widening explicit,
+        // except for open generic parameters which still require a `box` conversion.
+        if fieldType == typeof(object) && valueType != null && !valueType.IsValueType && !valueType.IsGenericParameter {
             return true
         }
         // A BUILDER-BOUND handle cannot answer an assignability question at all under persisted emit —
         // `TypeBuilder` and a generic instantiation over one both throw from `IsAssignableFrom` — so
         // identity is the only answer such a pair gets.
-        if fieldType == null || valueType == null || RuntimeTypeShapeFacts.ContainsBuilderBoundTypeThroughElements(fieldType) || RuntimeTypeShapeFacts.ContainsBuilderBoundTypeThroughElements(valueType) || fieldType.IsValueType || valueType.IsValueType {
+        if fieldType == null || valueType == null || RuntimeTypeShapeFacts.ContainsBuilderBoundTypeThroughElements(fieldType) || RuntimeTypeShapeFacts.ContainsBuilderBoundTypeThroughElements(valueType) || fieldType.IsValueType || valueType.IsValueType || fieldType.IsGenericParameter || valueType.IsGenericParameter {
             return false
         }
         return fieldType.IsAssignableFrom(valueType)
@@ -2724,6 +2725,25 @@ class ColumnarIteratorEmitContext {
             index = index + 1
         }
         return false
+    }
+
+    func TryDefineDisjointHoistedField(uniqueName: string, fieldType: Type, out field: FieldInfo): bool {
+        field = null
+        if uniqueName == null || uniqueName.Length == 0 || fieldType == null || fieldType.FullName == "System.Void" || fieldType.IsByRef || fieldType.IsPointer {
+            return false
+        }
+        builder := Builder
+        if builder == null {
+            throw new InvalidOperationException("Iterator body lowering requires the state-machine builder to define a hoisted field.")
+        }
+        defined := builder.DefineField(uniqueName, fieldType, FieldAttributes.Public)
+        handle: FieldInfo = defined
+        instantiation := GenericMemberType
+        if instantiation != null {
+            handle = TypeBuilder.GetField(instantiation, defined)
+        }
+        field = handle
+        return true
     }
 
     private func FieldIndex(name: string): int {
@@ -8090,7 +8110,16 @@ class ColumnarIteratorBodyPlanner {
             livePool = FieldPool(emit, liveName)
         }
         storageType := elementType
-        if !TryResolveLoopVariableStorage(emit, varName, elementType, out storageType) {
+        let disjointLoopField: FieldInfo? = null
+        let previousLoopField: FieldInfo? = null
+        if !emit.Context.IsStackLocal(varName) && !emit.Context.IsLoopCaptured(varName) && emit.Context.IsFieldDefined(varName) {
+            if !emit.Context.TryDefineDisjointHoistedField("<>__aenumVar" + ordinal.ToString() + "_" + varName, elementType, out disjointLoopField) {
+                return false
+            }
+            if emit.Context.RequiredScope().HasField(varName) {
+                previousLoopField = emit.Context.RequiredScope().FieldHandle(varName)
+            }
+        } else if !TryResolveLoopVariableStorage(emit, varName, elementType, out storageType) {
             return false
         }
 
@@ -8151,6 +8180,8 @@ class ColumnarIteratorBodyPlanner {
             if !AppendFreshLoopCaptureBoxFromStack(emit, varName, storageType) {
                 return false
             }
+        } else if disjointLoopField != null {
+            emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), emit.Plan.AddField(disjointLoopField))
         } else {
             emit.Plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), FieldPool(emit, varName))
         }
@@ -8158,7 +8189,13 @@ class ColumnarIteratorBodyPlanner {
         // MoveNextAsync; `break` reaches the normal exit, after which the handler awaits
         // DisposeAsync exactly once.
         emit.PushLoop(condLabel, afterLabel, true)
+        if disjointLoopField != null {
+            emit.Context.RequiredScope().PublishField(varName, disjointLoopField)
+        }
         bodyFalls := EmitLoopVariableBody(emit, bodyNode, varName)
+        if previousLoopField != null {
+            emit.Context.RequiredScope().PublishField(varName, previousLoopField)
+        }
         emit.PopLoop()
         if bodyFalls {
             emit.Plan.AppendLabelInstruction(ColumnarCodePlanContract.Br(), condLabel)
