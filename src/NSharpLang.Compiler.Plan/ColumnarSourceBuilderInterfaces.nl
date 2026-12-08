@@ -50,6 +50,18 @@ static class ColumnarSourceBuilderInterfaces {
                 for interfaceType in recorded {
                     AppendUnique(interfaceType, result, depth)
                 }
+            } else {
+                directReflected := new Type[](0)
+                try {
+                    directReflected = builder.GetInterfaces()
+                } catch {
+                    directReflected = new Type[](0)
+                }
+                if directReflected != null {
+                    for interfaceType in directReflected {
+                        AppendUnique(interfaceType, result, depth)
+                    }
+                }
             }
             // A baked type lists what its BASE implements too, so a source class deriving from a
             // source `Bag: IEnumerable<string>` has `IEnumerable<string>` exactly as `Bag` does.
