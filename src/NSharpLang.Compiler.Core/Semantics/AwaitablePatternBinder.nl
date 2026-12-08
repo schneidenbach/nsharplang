@@ -120,7 +120,7 @@ class AwaitablePatternBinder {
     static func TryBindReflection(awaitableType: Type, out binding: AwaitablePatternBinding?, out hasApplicableInstanceGetAwaiter: bool): bool {
         binding = null
         hasApplicableInstanceGetAwaiter = false
-        if awaitableType == null || Nullable.GetUnderlyingType(awaitableType) != null || awaitableType.IsGenericParameter {
+        if awaitableType == null || ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(awaitableType) != null || awaitableType.IsGenericParameter {
             return false
         }
 
@@ -210,7 +210,7 @@ class AwaitablePatternBinder {
             return IsValueType(nullable.InnerType)
         }
         reflected := candidate as ReflectionTypeInfo
-        return reflected != null && Nullable.GetUnderlyingType(reflected.Type) != null
+        return reflected != null && ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(reflected.Type) != null
     }
 
     static func IsValueType(candidate: TypeInfo): bool {

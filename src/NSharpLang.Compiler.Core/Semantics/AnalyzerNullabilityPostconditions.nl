@@ -143,7 +143,7 @@ class AnalyzerNullabilityPostconditions {
             return definition != null && CannotContainNull(definition)
         }
         reflected := candidate as ReflectionTypeInfo
-        return reflected != null && reflected.Type.IsValueType && Nullable.GetUnderlyingType(reflected.Type) == null
+        return reflected != null && reflected.Type.IsValueType && ExternalUserDefinedConversions.NullableUnderlyingTypeOrNull(reflected.Type) == null
     }
 
     // WHAT A PARAMETER'S DECLARED TYPE SAYS ITS VALUE WILL BE — the SAME question a dereference is

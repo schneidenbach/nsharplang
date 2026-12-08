@@ -1358,7 +1358,7 @@ class ColumnarDeclarationPlanner {
                 } else {
                     // A dispatched property's accessors take the slot attributes its inheritance word
                     // means — the same word an auto-property's accessors take.
-                    propertyWords[member] = ColumnarAutoPropertyEmitter.AccessorAttributeWord(PublicFieldAttribute(), false, property.InheritanceKind, true, false)
+                    propertyWords[member] = ColumnarAutoPropertyEmitter.AccessorAttributeWord(MethodVisibilityAttributes(property.Name, property.VisibilityModifierFlags), false, property.InheritanceKind, true, false)
                 }
                 propertyGetters[member] = PropertyGetterName(property.Name)
                 propertySetters[member] = PropertySetterName(property.Name)

@@ -1719,9 +1719,10 @@ class ColumnarIteratorRealization {
         }
         ColumnarCodePlanExecutor.Execute(moveNextPlan, moveNext.GetILGenerator(), ModifiedMemberReferencesOf(bodyFacts))
 
+        machineBuilderField := machineTypeParameters.Length > 0 ? TypeBuilder.GetField(machineType, definitionFields[shape.FieldNames.Length - 1]) : fields[shape.FieldNames.Length - 1]
         setStateMachineIl := setStateMachine.GetILGenerator()
         setStateMachineIl.Emit(OpCodes.Ldarg_0)
-        setStateMachineIl.Emit(OpCodes.Ldflda, fields[shape.FieldNames.Length - 1])
+        setStateMachineIl.Emit(OpCodes.Ldflda, machineBuilderField)
         setStateMachineIl.Emit(OpCodes.Ldarg_1)
         setStateMachineIl.Emit(OpCodes.Call, setStateMachineBuilder)
         setStateMachineIl.Emit(OpCodes.Ret)
