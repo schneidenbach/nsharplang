@@ -1538,6 +1538,11 @@ class ColumnarCodePlanExecutor {
     // storage half of the split and this half keeps the rest of it (a by-ref type still names no
     // metadata a token can carry).
     //
+    // The same split admits a GENERIC TYPE DEFINITION. `typeof(List<>)` and `typeof(Dictionary<,>)`
+    // are the C# unbound generic names (§12.8.18), and their lowering is `ldtoken` of the definition's
+    // own TypeDef/TypeRef token. A baked definition stays refused in every storage row below, where it
+    // would mean a plan that lost its type arguments; as a token operand it is exactly what was written.
+    //
     // A row is metadata-only when NO argument slot, plan local or non-`ldtoken` instruction references
     // it; a row shared by a `ldtoken` and a `newarr` stays storable, so the relaxation can never widen
     // beyond the token itself.
@@ -1571,9 +1576,6 @@ class ColumnarCodePlanExecutor {
     static func ValidateMetadataReferenceType(valueType: Type, role: string, schemaName: string) {
         if valueType.IsByRef {
             throw new InvalidOperationException(schemaName + " " + role + " types cannot be null, void, or by-reference.")
-        }
-        if valueType.IsGenericTypeDefinition && !(valueType is TypeBuilder) {
-            throw new InvalidOperationException(schemaName + " " + role + " types cannot be generic type definitions.")
         }
     }
 

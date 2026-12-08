@@ -1259,6 +1259,60 @@ onChange: EventHandler<PriceArgs> = (sender, args) => {
 }
 ```
 
+The element type of a library collection may be one of your own too. A lambda passed to
+`List<PriceArgs>.Sort`, `Find` or `FindIndex` gets `PriceArgs` parameters, so it can pass them on to a
+function that expects a `PriceArgs`:
+
+```n#
+prices.Sort((left, right) => Ranking.Score(left).CompareTo(Ranking.Score(right)))
+```
+
+#### Delegate creation expressions
+
+A delegate creation expression `new D(...)` takes a single lambda or method group. The lambda
+gets its parameter types from `D`, and the method group binds the overload that matches `D`:
+
+```n#
+func isNegative(x: int): bool => x < 0
+
+negative := new Predicate<int>(x => x < 0)
+increment := new Func<int, int>(x => x + 1)
+byValue := new Comparison<int>((a, b) => a - b)
+five := new Func<int>(() => 5)
+fromMethod := new Predicate<int>(isNegative)
+```
+
+#### A lambda passed to an overloaded API
+
+When a lambda is passed to an overloaded method or constructor, the analyzer decides which overload
+applies, and so which delegate the lambda becomes, using the C# rules:
+
+- The lambda must have the delegate's parameter count.
+- A parameter whose type you wrote must be exactly the delegate's parameter type.
+- An `async` lambda needs a delegate that returns a task.
+- Every value the body returns must convert to the delegate's return type.
+- Among the overloads that remain, a delegate that keeps the body's value is preferred.
+
+A parameter declared as `System.Delegate` supplies no parameter types to a lambda. An implicitly
+typed handler such as `app.MapGet("/health", async ctx => { ... })` gets `ctx` from the
+`RequestDelegate` overload.
+
+Code generation then uses that same overload. It does not make a second choice of its own:
+
+```n#
+Parallel.For(0, 10, i => queue.Enqueue(i))                  // Action<int>, the int bounds
+Parallel.Invoke(() => first(), () => second())              // the params Action[] form
+Enumerable.Range(0, 100).AsParallel().Select(x => x * 2)    // ParallelQuery<int>.Select
+t := Task.Run(() => { return 7 })                           // Func<int>: an int is not a Task
+timer := new Timer(_ => done.Set(), null, 10, -1)           // TimerCallback, the int periods
+Parallel.For(0, 10, (i: long) => total.Add(i))              // Action<long>: the written type decides
+```
+
+A `params` method gets its expanded form (one lambda per array element) only when no normal form
+applies. In the same way, a trailing optional parameter is filled with its default only when no
+overload takes the arguments exactly as written. For example, `await query.ToListAsync()` passes the
+default `CancellationToken`.
+
 ### Calling a delegate held in a member
 
 A delegate stored in a field or a property is called through its owner exactly as a method is — the
@@ -1311,6 +1365,43 @@ first := handlers[0](event)            // and the one the list holds
 // Explicit types
 convert := items.Select((string s) => int.Parse(s))
 ```
+
+### Passing a lambda to a framework method
+
+You can pass a lambda directly to a .NET method that accepts a delegate. The method's signature
+provides the parameter and return types for the lambda.
+
+```n#
+import System.Collections.Concurrent
+import System.Linq
+import System.Threading.Tasks
+
+func Squares(n: int): int {
+    seen := new ConcurrentQueue<int>()
+    Parallel.For(0, n, i => seen.Enqueue(i * i))   // Parallel.For(int, int, Action<int>)
+    return seen.Count
+}
+
+func Doubled(): int => Enumerable.Range(0, 100).AsParallel().Select(x => x * 2).Sum()
+```
+
+A lambda can capture a local that holds an object and still let the enclosing body change that
+object's members. Writing `job.Output = "..."` changes the object, not the variable `job`, so the
+lambda and the body keep sharing the same object.
+
+```n#
+func Run(job: Job) {
+    worker := Task.Run(() => Fill(job))
+    worker.Wait()
+    if job.Output == "" {
+        job.Output = "empty"
+    }
+}
+```
+
+If an inline lambda in a generator or async body reports [`NL103`](./errors/NL103.md), try assigning
+it to a local with an explicit delegate type before passing it. Methods that take expression trees,
+such as Entity Framework's `HasKey(p => p.Id)`, require expression-tree lowering.
 
 ### Lambda Without Parentheses (Single Parameter)
 
@@ -2223,6 +2314,17 @@ or before a leading `.` or `?.`. The rule applies uniformly to top-level and loc
 methods, expression-bodied properties, and statement expressions; the continued line must remain
 part of the expression.
 
+Any other operator at the start of a line begins a new statement, so put the operator at the end
+of the line you are continuing:
+
+```n#
+total := price +
+    shipping        // one expression
+
+total := price
+    + shipping      // two statements: `total := price`, then `+shipping` (an error)
+```
+
 A `void` expression body **performs** its expression rather than returning it, so the expression
 must itself produce nothing:
 
@@ -2667,6 +2769,68 @@ func examples(items: List<Query>, words: string[], text: string, map: Dictionary
 The element type may be a type your own project declares — `List<Query>` above is an
 `IEnumerable<Query>` exactly as `List<string>` is an `IEnumerable<string>`.
 
+When several `this` functions share a name, the receiver is **argument zero** of the call and is
+compared exactly like a written argument under [Which overload a call means](#which-overload-a-call-means):
+
+```n#
+func Describe(this _value: object): string => "object"
+func Describe(this _value: string): string => "string"
+func Label(this _value: string, _key: int): string => "int key"
+func Label(this _value: string, _key: string): string => "string key"
+func Pick(this _value: object, _other: string): string => "first"
+func Pick(this _value: string, _other: object): string => "second"
+
+func examples(count: int) {
+    "s".Describe()   // "string": `string` is the receiver's own type
+    count.Describe() // "object": only `this object` accepts an `int`
+    "s".Label(1)     // "int key": the receiver ties, the written argument decides
+    // "s".Pick("t") is NL414: the receiver prefers the second, the argument the first
+}
+```
+
+Two **generic** `this` functions can close to the same parameter types for one receiver. They are then
+separated by the types each declaration wrote, receiver included: `T[]`, `List<T>` and
+`IEnumerable<T>` each say more than a bare `T`, and `List<List<T>>` says more than `List<T>`. A generic
+candidate whose inferred type arguments break its `where` constraints does not compete at all:
+
+```n#
+import System
+import System.Collections.Generic
+
+func Pick<T>(this _value: T[]): string => "array"
+func Pick<T>(this _value: T): string => "any"
+func Kind<T>(this _value: T): string where T: IComparable => "comparable"
+func Kind(this _value: object): string => "object"
+
+func examples(numbers: int[], items: List<int>) {
+    numbers.Pick()      // "array": both close to `int[]`, and `T[]` is the more specific written type
+    items.Pick()        // "any": only the bare `T` accepts a `List<int>`
+    5.Kind()            // "comparable": `T` is `int`, the receiver's own type
+    new Object().Kind() // "object": `object` is not `IComparable`, so the generic one does not apply
+}
+```
+
+The same holds when an argument is a lambda or a method group: the receiver and the delegate
+parameter select the `this` function, never the order the declarations were written in. A receiver
+whose type is a type parameter `T` converts only to `object` (and to its constraints), so an
+unconstrained `T` calls the `this object` overload for every instantiation, as in C#:
+
+```n#
+import System
+
+func Apply(this x: int, f: Func<int, int>): int => f(x)
+func Apply(this s: string, f: Func<string, string>): string => f(s)
+func Describe(this _value: object): string => "object"
+func Describe(this _value: string): string => "string"
+func Use<T>(value: T): string => value.Describe()
+
+func examples() {
+    5.Apply((x) => x + 1)       // 6
+    "a".Apply((s) => s + "b")   // "ab"
+    Use("s")                    // "object": inside `Use`, `value` is a `T`, not a `string`
+}
+```
+
 A lambda argument is typed by the selected parameter, so the compiler chooses the method first and
 types the lambda afterwards when the other arguments or an explicit type-argument list identify one
 candidate. Same-arity delegate targets that need the lambda body to choose between them remain
@@ -2777,19 +2941,19 @@ When you write the type arguments, an inline lambda is bound after they are fixe
 a delegate parameter with the same number of parameters, which is how
 `services.AddSingleton<Svc>(sp => new Svc())` chooses the factory overload over the instance one. Two
 same-arity overloads such as `Action<T>` and `Func<T, int>` both accept `_ => ...`, and parameterless
-`Action` and `Func<T>` both accept `() => ...`; those calls remain declined. Overloads that differ only
-by what the lambda body returns (`Task.Run<int>(() => 1)`) also remain ambiguous. Assign the lambda to a
-typed local.
+`Action` and `Func<T>` both accept `() => ...`. When overloads like these differ only in what the
+lambda body returns, the compiler uses the overload that analysis chose with the body's type known. So
+`Task.Run<int>(() => 1)` and `Task.Run<int>(() => { return 1 })` bind `Func<int>`, not
+`Func<Task<int>>`.
 
 A public generic method inherited from an external base is callable bare, through `this`, or through an
 expression receiver, with its type arguments written (`Set<Person>()` inside a `DbContext` subclass).
 Source declarations are filtered by generic arity, so a derived `Set(int)` leaves an inherited
 `Set<Person>()` candidate available. Protected generic methods from external bases remain unsupported.
 Inherited calls inside a lambda or local function also remain unsupported because the receiver is a
-closure. For explicit generic calls with an inline lambda, overload selection uses the lambda's
-parameter count after written type arguments close the candidates. Same-arity `Action<T>` and
-`Func<T, TResult>` overloads, and parameterless overloads whose lambda bodies need return-type
-inference such as `Task.Run<int>(() => 1)`, remain declined; assign the lambda to a typed local.
+closure. For explicit generic calls with an inline lambda, the written type arguments close the
+candidates first and the lambda's parameter count narrows them. If more than one candidate is left,
+the overload analysis selected (with the lambda body typed) is the one that is called.
 
 ### Extensions over a type parameter
 

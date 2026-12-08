@@ -84,12 +84,21 @@ class AnalyzerInvocationBinding {
     ParameterIndexByArgument: int[]
     SourceSlotOwnerType: TypeInfo?
 
+    // THE TYPE EACH WRITTEN ARGUMENT WAS CONVERTED TO, in written order, once the overload was
+    // chosen and its type parameters fixed — null for a position the analyzer has no answer for.
+    // For a lambda this is the DELEGATE the lambda became (`Func<int>`, `TimerCallback`,
+    // `Comparison<Thing>`), which is the one fact a lowering cannot recompute from the syntax: a
+    // lambda has no type of its own, so a second overload resolution over it would be a second,
+    // possibly different, decision. The lowerings read this instead of deciding again.
+    ArgumentParameterTypes: TypeInfo?[]?
+
     constructor(sourceFunction: FunctionTypeInfo?, reflectedMethod: MethodInfo?, isExtension: bool, parameterIndexByArgument: int[], sourceSlotOwnerType: TypeInfo?) {
         SourceFunction = sourceFunction
         ReflectedMethod = reflectedMethod
         IsExtension = isExtension
         ParameterIndexByArgument = parameterIndexByArgument
         SourceSlotOwnerType = sourceSlotOwnerType
+        ArgumentParameterTypes = null
     }
 }
 
@@ -117,6 +126,7 @@ class CallAnalysisState {
     SelectedSourceFunction: FunctionTypeInfo?
     SelectedReflectedMethod: MethodInfo?
     SelectedReflectedParameterIndexByArgument: int[]?
+    SelectedReflectedArgumentParameterTypes: TypeInfo?[]?
     SelectedReflectedMethodGroupArguments: Dictionary<int, FunctionTypeInfo>?
     SelectedInvocationIsExtension: bool
     ReceiverType: TypeInfo?
@@ -220,6 +230,7 @@ class CallAnalysisState {
         SelectedSourceFunction = null
         SelectedReflectedMethod = null
         SelectedReflectedParameterIndexByArgument = null
+        SelectedReflectedArgumentParameterTypes = null
         SelectedReflectedMethodGroupArguments = null
         SelectedInvocationIsExtension = false
         ReceiverType = null
@@ -373,7 +384,9 @@ class AnalyzerCallAnalysis {
                     index += 1
                 }
             }
-            return new AnalyzerInvocationBinding(null, state.SelectedReflectedMethod, state.SelectedInvocationIsExtension, parameterIndices, sourceSlotOwnerType ?? state.ReceiverType)
+            reflectedBinding := new AnalyzerInvocationBinding(null, state.SelectedReflectedMethod, state.SelectedInvocationIsExtension, parameterIndices, sourceSlotOwnerType ?? state.ReceiverType)
+            reflectedBinding.ArgumentParameterTypes = state.SelectedReflectedArgumentParameterTypes
+            return reflectedBinding
         }
         return null
     }
@@ -1668,6 +1681,26 @@ class AnalyzerCallAnalysis {
         return result
     }
 
+    // THE CONVERTED TYPE OF EVERY WRITTEN ARGUMENT, read off the candidate that bound. An expanded
+    // `params` element answers its element type, exactly as the finalising walk checked it.
+    static func ReflectionArgumentParameterTypes(finalizeState: ReflectionCallFinalizeState, argumentCount: int): TypeInfo?[] {
+        result := new TypeInfo?[](argumentCount)
+        if finalizeState == null {
+            return result
+        }
+
+        for supplied in finalizeState.SuppliedArguments {
+            parameterIndex := supplied.ParameterIndex
+            if supplied.ArgumentIndex < 0 || supplied.ArgumentIndex >= result.Length || parameterIndex < 0 || parameterIndex >= finalizeState.OpenParameters.Length {
+                continue
+            }
+
+            result[supplied.ArgumentIndex] = AnalyzerReflectionArgumentBinder.ConvertSuppliedArgumentType(supplied, finalizeState.OpenParameters[parameterIndex], finalizeState.WorkingBindings, finalizeState.WorkingTypeInfoBindings, finalizeState.HasTypeInfoOverrides)
+        }
+
+        return result
+    }
+
     func AdvanceFinalizeReflectionCall(state: CallAnalysisState): CallAnalysisRequest? {
         finalizeState := state.FinalizeState
         if finalizeState == null {
@@ -1710,6 +1743,7 @@ class AnalyzerCallAnalysis {
         state.FinalizeState = null
         if bound != null {
             state.SelectedReflectedParameterIndexByArgument = ReflectionParameterIndices(finalizeState, state.Call.Arguments.Count)
+            state.SelectedReflectedArgumentParameterTypes = ReflectionArgumentParameterTypes(finalizeState, state.Call.Arguments.Count)
             // FINALIZER REFUSAL FOLLOWS THE SELECTED METHOD, not the unresolved group. A legal
             // overload may share the name with object.Finalize, and only ordinary overload binding
             // can establish which member this call names.

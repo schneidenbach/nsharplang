@@ -383,6 +383,10 @@ class AnalyzerReflectionArgumentBinder {
                 return false
             }
 
+            if !WrittenLambdaParametersFit(lambda, openParameterType, bindings) {
+                return false
+            }
+
             // AN `async` LAMBDA IS NOT A CANDIDATE FOR A DELEGATE THAT RETURNS NO TASK. `Task.Run`
             // declares `Action` beside `Func<Task>` and `Func<TResult>` beside `Func<Task<TResult>>`,
             // and by arity alone an `async () => …` fits all four; without this the `Action` overload
@@ -778,6 +782,60 @@ class AnalyzerReflectionArgumentBinder {
     //
     // A NULL answer means "not a delegate at all". A delegate with no `Invoke` answers with an
     // unknown-returning signature instead, so a caller can tell "no signature" from "not callable".
+    // AN EXPLICITLY TYPED LAMBDA CONVERTS ONLY TO A DELEGATE WITH THOSE PARAMETER TYPES (C# §10.7.1:
+    // each written parameter type is identical to the delegate's). `app.Use(async (ctx: HttpContext,
+    // next: RequestDelegate) => …)` fits `Use(Func<HttpContext, RequestDelegate, Task>)` and not
+    // `Use(Func<HttpContext, Func<Task>, Task>)`, though both have two parameters. The comparison is
+    // made on the CLR types: the delegate's `Invoke` parameters as this candidate's bindings close
+    // them, against the written type's CLR type. An untyped parameter, a written type with no CLR
+    // type (a source declaration), a by-ref position, and a delegate position that still names an
+    // unbound type parameter stay undecided here, for the selected candidate's lambda analysis.
+    func WrittenLambdaParametersFit(lambda: LambdaExpression, openDelegateType: Type, clrBindings: Dictionary<Type, Type>): bool {
+        delegateType := AnalyzerReflectionTypeConversion.ApplyReflectionBindings(openDelegateType, clrBindings)
+        expressionDelegateType: Type = typeof(object)
+        if AnalyzerFunctionTypeFactory.TryGetExpressionTreeDelegateType(delegateType, out expressionDelegateType) {
+            delegateType = expressionDelegateType
+        }
+        invoke := delegateType.GetMethod("Invoke")
+        if invoke == null {
+            return true
+        }
+        delegateParameters := invoke.GetParameters()
+        index := 0
+        while index < lambda.Parameters.Count && index < delegateParameters.Length {
+            parameter := lambda.Parameters[index]
+            delegateParameterType := delegateParameters[index].ParameterType
+            index = index + 1
+            if !AnalyzerLambdaAnalysis.HasExplicitParameterType(parameter) || delegateParameterType.IsByRef || delegateParameterType.ContainsGenericParameters {
+                continue
+            }
+
+            writtenType := typeResolver.ResolveType(parameter.Type)
+            if writtenType == null || BuiltInTypes.IsUnknown(writtenType) {
+                continue
+            }
+            writtenClrType := clrTypeConversion.TryConvertTypeInfoToClrType(writtenType)
+            if writtenClrType == null || writtenClrType.IsByRef || writtenClrType.ContainsGenericParameters {
+                continue
+            }
+
+            if !IsSameClrType(writtenClrType, delegateParameterType) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    // One CLR type, possibly read twice: the same object, or the same assembly-qualified identity.
+    static func IsSameClrType(left: Type, right: Type): bool {
+        if left == right {
+            return true
+        }
+        leftName := left.AssemblyQualifiedName
+        return leftName != null && leftName == right.AssemblyQualifiedName
+    }
+
     func CreateDelegateSignatureFromOpenType(openDelegateType: Type, typeInfoOverrides: Dictionary<Type, TypeInfo>, clrBindings: Dictionary<Type, Type>): FunctionTypeInfo? {
         effectiveOpenType := openDelegateType
         resolvedType := AnalyzerReflectionTypeConversion.ApplyReflectionBindings(openDelegateType, clrBindings)
@@ -856,7 +914,7 @@ class AnalyzerReflectionArgumentBinder {
         while invokeIndex < invokeParameters.Length {
             invokeParameter := invokeParameters[invokeIndex]
             if openInvokeParameters != null && openInvokeParameters[invokeIndex].ParameterType.IsGenericParameter {
-                parameterTypeList.Add(AnalyzerReflectionTypeConversion.ConvertReflectionTypeWithOverrides(invokeParameter.ParameterType, typeInfoOverrides, clrBindings))
+                parameterTypeList.Add(AnalyzerReflectionTypeConversion.ConvertReflectionTypeWithOverrides(OpenDelegateTypeArgument(effectiveOpenType, openInvokeParameters[invokeIndex].ParameterType, invokeParameter.ParameterType), typeInfoOverrides, clrBindings))
             } else {
                 parameterTypeList.Add(AnalyzerReflectionTypeConversion.ConvertParameterWithOverrides(invokeParameter, typeInfoOverrides, clrBindings))
             }
@@ -869,12 +927,32 @@ class AnalyzerReflectionArgumentBinder {
         signature.ParameterTypes = parameterTypeList
         signature.ParameterModifiers = parameterModifierList
         if openInvokeReturnType != null && openInvokeReturnType.IsGenericParameter {
-            signature.ReturnType = AnalyzerReflectionTypeConversion.ConvertReflectionTypeWithOverrides(invokeMethod.ReturnType, typeInfoOverrides, clrBindings)
+            signature.ReturnType = AnalyzerReflectionTypeConversion.ConvertReflectionTypeWithOverrides(OpenDelegateTypeArgument(effectiveOpenType, openInvokeReturnType, invokeMethod.ReturnType), typeInfoOverrides, clrBindings)
         } else {
             signature.ReturnType = AnalyzerReflectionTypeConversion.ConvertReturnWithOverrides(invokeMethod, typeInfoOverrides, clrBindings)
         }
 
         return signature
+    }
+
+    // THE TYPE ARGUMENT THE PARAMETER'S OWN SPELLING GIVES A DELEGATE TYPE PARAMETER. `List<T>.Sort`
+    // declares `Comparison<T>`, and for a `List<Thing>` over a source `Thing` the CLR side is the
+    // `object` surrogate: the closed `Invoke` reads `(object, object)`, while the open spelling reads
+    // the list's own `T`, which the N# bindings map to `Thing`. The overrides are keyed by that open
+    // parameter, so the open argument is what must be converted, exactly as the `Func`/`Action` arm
+    // above converts `effectiveOpenType`'s arguments. `closed` answers when the spelling has none.
+    static func OpenDelegateTypeArgument(effectiveOpenType: Type, delegateTypeParameter: Type, closed: Type): Type {
+        if !effectiveOpenType.IsGenericType || !delegateTypeParameter.IsGenericParameter || delegateTypeParameter.DeclaringMethod != null {
+            return closed
+        }
+
+        arguments := effectiveOpenType.GetGenericArguments()
+        position := delegateTypeParameter.GenericParameterPosition
+        if position < 0 || position >= arguments.Length {
+            return closed
+        }
+
+        return arguments[position]
     }
 
     // THE FIRST PASS OVER ONE CANDIDATE: does this reflected method accept this call at all, and
@@ -1242,12 +1320,11 @@ class AnalyzerReflectionArgumentBinder {
     // is how a selected method group's own parameter and return types flow back into the reflected
     // method's type parameters.
     func PopulateReflectionBindingsFromTypeInfo(openType: Type, sourceType: TypeInfo, bindings: Dictionary<Type, Type>, typeInfoBindings: Dictionary<Type, TypeInfo>, allowsLift: bool) {
-        // `unknown` IS NOT AN INFERENCE. It is the analyzer's answer for an expression it could not
-        // type at all, and recording it would close the method over a type the program never wrote —
-        // a lambda with an unanalysable body would silently fix the very type parameter its body was
-        // supposed to decide. The position stays open, which is a non-finalisation rather than a
-        // guess.
-        if BuiltInTypes.IsUnknown(sourceType) {
+        // `unknown` and `void` ARE NOT VALID GENERIC INFERENCES. `unknown` is the analyzer's answer
+        // for an expression it could not type at all, and `void` is illegal as a CLR generic type
+        // argument — a void-returning expression lambda (`() => Console.WriteLine(...)`) must not
+        // bind `TResult = void` on `Task.Run<TResult>(Func<TResult>)` and hijack `Task.Run(Action)`.
+        if BuiltInTypes.IsUnknown(sourceType) || BuiltInTypes.Is(sourceType, BuiltInTypes.Void) {
             return
         }
 

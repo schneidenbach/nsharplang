@@ -82,6 +82,14 @@ test "typeof of a built-in type names the runtime type" {
     assert found.Note == "kept"
 }
 
+test "typeof of an unbound generic name names the generic type definition" {
+    found := must (RequiredMethod("UnboundTypeArgument").GetCustomAttribute(typeof(TypedAttribute), false) as TypedAttribute)
+    assert found.Subject.IsGenericTypeDefinition
+    assert found.Subject == typeof(Func<int, int>).GetGenericTypeDefinition()
+    assert found.Subject.ToString() == "System.Func`2[T,TResult]", found.Subject.ToString()
+    assert found.Names[0] == "open"
+}
+
 test "a source enum, an external flags enum and a boxed int round-trip" {
     found := must (RequiredMethod("Levelled").GetCustomAttribute(typeof(LevelledAttribute), false) as LevelledAttribute)
     assert found.Level == Level.High

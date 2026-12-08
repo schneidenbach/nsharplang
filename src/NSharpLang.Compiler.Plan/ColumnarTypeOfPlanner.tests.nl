@@ -1374,3 +1374,32 @@ test "typeof admits void while every storage position still refuses it" {
     assert typedMetadataOnly.Length == 1
     assert typedMetadataOnly[0]
 }
+
+test "467 typeof target admission is CLR well-formedness, not a list of names" {
+    listDefinition := typeof(List<int>).GetGenericTypeDefinition()
+    spanOfInt := typeof(Span<int>)
+    funcDefinition := typeof(Func<int>).GetGenericTypeDefinition()
+
+    // Static classes, enums, interfaces, delegates, generic definitions and constructions over a
+    // by-ref-like argument whose parameter says `allows ref struct` are all ordinary metadata tokens.
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(Console))
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(ConsoleColor))
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(IDisposable))
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(Action))
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(listDefinition)
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(spanOfInt)
+    assert ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(funcDefinition.MakeGenericType(spanOfInt))
+
+    // The refusals are the shapes the CLR itself cannot load: a by-ref target.
+    assert !ColumnarTypeOfPlanner.IsSupportedTypeOfTarget(typeof(int).MakeByRefType())
+
+    // An unbound generic name (one empty argument leaf per omitted slot) canonicalises to the C#
+    // spelling the binding scope resolves to the definition, while written arguments keep theirs.
+    unbound := TypeOfGenericTree("List", "")
+    canonical := ""
+    assert ColumnarTypeOfPlanner.TryBuildTypeCanonical(unbound.Nodes, unbound.Source, unbound.Nodes.Child(unbound.Root, 0), 0, out canonical)
+    assert canonical == "List<>", canonical
+    closed := TypeOfGenericTree("Dictionary", "string", "int")
+    assert ColumnarTypeOfPlanner.TryBuildTypeCanonical(closed.Nodes, closed.Source, closed.Nodes.Child(closed.Root, 0), 0, out canonical)
+    assert canonical == "Dictionary<string,int>", canonical
+}

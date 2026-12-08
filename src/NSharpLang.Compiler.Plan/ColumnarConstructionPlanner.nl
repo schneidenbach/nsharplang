@@ -340,6 +340,27 @@ class ColumnarConstructionPlanner {
         if IsSourceUnionType(targetType, bindings) {
             return false
         }
+        if nodes.ChildCount(candidate) == 2 && ColumnarDirectCallPlanner.IsDelegateValueType(targetType) {
+            argumentNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(candidate, 1))
+            if argumentNode >= 0 && ColumnarLambdaNodeFacts.IsLambda(nodes.Kind(argumentNode)) {
+                // A delegate creation target-types its lambda exactly like a call argument.
+                // Only the state-machine planner owns these lambda bodies; the ordinary emitter
+                // handles its own closures and method groups.
+                if bindings == null || bindings.IteratorMoveNextEmitter == null {
+                    ownership = ColumnarDirectCallOwnership.NotOwned
+                    legacyWholeSubtreePlanning = true
+                    return false
+                }
+                facts := ColumnarDirectCallArgumentFacts.Empty(1)
+                facts.ArgumentNodes[0] = argumentNode
+                if !ColumnarDirectCallPlanner.AppendArgumentSlot(nodes, source, bindings, handles, plan, fragment, depth + 1, true, [targetType], [targetType], facts, 0) {
+                    return false
+                }
+                resultType = targetType
+                ownership = ColumnarDirectCallOwnership.Planned
+                return true
+            }
+        }
         if targetType.IsGenericType && !targetType.IsGenericTypeDefinition {
             if TryAppendClosedGenericConstruction(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType, out ownership, out legacyWholeSubtreePlanning) {
                 resultType = targetType
@@ -483,6 +504,15 @@ class ColumnarConstructionPlanner {
             index += 1
         }
 
+        iteratorEmitter := bindings == null ? null : bindings.IteratorMoveNextEmitter
+        if iteratorEmitter != null && !plan.IteratorTypeDiscovery && ColumnarIteratorPlanner.ContainsAwait(nodes, node) {
+            if !TryAppendAwaitSpilledInferredArray(nodes, source, node, bindings, handles, plan, fragment, depth, elementType, iteratorEmitter, out ownership) {
+                return false
+            }
+            resultType = elementType.MakeArrayType()
+            return true
+        }
+
         countIndex := plan.AddInt32(elementCount)
         plan.AppendInt32Instruction(ColumnarCodePlanContract.LdcI4(), countIndex)
         elementTypeIndex := plan.AddType(elementType)
@@ -507,6 +537,59 @@ class ColumnarConstructionPlanner {
         }
 
         resultType = elementType.MakeArrayType()
+        return true
+    }
+
+    // AN ARRAY LITERAL WITH AN `await` IN AN ELEMENT, in a state-machine body. The ordinary shape keeps
+    // the array and the element index on the evaluation stack while each element is evaluated, and a
+    // suspension `leave`s the method, which requires an empty stack (`[await one(), await one()]`
+    // failed at "Schema-v4 evaluation stack must be empty before a `leave`"). So the array is held in
+    // a hoisted machine field instead, and each element is evaluated on an empty stack into a plan
+    // local, then stored: `this.<spill>[i] = value`. Elements still evaluate in written order.
+    static func TryAppendAwaitSpilledInferredArray(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, handles: ColumnarRangeIndexHandles, plan: ColumnarCodePlan, fragment: int, depth: int, elementType: Type, iteratorEmitter: ColumnarMoveNextEmit, out ownership: ColumnarDirectCallOwnership): bool {
+        ownership = ColumnarDirectCallOwnership.OwnedRejected
+        elementCount := nodes.ChildCount(node)
+        arrayType := elementType.MakeArrayType()
+        arraySpill := iteratorEmitter.NextSpill
+        iteratorEmitter.NextSpill += 1
+        arrayField: FieldInfo? = null
+        arrayFieldReady := iteratorEmitter.Context.TryEnsureHoistedField(ColumnarIteratorPlanner.SpillFieldName(arraySpill), arrayType, out arrayField)
+        if !arrayFieldReady || arrayField == null {
+            return false
+        }
+        arrayFieldIndex := plan.AddField(arrayField)
+        structural := iteratorEmitter.Context.StructuralTypeReferences
+
+        arrayLocal := plan.DeclarePlanLocal(plan.AddType(structural.SelectRuntimeType(arrayType), structural))
+        plan.AppendInt32Instruction(ColumnarCodePlanContract.LdcI4(), plan.AddInt32(elementCount))
+        plan.AppendTypeInstruction(ColumnarCodePlanContract.Newarr(), plan.AddType(structural.SelectRuntimeType(elementType), structural))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), arrayLocal)
+        plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), iteratorEmitter.ThisArg)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), arrayLocal)
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Stfld(), arrayFieldIndex)
+
+        index := 0
+        while index < elementCount {
+            emittedType := typeof(int)
+            nestedOwnership := ColumnarDirectCallOwnership.NotOwned
+            if !ColumnarRangeIndexPlanner.TryAppendConstructionValue(nodes, source, nodes.Child(node, index), bindings, handles, plan, fragment, depth + 1, out emittedType, out nestedOwnership) || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(emittedType, elementType) {
+                if nestedOwnership == ColumnarDirectCallOwnership.OwnedRejected {
+                    ownership = nestedOwnership
+                }
+                return false
+            }
+            valueLocal := plan.DeclarePlanLocal(plan.AddType(structural.SelectRuntimeType(elementType), structural))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), valueLocal)
+            plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), iteratorEmitter.ThisArg)
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), arrayFieldIndex)
+            plan.AppendInt32Instruction(ColumnarCodePlanContract.LdcI4(), plan.AddInt32(index))
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), valueLocal)
+            AppendArrayElementStore(plan, elementType)
+            index += 1
+        }
+
+        plan.AppendArgumentInstruction(ColumnarCodePlanContract.Ldarg(), iteratorEmitter.ThisArg)
+        plan.AppendFieldInstruction(ColumnarCodePlanContract.Ldfld(), arrayFieldIndex)
         return true
     }
 

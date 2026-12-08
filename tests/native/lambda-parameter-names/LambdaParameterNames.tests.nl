@@ -119,6 +119,17 @@ test "an async MapGet lambda taking HttpContext runs" {
     assert response == "200 async context"
 }
 
+test "an untyped async MapGet lambda binds the RequestDelegate overload (#223)" {
+    app := BuildApp()
+    MapUntypedContextRoute(app)
+    handler := EndpointFor(app, "/untyped-context")
+    // The RequestDelegate overload installs the compiled lambda directly. The Delegate overload
+    // would wrap its handler in a delegate made by RequestDelegateFactory.
+    assert ParameterNames(handler) == "ctx"
+    response := await Invoke(app, handler, "/untyped-context", new Dictionary<string, string>(), "")
+    assert response == "200 untyped context"
+}
+
 // `f as Delegate` and `(Delegate)f` are not lambdas, and the route-handler lowering used to emit the
 // route string before discovering that — the general extension tier then emitted the arguments again
 // and the program lost its receiver (InvalidProgramException the moment `buildApp` ran).

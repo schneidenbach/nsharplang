@@ -523,6 +523,65 @@ func ParseArrayLiteralExpressionNode(tokens: ParserTokenTable, count: int, st: P
     return EmitExpressionNode(st, nodes, 58, -1, 0, childRunStart, childCount, arrayStart, arrayEnd - arrayStart)
 }
 
+// THE UNBOUND GENERIC NAME A `typeof` OPERAND MAY BE: `List<>`, `Dictionary<,>`, `Outer.Pair<,>`.
+//
+// The recovery parser's `TryParseUnboundGenericTypeOfOperand` states the rule; this is its columnar
+// twin and accepts exactly the same token shape — a dotted name, `<`, zero or more commas, `>`, and the
+// `)` closing the `typeof` — so the two parsers cannot disagree about which operands are unbound. The
+// result is an ordinary type-kernel GENERIC node (kind 1) whose children are one SIMPLE node (kind 0)
+// per omitted argument, each with an EMPTY name. The canonical text is therefore `List<>` /
+// `Dictionary<,>`, the C# spelling, and arity is the child count as it is for every other generic.
+// Answers -1 and leaves the cursor untouched when the operand is not exactly that shape.
+func ParseUnboundGenericTypeOfOperandNode(tokens: ParserTokenTable, count: int, st: ParserState, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable): int {
+    pos := st.Pos
+    if pos >= count || tokens.Kinds[pos] != 0 {
+        return -1
+    }
+
+    nameStart := tokens.Starts[pos]
+    nameEnd := nameStart + tokens.ValueLengths[pos]
+    pos = pos + 1
+    while pos + 1 < count && tokens.Kinds[pos] == 124 && tokens.Kinds[pos + 1] == 0 {
+        nameEnd = tokens.Starts[pos + 1] + tokens.ValueLengths[pos + 1]
+        pos = pos + 2
+    }
+    if pos >= count || tokens.Kinds[pos] != 100 {
+        return -1
+    }
+
+    lessPos := pos
+    pos = pos + 1
+    while pos < count && tokens.Kinds[pos] == 134 {
+        pos = pos + 1
+    }
+    if pos + 1 >= count || tokens.Kinds[pos] != 102 || tokens.Kinds[pos + 1] != 128 {
+        return -1
+    }
+
+    greaterPos := pos
+    typeNodes := new ParserNodeTable(nodes.Kinds, nodes.ValueStarts, nodes.ValueLengths, nodes.ChildStart, nodes.ChildCount, nodes.SpanStarts, nodes.SpanLengths)
+    arity := greaterPos - lessPos
+    omitted := new int[](arity)
+    slot := 0
+    while slot < arity {
+        separator := lessPos + slot
+        omittedStart := tokens.Starts[separator] + tokens.ValueLengths[separator]
+        omitted[slot] = EmitTypeReferenceNode(st, typeNodes, 0, omittedStart, 0, -1, 0, omittedStart, 0)
+        slot = slot + 1
+    }
+
+    childRunStart := st.ChildCursor
+    slot = 0
+    while slot < arity {
+        AppendTypeReferenceChild(st, children, omitted[slot])
+        slot = slot + 1
+    }
+
+    greaterEnd := tokens.Starts[greaterPos] + tokens.ValueLengths[greaterPos]
+    st.Pos = greaterPos + 1
+    return EmitTypeReferenceNode(st, typeNodes, 1, nameStart, nameEnd - nameStart, childRunStart, arity, nameStart, greaterEnd - nameStart)
+}
+
 func ParseExpressionTypeReferenceNode(tokens: ParserTokenTable, count: int, st: ParserState, argStack: ParserArgumentStack, nodes: ParserExpressionNodeTable, children: ParserChildIndexTable, depth: int): int {
     typeNodes := new ParserNodeTable(nodes.Kinds, nodes.ValueStarts, nodes.ValueLengths, nodes.ChildStart, nodes.ChildCount, nodes.SpanStarts, nodes.SpanLengths)
     return ParseUnionTypeReferenceNodeCore(tokens, count, st, argStack, typeNodes, children, depth)
@@ -1063,7 +1122,10 @@ func ParsePrimaryExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
 
         st.Pos = st.Pos + 1
         st.SplitGreaterDepth = 0
-        typeRoot := ParseExpressionTypeReferenceNode(tokens, count, st, argStack, nodes, children, 0)
+        typeRoot := ParseUnboundGenericTypeOfOperandNode(tokens, count, st, nodes, children)
+        if typeRoot < 0 {
+            typeRoot = ParseExpressionTypeReferenceNode(tokens, count, st, argStack, nodes, children, 0)
+        }
         if typeRoot < 0 {
             return -1
         }
@@ -2057,7 +2119,8 @@ func ParsePostfixExpressionNode(tokens: ParserTokenTable, count: int, st: Parser
             }
 
             st.ArgStackTop = argBase
-            expr = EmitExpressionNode(st, nodes, 9, -1, 0, childRunStart, childCount, objSpanStart, rightParenEnd - objSpanStart)
+            // The analyzer also anchors this call on the opening parenthesis.
+            expr = EmitExpressionNode(st, nodes, 9, tokens.Starts[pos], tokens.ValueLengths[pos], childRunStart, childCount, objSpanStart, rightParenEnd - objSpanStart)
         } else if pos + 1 < count && tokens.Kinds[pos] == 71 && tokens.Kinds[pos + 1] == 129 {
 
             // `expr with { Field: value, ... }` (With 71) -- WithExpression kind 52: children
@@ -2354,7 +2417,7 @@ func ParseRangeExpressionNode(tokens: ParserTokenTable, count: int, st: ParserSt
         return -1
     }
 
-    if st.Pos < count && tokens.Kinds[st.Pos] == 125 {
+    if st.Pos < count && tokens.Kinds[st.Pos] == 125 && !ParserTokenBeginsLine(tokens, st.Pos) {
         dotDotStart := tokens.Starts[st.Pos]
         dotDotLength := tokens.ValueLengths[st.Pos]
         st.Pos = st.Pos + 1
@@ -2448,7 +2511,7 @@ func ParseBinaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserS
     // TYPE-kernel subtree (name scans walk child 0 ONLY -- type kinds collide with expression kinds).
     // IsExpression -> kind 46, AsExpression -> kind 47. Non-chaining (a second is/as after refuses
     // naturally: the bool/result re-enters the climber and 47/48 have no precedence).
-    if st.Pos < count && (tokens.Kinds[st.Pos] == 47 || tokens.Kinds[st.Pos] == 48) {
+    if st.Pos < count && (tokens.Kinds[st.Pos] == 47 || tokens.Kinds[st.Pos] == 48) && !ParserTokenBeginsLine(tokens, st.Pos) {
         isAsKind := 46
         if tokens.Kinds[st.Pos] == 48 {
             isAsKind = 47
@@ -2496,8 +2559,10 @@ func ParseBinaryExpressionNode(tokens: ParserTokenTable, count: int, st: ParserS
             opKind = tokens.Kinds[st.Pos]
         }
 
+        // An infix operator that opens a line opens a statement — the recovery parser's
+        // `CheckInfixOperator`, for the same documented continuation rule.
         prec := BinaryOpPrecedence(opKind)
-        if prec == 0 || prec < minPrec {
+        if prec == 0 || prec < minPrec || ParserTokenBeginsLine(tokens, st.Pos) {
             keepGoing = false
         } else {
             opStart := tokens.Starts[st.Pos]

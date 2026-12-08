@@ -395,6 +395,41 @@ class ColumnarMethodOverrideCompletion {
     }
 
     func ApplyCore(owner: TypeBuilder, body: MethodBuilder, expectedTable: ColumnarStructuralTypeReferenceTable?) {
+        validatedTargets := ValidatedTargets(owner, body, expectedTable)
+        index := 0
+        while index < validatedTargets.Length {
+            owner.DefineMethodOverride(body, validatedTargets[index])
+            index = index + 1
+        }
+    }
+
+    // An EXPLICIT interface implementation's rows: applied at once, and every slot they fill is
+    // claimed so an implicit member of the same signature cannot write a second row for it.
+    func ApplyClaiming(owner: TypeBuilder, body: MethodBuilder, expectedTable: ColumnarStructuralTypeReferenceTable, claims: ColumnarExplicitInterfaceSlotClaims, parameterTypes: Type[]) {
+        validatedTargets := ValidatedTargets(owner, body, expectedTable)
+        index := 0
+        while index < validatedTargets.Length {
+            owner.DefineMethodOverride(body, validatedTargets[index])
+            claims.Claim(validatedTargets[index], parameterTypes)
+            index = index + 1
+        }
+    }
+
+    // An IMPLICIT member's rows once every explicit member of the type has claimed its slots: a slot
+    // an explicit implementation fills is skipped, which is C#'s rule that the explicit
+    // implementation is the one the interface dispatches to.
+    func ApplyUnclaimed(owner: TypeBuilder, body: MethodBuilder, expectedTable: ColumnarStructuralTypeReferenceTable, claims: ColumnarExplicitInterfaceSlotClaims, parameterTypes: Type[]) {
+        validatedTargets := ValidatedTargets(owner, body, expectedTable)
+        index := 0
+        while index < validatedTargets.Length {
+            if !claims.IsClaimed(validatedTargets[index], parameterTypes) {
+                owner.DefineMethodOverride(body, validatedTargets[index])
+            }
+            index = index + 1
+        }
+    }
+
+    func ValidatedTargets(owner: TypeBuilder, body: MethodBuilder, expectedTable: ColumnarStructuralTypeReferenceTable?): MethodInfo[] {
         if !IsValid || owner == null || body == null {
             throw new InvalidOperationException("Only a valid method-override completion can be applied.")
         }
@@ -406,12 +441,7 @@ class ColumnarMethodOverrideCompletion {
             validatedTargets[index] = target.ValidatedTarget(expectedTable)
             index = index + 1
         }
-
-        index = 0
-        while index < validatedTargets.Length {
-            owner.DefineMethodOverride(body, validatedTargets[index])
-            index = index + 1
-        }
+        return validatedTargets
     }
 
     func CopyTargets(): ColumnarResolvedMethodOverride[] {

@@ -252,6 +252,7 @@ class ColumnarNamedArgumentBinder {
         movedContextualLambda := new bool[](count)
         movedContextualLambdaParameterCounts := new int[](count)
         movedContextualLambdaReturnsVoid := new bool[](count)
+        movedContextualLambdaReturnTypes := new Type?[](count)
         movedContextualLambdaParameterTypes := new Type[][](count)
         movedContextualLambdaInvocationArities := new int[][](count)
         Array.Fill(movedContextualLambdaParameterCounts, -1)
@@ -285,6 +286,7 @@ class ColumnarNamedArgumentBinder {
             movedContextualLambda[slot] = facts.IsContextualLambda[written]
             movedContextualLambdaParameterCounts[slot] = facts.ContextualLambdaParameterCounts[written]
             movedContextualLambdaReturnsVoid[slot] = facts.ContextualLambdaReturnsVoid[written]
+            movedContextualLambdaReturnTypes[slot] = facts.ContextualLambdaReturnTypes[written]
             movedContextualLambdaParameterTypes[slot] = facts.ContextualLambdaParameterTypes[written]
             movedContextualLambdaInvocationArities[slot] = facts.ContextualLambdaInvocationArities[written]
             written = written + 1
@@ -309,6 +311,7 @@ class ColumnarNamedArgumentBinder {
             facts.IsContextualLambda[copy] = movedContextualLambda[copy]
             facts.ContextualLambdaParameterCounts[copy] = movedContextualLambdaParameterCounts[copy]
             facts.ContextualLambdaReturnsVoid[copy] = movedContextualLambdaReturnsVoid[copy]
+            facts.ContextualLambdaReturnTypes[copy] = movedContextualLambdaReturnTypes[copy]
             facts.ContextualLambdaParameterTypes[copy] = movedContextualLambdaParameterTypes[copy]
             facts.ContextualLambdaInvocationArities[copy] = movedContextualLambdaInvocationArities[copy]
             facts.WrittenOrderSlots[copy] = slotForWrittenArgument[copy]
@@ -540,6 +543,7 @@ class ColumnarNamedArgumentBinder {
         Array.Copy(sourceFacts.IsContextualLambda, copy.IsContextualLambda, count)
         Array.Copy(sourceFacts.ContextualLambdaParameterCounts, copy.ContextualLambdaParameterCounts, count)
         Array.Copy(sourceFacts.ContextualLambdaReturnsVoid, copy.ContextualLambdaReturnsVoid, count)
+        Array.Copy(sourceFacts.ContextualLambdaReturnTypes, copy.ContextualLambdaReturnTypes, count)
         Array.Copy(sourceFacts.ContextualLambdaParameterTypes, copy.ContextualLambdaParameterTypes, count)
         Array.Copy(sourceFacts.ContextualLambdaInvocationArities, copy.ContextualLambdaInvocationArities, count)
         return copy

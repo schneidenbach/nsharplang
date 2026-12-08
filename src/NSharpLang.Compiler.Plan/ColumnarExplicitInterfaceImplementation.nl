@@ -239,13 +239,33 @@ class ColumnarExplicitInterfaceImplementation {
     // The SOURCE definition behind a named interface, when the compilation is writing it. A closed
     // construction over a source interface resolves through the same resolver the emitter uses for the
     // implements list, so an open definition and a closed instantiation both find their definition.
+    //
+    // AN INHERITED SOURCE INTERFACE IS STILL A SOURCE INTERFACE. `class Probe: IDerived` with
+    // `interface IDerived: IBase` implements `IBase` without listing it, so `func IBase.Ping()` names
+    // an interface that is only reachable through `IDerived`'s bases. Its slots live in `IBase`'s own
+    // declaration table; treating it as an external interface would ask the unbaked `TypeBuilder` for
+    // its reflected members, which Reflection.Emit refuses before the type is created.
     static func TryFindSourceInterface(owner: ColumnarStructDef, namedInterface: Type, out sourceInterface: ColumnarStructDef): bool {
         sourceInterface = null
+        visited := new HashSet<ColumnarStructDef>()
+        pending := new List<ColumnarStructDef>()
         for implementedInterface in owner.ImplementedInterfaces {
-            implementedInterfaceBuilder: Type = implementedInterface.Builder
-            if ColumnarTypeEquivalenceFacts.TypesEquivalent(implementedInterfaceBuilder, namedInterface) {
-                sourceInterface = implementedInterface
+            pending.Add(implementedInterface)
+        }
+        index := 0
+        while index < pending.Count {
+            candidate := pending[index]
+            index += 1
+            if !visited.Add(candidate) {
+                continue
+            }
+            candidateBuilder: Type = candidate.Builder
+            if ColumnarTypeEquivalenceFacts.TypesEquivalent(candidateBuilder, namedInterface) {
+                sourceInterface = candidate
                 return true
+            }
+            for inherited in candidate.InterfaceBases {
+                pending.Add(inherited)
             }
         }
 
@@ -278,5 +298,110 @@ class ColumnarExplicitInterfaceImplementation {
             values.Add(implementedInterface)
         }
         return values
+    }
+}
+
+// THE SLOTS A TYPE FILLED EXPLICITLY, AND THE IMPLICIT ROWS THAT WAIT FOR THEM.
+//
+// C# lets `string IA.Go()` sit beside a public `string Go()` of the same signature: the explicit
+// member is what `IA` dispatches to and the ordinary one is just a method of the class. Both
+// declarations match `IA.Go`, so writing a MethodImpl row for each names the slot twice, which
+// Reflection.Emit refuses ("overriding a method that has been overridden") and the CLR would refuse
+// at load. Declaration order cannot decide it either way, so one type's IMPLICIT rows are held back
+// until every member of that type is declared; the explicit rows are written at once and claim their
+// slots, and each held implicit row is then written only for a slot nobody claimed.
+//
+// A slot is identified by its handle when the handle is shared (a source interface's
+// `MethodBuilder`, a reflected runtime method) and otherwise by declaring interface, name and the
+// signature of the member that matched it: `TypeBuilder.GetMethod` hands out a fresh handle for a
+// closed source interface's member on every call, so reference identity alone would miss it.
+class ColumnarExplicitInterfaceSlotClaims {
+    readonly slots: List<MethodInfo>
+    readonly slotParameterTypes: List<object>
+    readonly deferredCompletions: List<ColumnarMethodOverrideCompletion>
+    readonly deferredBodies: List<MethodBuilder>
+    readonly deferredParameterTypes: List<object>
+    readonly deferredTables: List<ColumnarStructuralTypeReferenceTable>
+
+    constructor() {
+        slots = new List<MethodInfo>()
+        slotParameterTypes = new List<object>()
+        deferredCompletions = new List<ColumnarMethodOverrideCompletion>()
+        deferredBodies = new List<MethodBuilder>()
+        deferredParameterTypes = new List<object>()
+        deferredTables = new List<ColumnarStructuralTypeReferenceTable>()
+    }
+
+    func Claim(slot: MethodInfo, parameterTypes: Type[]) {
+        if slot == null || parameterTypes == null {
+            throw new InvalidOperationException("An explicit interface slot claim requires its slot and signature.")
+        }
+        slots.Add(slot)
+        slotParameterTypes.Add(parameterTypes)
+    }
+
+    func IsClaimed(slot: MethodInfo, parameterTypes: Type[]): bool {
+        index := 0
+        while index < slots.Count {
+            claimed := slots[index]
+            if Object.ReferenceEquals(claimed, slot) {
+                return true
+            }
+            claimedParameterTypes := slotParameterTypes[index] as Type[]
+            if claimedParameterTypes != null && claimed.Name == slot.Name && SameDeclaringType(claimed, slot) && SameParameterTypes(claimedParameterTypes, parameterTypes) {
+                return true
+            }
+            index += 1
+        }
+        return false
+    }
+
+    func Defer(completion: ColumnarMethodOverrideCompletion, body: MethodBuilder, parameterTypes: Type[], table: ColumnarStructuralTypeReferenceTable) {
+        if completion == null || body == null || parameterTypes == null || table == null {
+            throw new InvalidOperationException("A deferred implicit interface row requires its completion, body, signature and table.")
+        }
+        deferredCompletions.Add(completion)
+        deferredBodies.Add(body)
+        deferredParameterTypes.Add(parameterTypes)
+        deferredTables.Add(table)
+    }
+
+    func ApplyDeferred(owner: TypeBuilder) {
+        index := 0
+        while index < deferredCompletions.Count {
+            parameterTypes := deferredParameterTypes[index] as Type[]
+            if parameterTypes == null {
+                throw new InvalidOperationException("Deferred implicit interface row storage is invalid.")
+            }
+            deferredCompletions[index].ApplyUnclaimed(owner, deferredBodies[index], deferredTables[index], this, parameterTypes)
+            index += 1
+        }
+        deferredCompletions.Clear()
+        deferredBodies.Clear()
+        deferredParameterTypes.Clear()
+        deferredTables.Clear()
+    }
+
+    static func SameDeclaringType(left: MethodInfo, right: MethodInfo): bool {
+        leftOwner := left.DeclaringType
+        rightOwner := right.DeclaringType
+        if leftOwner == null || rightOwner == null {
+            return false
+        }
+        return ColumnarTypeEquivalenceFacts.TypesEquivalent(leftOwner, rightOwner)
+    }
+
+    static func SameParameterTypes(left: Type[], right: Type[]): bool {
+        if left.Length != right.Length {
+            return false
+        }
+        index := 0
+        while index < left.Length {
+            if !ColumnarTypeEquivalenceFacts.TypesEquivalent(left[index], right[index]) {
+                return false
+            }
+            index += 1
+        }
+        return true
     }
 }

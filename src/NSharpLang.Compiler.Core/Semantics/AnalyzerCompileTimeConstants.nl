@@ -137,9 +137,14 @@ class AnalyzerCompileTimeConstants {
     // A node that is not one of the four answers `unknown` and takes no steps — the dispatch never
     // hands one over, and the walk says so rather than guessing.
     func Begin(expression: Expression, wellKnownTypes: AnalyzerWellKnownTypes?): CompileTimeConstantState {
+        // A `typeof` operand is a WRITTEN TYPE like an annotation, so it resolves at the declared-type
+        // position and an unknown name or a wrong arity is reported here (NL201 and its siblings)
+        // instead of surfacing at emit as an NL103 decline. An unbound generic name (`Dictionary<,>`)
+        // is checked the same way: its omitted arguments name nothing, and its head must exist at
+        // exactly the written arity.
         typeOf := expression as TypeOfExpression
         if typeOf != null {
-            typeResolverValue.ResolveType(typeOf.Type)
+            typeResolverValue.ResolveTypeOfOperand(typeOf.Type)
             return new CompileTimeConstantState(0, null, SystemTypeAnswer(wellKnownTypes))
         }
 

@@ -773,7 +773,7 @@ class AnalyzerAttributeValidator {
         // else. The rule belongs to the type resolver and is asked, not re-implemented.
         typeOfExpression := expression as TypeOfExpression
         if typeOfExpression != null {
-            typeResolver.ReportSoaRowTypeReferencesIn(typeOfExpression.Type)
+            typeResolver.ResolveTypeOfOperand(typeOfExpression.Type)
             kind = AttributeArgumentConstantKind.Type
             return true
         }

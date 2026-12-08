@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.Text
 import NSharpLang.Compiler.Ast
+import NSharpLang.Compiler.Columnar
 
 
 // The analyzer's type-reference resolution walk: the sole authority for turning a `TypeReference`
@@ -47,6 +48,7 @@ class AnalyzerTypeResolver {
     currentFilePathValue: string?
     compilationUnitValue: CompilationUnit?
     reportUnresolvedTypesValue: bool
+    reportQualifiedUnresolvedTypesValue: bool
     reportedUnresolvedTypeRefsValue: Dictionary<(Name: string, Line: int, Column: int), bool>
     reportedSoaRowTypeRefsValue: Dictionary<(Name: string, Line: int, Column: int), bool>
 
@@ -68,6 +70,12 @@ class AnalyzerTypeResolver {
         reportUnresolvedTypesValue = false
         reportedUnresolvedTypeRefsValue = new Dictionary<(Name: string, Line: int, Column: int), bool>()
         reportedSoaRowTypeRefsValue = new Dictionary<(Name: string, Line: int, Column: int), bool>()
+    }
+
+    // The file being analysed, or null for in-memory text. Source declarations read from this file
+    // carry it as their declaring file.
+    func CurrentFilePath(): string? {
+        return currentFilePathValue
     }
 
     // One call per analysis, from the analyzer's own reset block. The semantic model and the binding
@@ -137,6 +145,104 @@ class AnalyzerTypeResolver {
         }
 
         return resolved
+    }
+
+    func ResolveTypeOfOperand(typeRef: TypeReference) {
+        previous := reportQualifiedUnresolvedTypesValue
+        reportQualifiedUnresolvedTypesValue = true
+        resolved: TypeInfo = BuiltInTypes.Unknown
+        try {
+            resolved = ResolveDeclaredType(typeRef)
+        } finally {
+            reportQualifiedUnresolvedTypesValue = previous
+        }
+
+        problem := TypeOfOperandProblem(resolved)
+        if problem == null {
+            return
+        }
+
+        span := TypeReferenceFacts.GetStartSpan(typeRef)
+        if span.IsValid && MarkUnresolvedTypeReported(TypeReferenceFacts.GetDisplayName(typeRef), span.StartLine, span.StartColumn) {
+            diagnosticsValue.Report(ErrorCode.InvalidTypeArgument, problem, span.StartLine, span.StartColumn, null, span.Length)
+        }
+    }
+
+    private static func TypeOfOperandProblem(resolved: TypeInfo): string? {
+        if resolved is ByRefTypeInfo {
+            return "A by-reference type is a parameter passing mode and cannot be used in 'typeof'."
+        }
+
+        array := resolved as ArrayTypeInfo
+        if array != null {
+            if IsTypeOfRefLike(array.ElementType) || array.ElementType is ByRefTypeInfo {
+                return "An array cannot have a by-reference or ref-like element type."
+            }
+            return TypeOfOperandProblem(array.ElementType)
+        }
+
+        nullable := resolved as NullableTypeInfo
+        if nullable != null {
+            if IsTypeOfRefLike(nullable.InnerType) || nullable.InnerType is ByRefTypeInfo {
+                return "A by-reference or ref-like type cannot be made nullable."
+            }
+            return TypeOfOperandProblem(nullable.InnerType)
+        }
+
+        tuple := resolved as TupleTypeInfo
+        if tuple != null {
+            for element in tuple.Elements {
+                if IsTypeOfRefLike(element.Type) || element.Type is ByRefTypeInfo {
+                    return "A tuple cannot contain a by-reference or ref-like element type."
+                }
+                problem := TypeOfOperandProblem(element.Type)
+                if problem != null {
+                    return problem
+                }
+            }
+        }
+
+        generic := resolved as GenericTypeInfo
+        if generic != null {
+            head := AnalyzerImportUsageCredit.MetadataTypeOf(generic)
+            parameters := head != null && head.IsGenericTypeDefinition ? head.GetGenericArguments() : new Type[](0)
+            for i := 0; i < generic.TypeArguments.Count; i++ {
+                argument := generic.TypeArguments[i]
+                if argument is ByRefTypeInfo {
+                    return "A generic type cannot take a by-reference type argument."
+                }
+                if IsTypeOfRefLike(argument) && (i >= parameters.Length || !RuntimeTypeShapeFacts.AllowsByRefLikeArgument(parameters[i])) {
+                    return "Type parameter " + (i + 1).ToString() + " of '" + generic.Name + "' does not allow a ref-like type argument."
+                }
+                problem := TypeOfOperandProblem(argument)
+                if problem != null {
+                    return problem
+                }
+            }
+        }
+
+        callable := resolved as FunctionTypeInfo
+        if callable != null {
+            inputs := callable.ParameterTypes
+            if inputs != null {
+                for input in inputs {
+                    problem := TypeOfOperandProblem(input)
+                    if problem != null {
+                        return problem
+                    }
+                }
+            }
+            output := callable.ReturnType
+            if output != null {
+                return TypeOfOperandProblem(output)
+            }
+        }
+        return null
+    }
+
+    private static func IsTypeOfRefLike(resolved: TypeInfo): bool {
+        runtime := AnalyzerImportUsageCredit.MetadataTypeOf(resolved)
+        return runtime != null && RuntimeTypeShapeFacts.IsByRefLike(runtime)
     }
 
     func ResolveType(typeRef: TypeReference): TypeInfo {
@@ -328,7 +434,7 @@ class AnalyzerTypeResolver {
         // (Result, Task, Func, ...) and the arity-qualified external probe also misses
         // (e.g. `Lst<int>` instead of `List<int>`).
         noKnownArities := knownGenericHeadArities == null || knownGenericHeadArities.Count == 0
-        if previousReport && resolvedExternal != null && !generic.Name.Contains(".") && arityQualifiedExternalType == null && noKnownArities {
+        if previousReport && resolvedExternal != null && (reportQualifiedUnresolvedTypesValue || !generic.Name.Contains(".")) && arityQualifiedExternalType == null && noKnownArities {
             if MarkUnresolvedTypeReported(generic.Name, generic.Line, generic.Column) {
                 diagnosticsValue.Report(ErrorCode.TypeNotFound, "Type '" + generic.Name + "' not found", generic.Line, generic.Column, AnalyzerDiagnostics.UnresolvedTypeSuggestion(generic.Name, scopesValue.AllTypeNamesInScope()), generic.Name.Length)
             }
@@ -593,6 +699,20 @@ class AnalyzerTypeResolver {
             return builtInType
         }
 
+        // `nint` AND `nuint` ARE BUILT-IN SPELLINGS WITH NO `BuiltInTypes` MEMBER (see
+        // `AnalyzerTypeReferenceFacts.IsBuiltInTypeName`). They denote `System.IntPtr` and
+        // `System.UIntPtr` exactly as the columnar binder reads them, so they resolve to that external
+        // type here rather than falling through every channel to an NL201 the emitter disagrees with.
+        if AnalyzerTypeReferenceFacts.IsBuiltInTypeName(lookupName) {
+            nativeClrName := BuiltInTypeSpellings.BuiltInClrTypeName(lookupName)
+            if nativeClrName != null {
+                nativeType := externalTypeProbeValue.ResolveExternalType(nativeClrName)
+                if nativeType != null {
+                    return nativeType
+                }
+            }
+        }
+
         localType: TypeInfo? = null
         if lookupName == writtenName {
             localType = scopesValue.LookupType(writtenName)
@@ -717,7 +837,7 @@ class AnalyzerTypeResolver {
         // compilation is not allowed to name resolves nowhere: the probe says the metadata declares
         // it and only the grant is missing, so the qualified spelling is refused exactly as the
         // simple one is, with the same code and the same sentence.
-        if reportUnresolvedTypesValue && line > 0 && (!writtenName.Contains(".") || externalTypeProbeValue.DeclaresUnnameableFullName(lookupName)) {
+        if reportUnresolvedTypesValue && line > 0 && (reportQualifiedUnresolvedTypesValue || !writtenName.Contains(".") || externalTypeProbeValue.DeclaresUnnameableFullName(lookupName)) {
             if MarkUnresolvedTypeReported(writtenName, line, column) {
                 diagnosticsValue.Report(ErrorCode.TypeNotFound, "Type '" + writtenName + "' not found", line, column, AnalyzerDiagnostics.UnresolvedTypeSuggestion(writtenName, scopesValue.AllTypeNamesInScope()), writtenName.Length)
             }
@@ -837,6 +957,34 @@ class AnalyzerTypeResolver {
         }
 
         rootCandidate := scopesValue.LookupType(parts[0])
+        index := 1
+        if rootCandidate == null && reportQualifiedUnresolvedTypesValue {
+            // The outer type may be declared in another file or supplied by a reference.
+            // Try each outer spelling without reporting an error for a namespace prefix.
+            head := parts[0]
+            currentNamespace := AnalyzerProjectSourceProvider.UnitNamespace(compilationUnitValue)
+            aliasNamespace := ""
+            usingAliasesValue.TryGetValue(parts[0], out aliasNamespace)
+            for partIndex := 1; partIndex < parts.Count; partIndex++ {
+                outer: TypeInfo = BuiltInTypes.Unknown
+                declaration: SymbolDeclaration? = null
+                inaccessible: string? = null
+                if projectDiscoveryValue.ResolveVisibleProjectType(head, currentNamespace, false, out outer, out declaration, out inaccessible) || TryResolveNamespaceQualifiedType(head, head, 0, 0, out outer) {
+                    rootCandidate = outer
+                    index = partIndex
+                } else {
+                    external := externalTypeProbeValue.ResolveExternalType(head)
+                    if external == null && aliasNamespace != null && aliasNamespace.Length > 0 && head.Length > parts[0].Length {
+                        external = externalTypeProbeValue.ResolveExternalType(aliasNamespace + head.Substring(parts[0].Length))
+                    }
+                    if external != null {
+                        rootCandidate = external
+                        index = partIndex
+                    }
+                }
+                head = head + "." + parts[partIndex]
+            }
+        }
         if rootCandidate != null {
             typeInfo = declarationContextValue.ResolveDeclaredAlias(rootCandidate)
         } else {
@@ -847,7 +995,6 @@ class AnalyzerTypeResolver {
             return false
         }
 
-        index := 1
         while index < parts.Count {
             // The nested answer lands in its own local rather than aliasing the `out` parameter that
             // is also the owner argument of the same call.

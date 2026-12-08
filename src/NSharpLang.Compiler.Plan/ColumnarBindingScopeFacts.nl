@@ -121,6 +121,33 @@ class ColumnarExternalTypeCatalog {
         holdersByNamespace = new Dictionary<string, List<Type>>(StringComparer.Ordinal)
     }
 
+    // THE RUNTIME COPY OF A REFERENCED METADATA TYPE, AS THIS COMPILATION LOADED IT. The analyzer
+    // reads references through a `MetadataLoadContext`; emission must use the runtime type from the
+    // assembly this compilation's scan admitted, not whichever same-named assembly some other load
+    // context in the process happens to hold. Only a named type (or generic definition) is looked
+    // up; a miss answers false and the caller decides what else to try.
+    func TryResolveScannedRuntimeType(metadataType: Type, out runtimeType: Type): bool {
+        runtimeType = typeof(object)
+        scan := preparedScan
+        fullName := metadataType.FullName
+        identity := metadataType.AssemblyQualifiedName
+        if scan == null || fullName == null || identity == null {
+            return false
+        }
+        key := "metadata:" + identity
+        resolution := new ExternalAssemblyTypeResolution(ExternalAssemblyTypeLookupStatus.Unknown, "", typeof(object), false)
+        cached := resolvedOwners.TryGetValue(key, out resolution)
+        if !cached {
+            resolution = ExternalAssemblyScan.FindExactType(scan, fullName)
+            resolvedOwners[key] = resolution
+        }
+        if resolution.Status != ExternalAssemblyTypeLookupStatus.Found || !resolution.HasRuntimeType || resolution.SemanticTypeIdentity != identity {
+            return false
+        }
+        runtimeType = resolution.RuntimeType
+        return true
+    }
+
     // Extension-method discovery rides the same referenced-assembly scan the owner resolver uses.
     // The name-keyed index is built once from the runtime scan (the exact emittable handles) and
     // cached; owner lookups and extension lookups then share the canonical assembly order without a
@@ -890,6 +917,15 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         return assemblyCatalog.ExtensionCandidates(memberName)
     }
 
+    // The runtime copy of a referenced metadata type in this compilation's own reference scan.
+    func TryResolveScannedRuntimeType(metadataType: Type, out runtimeType: Type): bool {
+        runtimeType = typeof(object)
+        if !assemblyCatalog.IsPrepared {
+            return false
+        }
+        return assemblyCatalog.TryResolveScannedRuntimeType(metadataType, out runtimeType)
+    }
+
     // The extension selected by a site that WROTE its type arguments, through the same shared index.
     func TryResolveExplicitExtensionMethod(receiverType: Type, memberName: string, typeArguments: Type[], argumentTypes: Type[]?, argumentFacts: ColumnarDirectCallArgumentFacts?, argumentCount: int, out selection: ColumnarExtensionMethodSelection, sourceTypeDefinitions: IEnumerable<ColumnarStructDef>? = null): bool {
         selection = ColumnarExtensionMethodSelection.None()
@@ -1506,6 +1542,22 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
             headArguments := headType.GetGenericArguments()
             if headArguments.Length != argumentCanonicals.Count {
                 return false
+            }
+            // AN UNBOUND ARGUMENT LIST NAMES THE DEFINITION ITSELF. `List<>` and `Dictionary<,>` — every
+            // argument omitted, which only a `typeof` operand can spell — are the head the arity walk
+            // above already selected, uninstantiated. A list that omits SOME arguments is not a type.
+            omittedArguments := 0
+            for argumentCanonical in argumentCanonicals {
+                if argumentCanonical.Length == 0 {
+                    omittedArguments += 1
+                }
+            }
+            if omittedArguments > 0 {
+                if omittedArguments != argumentCanonicals.Count {
+                    return false
+                }
+                result = headType
+                return true
             }
             argumentTypes := new Type[](argumentCanonicals.Count)
             argumentIndex := 0

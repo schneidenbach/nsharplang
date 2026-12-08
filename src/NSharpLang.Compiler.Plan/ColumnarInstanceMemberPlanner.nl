@@ -464,6 +464,10 @@ class ColumnarInstanceMemberPlanner {
     // It is asked ONLY after the four named arms decline, so no receiver that has an owner today
     // changes owners — in particular a static member read still belongs to the external-static owner
     // rather than to the dispatcher's enum arm.
+    //
+    // An AWAITED receiver (`(await t).Length` in an async body) is the same kind of value: the
+    // dispatcher's await arm runs the suspension through the state machine and leaves the result on
+    // an otherwise empty stack, exactly where the member read wants its receiver.
     static func TryAppendChainedReceiver(nodes: ColumnarNodeTable, source: string, receiverNode: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, parentFragment: int, allowPrimitiveBinary: bool, out receiverType: Type): bool {
         receiverType = typeof(int)
         if nodes == null || source == null || bindings == null || plan == null || receiverNode < 0 || receiverNode >= nodes.Kinds.Length {
@@ -471,7 +475,7 @@ class ColumnarInstanceMemberPlanner {
         }
 
         kind := nodes.Kind(receiverNode)
-        if kind != ColumnarExpressionNodeKind.MemberAccessExpression && kind != ColumnarExpressionNodeKind.CallExpression {
+        if kind != ColumnarExpressionNodeKind.MemberAccessExpression && kind != ColumnarExpressionNodeKind.CallExpression && kind != ColumnarExpressionNodeKind.AwaitExpression {
             return false
         }
 

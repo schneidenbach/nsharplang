@@ -138,9 +138,10 @@ class ColumnarClosureBindingPlanner {
     // member named `N`. Kind 36's first child is its type root, then its name/value pairs follow; the
     // capture walks skip that root and the odd member-name ordinals. A constructor invocation is its
     // own NewExpression node, whose arguments remain ordinary expressions and are still visited.
+    // A with expression has the same name positions, with a value receiver at child zero.
     static func IsInitializerMemberNameChild(nodes: ColumnarNodeTable, node: int, childOrdinal: int): bool {
         kind := nodes.Kind(node)
-        if kind == ColumnarExpressionNodeKind.ObjectInitializerExpression {
+        if kind == ColumnarExpressionNodeKind.ObjectInitializerExpression || kind == ColumnarExpressionNodeKind.WithExpression {
             return (childOrdinal % 2) == 1
         }
         // AN ANONYMOUS OBJECT HAS NO TYPE ROOT: its children are `[name0, value0, name1, value1, ...]`, so
@@ -365,7 +366,7 @@ class ColumnarClosureBindingPlanner {
 
     static func ContainsCaptureOpaqueKind(nodes: ColumnarNodeTable, node: int): bool {
         kind := nodes.Kind(node)
-        if kind == ColumnarExpressionNodeKind.MatchExpression || kind == ColumnarExpressionNodeKind.GuardedPattern || (kind >= ColumnarExpressionNodeKind.RelationalPattern && kind <= ColumnarExpressionNodeKind.UnionCasePattern && kind != ColumnarExpressionNodeKind.ObjectInitializerExpression) || kind == ColumnarExpressionNodeKind.WithExpression || kind == ColumnarExpressionNodeKind.TypeBindingPattern || (kind >= ColumnarExpressionNodeKind.ListPattern && kind <= ColumnarExpressionNodeKind.PropertyPattern) {
+        if kind == ColumnarExpressionNodeKind.MatchExpression || kind == ColumnarExpressionNodeKind.GuardedPattern || (kind >= ColumnarExpressionNodeKind.RelationalPattern && kind <= ColumnarExpressionNodeKind.UnionCasePattern && kind != ColumnarExpressionNodeKind.ObjectInitializerExpression) || kind == ColumnarExpressionNodeKind.TypeBindingPattern || (kind >= ColumnarExpressionNodeKind.ListPattern && kind <= ColumnarExpressionNodeKind.PropertyPattern) {
             return true
         }
         childOrdinal := 0
@@ -382,13 +383,26 @@ class ColumnarClosureBindingPlanner {
     // closure created in the body copies that iteration's value and no other closure can observe a
     // later one; only an explicit assignment to it (caught by the arm below) makes a snapshot wrong.
     static func IsAnyNameWritten(nodes: ColumnarNodeTable, source: string, node: int, names: SortedSet<string>): bool {
+        return IsAnyNameWritten(nodes, source, node, names, true)
+    }
+
+    // `memberWritesAreWrites` says whether writing THROUGH the name (`x.F = v`, `x[i] = v`) writes the
+    // name's own storage. It does exactly when the name holds a VALUE: a struct's field lives in the
+    // variable, so a closure's snapshot of it would miss the write. A REFERENCE variable still names
+    // the same object afterwards — the write lands in the object every copy of the reference shares —
+    // so for a reference capture only a write to the name itself (`x = v`, `ref x`, a deconstruction
+    // into it) is a write. C# makes the same distinction: capturing `job` and then setting
+    // `job.Output` is an ordinary capture of an unassigned variable.
+    static func IsAnyNameWritten(nodes: ColumnarNodeTable, source: string, node: int, names: SortedSet<string>, memberWritesAreWrites: bool): bool {
         kind := nodes.Kind(node)
         if IsMutationExpression(nodes, source, node) {
             target := nodes.Child(node, 0)
+            throughMember := false
             while (nodes.Kind(target) == ColumnarExpressionNodeKind.MemberAccessExpression || nodes.Kind(target) == ColumnarExpressionNodeKind.IndexAccessExpression) && nodes.ChildCount(target) > 0 {
                 target = nodes.Child(target, 0)
+                throughMember = true
             }
-            if nodes.Kind(target) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ValueStart(target) >= 0 && names.Contains(nodes.Text(source, target)) {
+            if (!throughMember || memberWritesAreWrites) && nodes.Kind(target) == ColumnarExpressionNodeKind.IdentifierExpression && nodes.ValueStart(target) >= 0 && names.Contains(nodes.Text(source, target)) {
                 return true
             }
         } else if IsRefOutNameWrite(nodes, source, node, names) {
@@ -406,7 +420,7 @@ class ColumnarClosureBindingPlanner {
 
         childOrdinal := 0
         while childOrdinal < nodes.ChildCount(node) {
-            if IsAnyNameWritten(nodes, source, nodes.Child(node, childOrdinal), names) {
+            if IsAnyNameWritten(nodes, source, nodes.Child(node, childOrdinal), names, memberWritesAreWrites) {
                 return true
             }
             childOrdinal = childOrdinal + 1

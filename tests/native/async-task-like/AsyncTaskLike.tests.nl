@@ -117,11 +117,11 @@ func AsyncServiceAsyncMethodFacts(): string {
         if stateMachineAttribute != null {
             machineType := stateMachineAttribute.StateMachineType
             kickoffHasGetResult := AsyncMethodContainsGetResult(method)
-            facts = "state=" + machineType.IsValueType.ToString()
-                + ", interface=" + typeof(IAsyncStateMachine).IsAssignableFrom(machineType).ToString()
-                + ", generated=" + (machineType.GetCustomAttribute<CompilerGeneratedAttribute>() != null).ToString()
-                + ", debugger=" + (method.GetCustomAttribute<DebuggerStepThroughAttribute>() != null).ToString()
-                + ", kickoffGetResult=" + kickoffHasGetResult.ToString()
+            facts = "state=" + machineType.IsValueType.ToString() +
+                ", interface=" + typeof(IAsyncStateMachine).IsAssignableFrom(machineType).ToString() +
+                ", generated=" + (machineType.GetCustomAttribute<CompilerGeneratedAttribute>() != null).ToString() +
+                ", debugger=" + (method.GetCustomAttribute<DebuggerStepThroughAttribute>() != null).ToString() +
+                ", kickoffGetResult=" + kickoffHasGetResult.ToString()
         }
     }
     return facts

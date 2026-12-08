@@ -2424,13 +2424,24 @@ class AnalyzerOperatorExpressions {
         return reflection != null && reflection.Type == typeof(bool)
     }
 
+    // The same record struct on both sides, a generic one included: `Pair<int> == Pair<int>` compares
+    // through the `op_Equality` every record struct is given, closed over that instantiation.
     static func IsSameRecordStructType(left: TypeInfo, right: TypeInfo): bool {
-        if !Object.ReferenceEquals(left, right) {
+        if !TypeInfoIdentityFacts.AreEqual(left, right) {
             return false
         }
 
         recordType := left as RecordTypeInfo
-        return recordType != null && recordType.IsStruct
+        if recordType != null {
+            return recordType.IsStruct
+        }
+
+        genericType := left as GenericTypeInfo
+        if genericType == null || genericType.GenericDefinition == null {
+            return false
+        }
+        genericRecord := genericType.GenericDefinition as RecordTypeInfo
+        return genericRecord != null && genericRecord.IsStruct
     }
 
     // A FLAGS ENUM IS AN `int`-BACKED ONE, or any reflected enum. A `string`-backed enum has no

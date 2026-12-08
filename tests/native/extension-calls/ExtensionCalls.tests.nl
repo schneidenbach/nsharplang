@@ -491,13 +491,36 @@ func main() {
     )
 }
 
-test "a contextual capture with a member-rooted structural write declines" {
+// A write THROUGH a captured reference (`cell.Value = 99`) changes the object, not the variable, so
+// the lambda still shares that object and reads the later value, as in C#.
+test "a contextual capture of a reference whose member is written afterwards reads the written value" {
+    AssertGenericCallProgram(
+        "ReferenceCaptureMemberWriteProject",
+        """
+class Cell {
+    Value: int = 1
+}
+
+func main() {
+    cell := new Cell()
+    read: Func<int> = () => cell.Value
+    cell.Value = 99
+    print read()
+}
+""",
+        "99"
+    )
+}
+
+// A write through a captured VALUE writes the variable itself, which a snapshot capture would miss;
+// that shape still declines rather than emitting a stale copy.
+test "a contextual capture with a member-rooted structural write through a value declines" {
     compilation := CompileNamedExtensionCallFixture(
         "StructuralCaptureWriteProject",
         "exe",
         """
-class Cell {
-    Value: int = 1
+struct Cell {
+    Value: int
 }
 
 func main() {

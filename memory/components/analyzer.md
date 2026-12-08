@@ -85,8 +85,9 @@ classification family — what a value that names code IS:
   reference as a value.
 - `IsRuntimeDelegateType(Type)` classifies concrete CLR delegate types, excluding the two abstract
   roots. The roots are read out of the core library with the `typeof(object).get_Assembly()` idiom
-  rather than written `typeof(Delegate)`, because the columnar front end's `typeof` surface does not
-  carry them; the resulting Type instances are the runtime ones, so a delegate loaded into a
+  rather than written `typeof(Delegate)`, because the columnar front end's `typeof` surface did not
+  carry them when this was written (it does since #467; the idiom stays because the bootstrap seed
+  must still compile it); the resulting Type instances are the runtime ones, so a delegate loaded into a
   MetadataLoadContext still answers false, exactly as before.
 - `GetFunctionParameterModifier(FunctionTypeInfo, int)` is the total modifier read (absent or short
   modifier list ⇒ `None`), and `NormalizeDelegateParameterModifier` erases `params` to `None` for
@@ -138,8 +139,8 @@ Three tables live there and are deliberately kept apart:
   answers with RUNTIME types, covers the built-in simple types plus arrays, nullables and oblivious
   wrappers, and — unlike the metadata-backed path — resolves NO aliases as it descends. That
   difference is behaviour, not an oversight. `void` and `Nullable<>` are read out of the core library
-  with the `typeof(object).get_Assembly()` idiom because the columnar `typeof` surface does not carry
-  them.
+  with the `typeof(object).get_Assembly()` idiom because the columnar `typeof` surface did not carry
+  them when this was written (it does since #467; the idiom stays for the bootstrap seed).
 
 Do not reintroduce any of this in C#, and do not put policy in `AnalyzerWellKnownTypes` — that class
 only resolves and holds.
@@ -2537,8 +2538,9 @@ cannot name one.**
 Closing that gap means serving the editor from the analyzer's universe, which is a
 `MetadataLoadContext` — the AOT type-model verdict above is what currently blocks it. **Do not paper
 over it by adding a fifth seed name.** The seed names are metadata names rather than `typeof` for the
-reason `KnownReceiverSpellings` gives: `typeof` of a static class does not emit and an open
-`typeof(List<>)` does not parse.
+reason `KnownReceiverSpellings` gave: `typeof` of a static class did not emit and an open
+`typeof(List<>)` did not parse. Both work since #467, but the seed that compiles the compiler predates
+that, so compiler source keeps the metadata-name spelling.
 
 Two owners are consulted rather than copied:
 
@@ -2816,6 +2818,32 @@ a LONE declaration bound, because a lone declaration is never scored.
   method open. A name that resolves to nothing is `UnknownTypeInfo` and is still a non-binding, so
   `Deserialize<Nonsense>(…)` is still a report. This one DOES emit for a generic free function:
   `tests/native/census-conversions/ReflectedParameterTargets` runs four instantiations of it.
+
+#### Top-level overload groups: the analyzer picks, the emitter obeys (#294)
+
+`AnalyzerSyntheticCallWalk.BindNSharpCall` picks the best source overload with
+`AnalyzerOverloadSpecificity`, and two inputs join the comparison: written type arguments first
+narrow the pool to candidates of that arity (`m<int>(2)` against `m<T>` and `m(int)` is the generic
+one, never NL207), and a receiver-style call (`x.tag()` on `tag(this _: long)` / `tag(this _: int)`)
+compares the RECEIVER as one more argument, so the exact receiver wins instead of NL414; the receiver
+also counts in the generic-parameter cost and the written-signature tie-break, so `1.tag()` against
+`tag<T>(this _: T)` and `tag(this _: int)` picks the non-generic one. Inherited member lookup
+searches base classes and interfaces for members before collecting extensions against the
+original receiver. Resolving extensions during the base walk would hide candidates specific
+to the derived receiver before overload comparison. The choice is
+recorded at the callee's position (the dot for a receiver-style call) and the emitter reads it back:
+the columnar planner's sibling facts carry a `ColumnarSiblingOverloadSelector` for every overloaded
+name, `ColumnarFragmentBindings.TryGetSiblingCallableAt` selects by callee offset and refuses to
+fall back to the first-declared overload. Member, static and iterator bodies get the same overload
+groups. `AnalyzerExtensionMethodResolution.SourceExtensionType` preserves the extension's
+declaring file, including imported declarations, for `ColumnarFreeFunctionScope` to match the
+selected signature to its emitted declaration. The emitter's own contextual-delegate tiers for `x.f(lambda)`
+(`TryEmitContextual[Generic]ReceiverSiblingCall` and their preflight twins) read the same choice through
+`ColumnarIlEmitter.TryGetReceiverSiblingForCall`, never the view's primary declaration. Interpolation holes carry
+their location in the file through `ColumnarInterpolationPart.SourceOffset`. Ordinary emit places
+parsed nodes at that location. State-machine emit adds the hole's offset during lookup, using the
+same coordinate system as await binding, so `$"{w(a)}"` reads the analyzer's selection too. Pinned by
+`tests/native/free-function-overloads/BetterOverload.tests.nl`.
 
 ### Argument conversions in overload resolution (census 2026-09-13, CONV2/3 and CONV2/4)
 
@@ -5959,6 +5987,23 @@ type-pool row as STORAGE, and a row read only by `ldtoken` names METADATA — `M
 marks those rows (no argument slot, no plan local, no non-`ldtoken` instruction references them) and
 `ValidateMetadataReferenceType` keeps every other rule while dropping the void refusal.
 
+**`typeof` is general, and the unbound generic names parse (#467, 2026-12-07).** `IsSupportedTypeOfTarget`
+is CLR well-formedness, not a list: it refuses only a by-ref target, a by-ref or by-ref-like array or
+pointer element, and a by-ref generic argument or a by-ref-like one whose parameter lacks
+`GenericParameterAttributes.AllowByRefLike` (so `Func<Span<int>>` emits and `List<Span<int>>` declines
+rather than throwing `TypeLoadException` at run time). `ValidateMetadataReferenceType` now also admits a
+generic type DEFINITION, because `ldtoken` of a definition is valid metadata; storage rows still refuse
+one. `typeof(List<>)`/`typeof(Dictionary<,>)` parse in both parsers only as the WHOLE operand
+(`ColumnarParserRecovery.TryParseUnboundGenericTypeOfOperand` builds a `GenericTypeReference` whose
+arguments are all `OmittedTypeArgumentReference`; the kernel's `ParseUnboundGenericTypeOfOperandNode`
+emits empty kind-0 argument leaves), canonicalise as `List<>`/`Dictionary<,>`, and
+`ColumnarBindingScopeFacts.TryResolveExactExplicitTypeAtFileCore` answers the definition when every
+argument is omitted (and refuses a partially omitted list). The attribute path
+(`ColumnarAttributeBlobWriter.TryResolveWrittenType`) resolves the same spelling. The analyzer resolves
+the operand with `ResolveDeclaredType`, so an unknown name is NL201 and a wrong arity NL207 at the
+operand instead of a clean `check` followed by an NL103 build decline; `nint`/`nuint` resolve through
+`BuiltInTypeSpellings` in `ResolveSimpleTypeWalk` (they were NL201 in every declared position before).
+
 **And the SOURCE static twin of the instance selector.** `ColumnarIlEmitter.TryEmitStaticCall` chose a
 same-arity source overload with `TryFindStaticMethodOnChain`, which answers by NAME AND ARITY and takes
 the first declaration it meets — the right answer for the existence readers (is this bare name a static
@@ -6317,9 +6362,10 @@ shape (receiver as argument zero) is the fix; then the emitter's legacy extensio
   lambda tier of `SelectExplicitGenericExternalCall` close every overload over the written arguments
   and let the lambda choose by arity against each delegate parameter (`CanLambdaOrValueArgumentFit`),
   so `services.AddSingleton<Svc>(sp => ...)` selects `Func<IServiceProvider, Svc>` over
-  `Svc instance`. Same-arity delegate overloads such as `Action<T>` and `Func<T, TResult>` stay
-  declined, as do zero-argument overloads the lambda body could distinguish (`Task.Run<int>(() => 1)`),
-  because body-type inference is not implemented in this emitter path.
+  `Svc instance`. When more than one overload survives arity (`Task.Run<int>(() => 1)` fits `Func<int>`
+  and `Func<Task<int>>`), the analyzer's recorded selection is followed by declaration (see "A lambda
+  argument's delegate type is decided once" below); without a recorded selection the call stays
+  declined.
 - AN INHERITED EXTERNAL GENERIC METHOD, bare or via `this`/an expression receiver (`Set<Person>()`,
   `this.Set<Person>()`, `new Db().Set<Person>()` in a `DbContext` subclass), resolves on the
   substituted external base: `TryEmitInheritedExternalExplicitGenericCall`. Source declarations are
@@ -6333,3 +6379,95 @@ Tests: `tests/native/generic-call-inference` (BCL shapes, runtime values),
 `ToQueryString()`), the refusal rows in
 `tests/native/columnar-emit-facts/MultiFileCompilerCanonicalHarness.tests.nl`, and the constraint and
 cross-tier selection rows in `ColumnarRuntimeGenericMethodResolver.tests.nl`.
+
+## A lambda argument's delegate type is decided once (2026-12-07, lambdas-delegates)
+
+A lambda has no type until an overload is chosen, and the overload depends on the lambda's body. The
+ANALYZER answers that with the C# rules and the lowerings follow its answer instead of resolving again
+with a weaker model of the lambda (#429, #410, #321, #320, #275).
+
+- RECORDED: `AnalyzerInvocationBinding.ArgumentParameterTypes` holds the converted type of each written
+  argument (for a lambda, the delegate it became), filled from the finalizing walk's
+  `ConvertSuppliedArgumentType`. `AnalyzerInvocationBindings.TryGetAt` and
+  `AnalyzerConstructionBindings.TryGetAt` read a call's binding by its `(` and a construction's by its
+  `new` keyword.
+- HANDED OFF: `ColumnarAnalyzerCallSelection` (Plan) finds the binding for a columnar call or `new` node,
+  compares a candidate with the analyzer's selection by DECLARATION (`IsSameDeclaration`,
+  `IsSameConstructorDeclaration`: definition type, name, generic arity, open parameter spellings, the
+  same across a `MetadataLoadContext` and the runtime), and maps an analyzer metadata type to its
+  runtime copy (`RuntimeTypeOf`).
+- FOLLOWED: the IL emitter's contextual tier keeps only the analyzer-selected declaration
+  (`AnalyzerSelectedContextualBindings`); the explicit-generic lambda tier and
+  `TrySelectReferencedConstructor` use the selection when arity leaves several candidates; the
+  state-machine planner (`ColumnarDirectCallPlanner.TryGetArgumentTypes`) types a lambda argument as the
+  converted delegate, so ordinary scoring and method type inference pick the same member. An explicit
+  generic static call the closed-call catalog has no row for is selected reflectively only when such a
+  converted lambda is among its arguments (`HasAnalyzerConvertedLambdaArgument`).
+- FORMS: the contextual tier now tries a `params` method's expanded form and an omitted trailing optional
+  (`ColumnarContextualExtensionBinding.IsFallbackForm`) only when no normal form applies, as C#'s
+  §12.6.4.2 does (`Parallel.Invoke(() => a(), () => b())`, `ToListAsync()`).
+- APPLICABILITY: a `return` whose value does not convert to the candidate delegate's return type is
+  marked by the diagnostic sink (`MarkReturnConversionFailuresSince`) and makes that reflected candidate
+  inapplicable (`HasLambdaInvocationBindingFailureSince`), so `Task.Run(() => { return 7 })` binds
+  `Func<int>` and not `Func<Task>`.
+- WRITTEN PARAMETER TYPES: an explicitly typed lambda fits a reflected candidate only when each written
+  parameter type is the delegate's `Invoke` parameter type as that candidate closes it
+  (`AnalyzerReflectionArgumentBinder.WrittenLambdaParametersFit`, compared as CLR types). Before this,
+  arity alone admitted `Use(Func<HttpContext, Func<Task>, Task>)` for
+  `async (ctx: HttpContext, next: RequestDelegate) => …`; once the lowerings followed the analyzer, the
+  lambda was built against the wrong delegate. Positions that still name an unbound type parameter,
+  by-ref positions and source-declared written types stay undecided there.
+- DELEGATE CREATION: `new D(arg)` for a delegate type `D` targets `arg` at `D` itself
+  (`AnalyzerConstruction.DelegateConstructorParameterType`); the emitter emits the argument as `D`
+  (`TryEmitReferencedConstructionOf`), since the metadata `(object, IntPtr)` constructor is never a
+  candidate for written code.
+- SURROGATE RECEIVERS: `CreateDelegateSignatureFromOpenType` reads an `Invoke`-shaped delegate's
+  generic positions through the parameter's OPEN spelling (`OpenDelegateTypeArgument`), so
+  `List<Thing>.Sort`'s `Comparison<T>` gives a lambda `Thing` parameters instead of the `object`
+  surrogate's.
+- SEED NOTE: in Plan code compiled by the pinned seed, a field store through an `out` parameter
+  (`result.Field = x`) miscompiles to `ldarg; stfld`. Build the object in a local and assign the `out`
+  parameter once.
+
+Tests: `tests/native/lambda-delegate-binding` (runtime values for every row above).
+
+## The emitter emits the call the analyzer bound (issue #467, 2026-12-07)
+
+The analyzer records reflected overload selections as an `AnalyzerInvocationBinding`
+(`ReflectedMethod`, `IsExtension`, `ParameterIndexByArgument`) at the position of the call's `(`. The
+columnar emitter used to resolve the call a SECOND time from its own reflection plus whatever argument
+types `TryGetPreflightExpressionType` could answer. Where that second pass ran out (an inline lambda
+whose body preflight could not type, a params tail, an argument shape it did not know), the call
+declined as `emit.call.static-member-unmodeled` / `emit.call.instance-member-unmodeled`, and whether it
+did depended on the surrounding context rather than on the call.
+
+`ColumnarAnalyzerCallSelection` (Compiler.Plan) reads the binding at the opening parenthesis recorded
+by the columnar parser. `TryGetBoundReflectedMethod` returns the method when the name agrees and the arguments are positional
+(a params tail is allowed; for an extension the receiver may fill parameter 0). The two sides do not
+share type objects (`MetadataLoadContext` vs runtime types), so the method is matched by
+`DeclarationKey`: the declaring definition's full name, `::Name`, the generic arity and the open
+parameter list, with generic parameters written as `!n` / `!!n`.
+
+`ColumnarIlEmitter.TrySelectAnalyzerBoundCall` resolves the method for both preflight and emission.
+The emitter consults that selection when existing call resolution yields. Argument emission uses the
+selected signature, including normal, expanded, optional-fill, and reduced-extension calls.
+For runtime generic calls the emitter can infer arguments against its own types or map the analyzer's
+closed framework types. Value receivers with writable storage pass the address of that storage.
+Temporary values and read-only fields use a copy. The analyzer-bound dispatch uses `call` for a value
+type's own methods and `constrained. T callvirt` for inherited members.
+
+Async and iterator bodies use `ColumnarDirectCallPlanner`. It can infer a generic method from the
+output of a parameterless expression lambda. The shared analyzer-bound emitter selection does not
+yet cover the state-machine planner. Expression-tree arguments, constructor argument lambdas and
+some member calls in state-machine bodies still decline.
+
+CAPTURE. `ColumnarClosureBindingPlanner.IsAnyNameWritten(..., memberWritesAreWrites)` decides whether a
+captured name is written. A write THROUGH a member or index (`job.Output = v`) writes the variable only
+when the variable is a value type, a generic parameter or a by-ref. For a reference-typed local it
+writes the object, and the snapshot capture stays valid (C# semantics; #285). `TryBuildLambdaDisplay`
+passes the flag from the captured local's or parameter's type.
+
+Tests:
+- `tests/native/census-emit-shapes/ModeledMemberCalls.tests.nl`
+- `tests/native/census-closures/ReferenceMemberWrites.tests.nl`
+- the `Desk.Keep(s with {...})` row in `tests/native/record-with-external`

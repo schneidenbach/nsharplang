@@ -36,8 +36,13 @@ sealed class ColumnarIlEmitter {
     private readonly _context: ColumnarEmitContext
     private _nodes: ColumnarNodeTable
     private _source: string
+    // The text this body was handed, which node offsets are positions in. `_source` is swapped while a
+    // reparsed fragment (an interpolation hole) is emitted; a position is a position in the FILE only
+    // while the two are the same string.
+    private readonly _bodySource: string
     private readonly _paramOrdinals: Dictionary<string, int>
     private readonly _paramTypes: Dictionary<string, Type>
+    private readonly _readOnlyParameters: HashSet<string>?
     private readonly _returnType: Type
     private readonly _tupleNamesByVariable: Dictionary<string, string[]>
     // A BINDING'S TYPE AS WRITTEN, tuple element labels included -- what `_tupleNamesByVariable`
@@ -532,7 +537,7 @@ sealed class ColumnarIlEmitter {
     // generated assignments are `Field = parameter`; when the field and parameter share a name, the left side
     // must bind to the field even though ordinary explicit-constructor assignments keep parameter shadowing.
 
-    private constructor(context: ColumnarEmitContext, nodes: ColumnarNodeTable, source: string, paramOrdinals: Dictionary<string, int>, paramTypes: Dictionary<string, Type>, returnType: Type, il: ILGenerator, currentStruct: ColumnarStructDef?, enclosingType: ColumnarStructDef? = null, isConstructorBody: bool = false, isSynthesizedInitializerBody: bool = false, boxedCaptures: Dictionary<string, (BoxField: FieldInfo, ValueType: Type)>? = null, localFuncs: Dictionary<string, (Method: MethodBuilder, ParamTypes: Type[], ReturnType: Type)>? = null, declaredLocalFuncNodes: Dictionary<int, string>? = null, visibleLocalFuncs: IEnumerable<string>? = null, paramLabeledTypes: IReadOnlyDictionary<string, string>? = null, enclosingBindingNames: HashSet<string>? = null, asyncReturnType: Type? = null, typeParameters: IReadOnlyDictionary<string, Type>? = null, localFunctionDisplay: ColumnarLocalFunctionDisplay? = null, genericLocalFuncs: Dictionary<string, ColumnarSiblingMethodDefinition>? = null) {
+    private constructor(context: ColumnarEmitContext, nodes: ColumnarNodeTable, source: string, paramOrdinals: Dictionary<string, int>, paramTypes: Dictionary<string, Type>, returnType: Type, il: ILGenerator, currentStruct: ColumnarStructDef?, enclosingType: ColumnarStructDef? = null, isConstructorBody: bool = false, isSynthesizedInitializerBody: bool = false, boxedCaptures: Dictionary<string, (BoxField: FieldInfo, ValueType: Type)>? = null, localFuncs: Dictionary<string, (Method: MethodBuilder, ParamTypes: Type[], ReturnType: Type)>? = null, declaredLocalFuncNodes: Dictionary<int, string>? = null, visibleLocalFuncs: IEnumerable<string>? = null, paramLabeledTypes: IReadOnlyDictionary<string, string>? = null, enclosingBindingNames: HashSet<string>? = null, asyncReturnType: Type? = null, typeParameters: IReadOnlyDictionary<string, Type>? = null, localFunctionDisplay: ColumnarLocalFunctionDisplay? = null, genericLocalFuncs: Dictionary<string, ColumnarSiblingMethodDefinition>? = null, readOnlyParameters: HashSet<string>? = null) {
         // CLR object storage starts zeroed before instance field initializers run. Spell the non-nullable
         // fields explicitly so N# constructor validation sees the same initial state on every path.
         _protectedDone = new Label()
@@ -565,8 +570,10 @@ sealed class ColumnarIlEmitter {
         _enclosingBindingNames = enclosingBindingNames ?? s_noEnclosingBindings
         _nodes = nodes
         _source = source
+        _bodySource = source
         _paramOrdinals = paramOrdinals
         _paramTypes = paramTypes
+        _readOnlyParameters = readOnlyParameters
         _returnType = returnType
         _siblingReturnLabeledCanonicals = context.SiblingReturnLabeledCanonicals
         if (paramLabeledTypes != null) {
@@ -2045,7 +2052,7 @@ sealed class ColumnarIlEmitter {
             typeResolution.Structs.Resolver.ExactSourceTypes,
             ownerDefinition,
             typeResolution.StructuralTypeReferences,
-            _context.SiblingOverloads
+            _context
         )
         bodyFacts.ModifiedMemberReferences = _context.ModifiedMemberReferences
         bodyFacts.SemanticModel = _context.SemanticModelForCurrentFile()
@@ -2171,9 +2178,22 @@ sealed class ColumnarIlEmitter {
             if (_bodyRoot < 0) {
                 return false
             }
+            // A SNAPSHOT IS EXACT ONLY FOR A NAME NOTHING WRITES. What counts as a write depends on what
+            // the name holds: through a REFERENCE (`job.Output = v`) the object is written and the
+            // variable is not, so the snapshot still names the one object every reader sees; through
+            // a VALUE (`point.X = v`), or into a type parameter that may be one, the variable itself
+            // changes. See `ColumnarClosureBindingPlanner.IsAnyNameWritten`.
+            let snapshotSourceLocal: System.Reflection.Emit.LocalBuilder? = null
+            let snapshotSourceType: System.Type? = null
+            if (_locals.TryGetValue(captureName, out snapshotSourceLocal) && snapshotSourceLocal != null) {
+                snapshotSourceType = snapshotSourceLocal.LocalType
+            } else {
+                _paramTypes.TryGetValue(captureName, out snapshotSourceType)
+            }
+            memberWritesAreWrites := snapshotSourceType == null || snapshotSourceType.IsValueType || snapshotSourceType.IsGenericParameter || snapshotSourceType.IsByRef
             writtenCaptureNames := new SortedSet<string>(StringComparer.Ordinal)
             writtenCaptureNames.Add(captureName)
-            if (ColumnarClosureBindingPlanner.IsAnyNameWritten(_nodes, _source, _bodyRoot, writtenCaptureNames)) {
+            if (ColumnarClosureBindingPlanner.IsAnyNameWritten(_nodes, _source, _bodyRoot, writtenCaptureNames, memberWritesAreWrites)) {
                 return false
             }
             // written but unlifted (structural write / unliftable / pre-declaration use).
@@ -4141,6 +4161,7 @@ sealed class ColumnarIlEmitter {
         if (ColumnarLambdaNodeFacts.ArgumentsCarryLambda(_nodes, callIdx, argCount)) {
             applicable := 0
             let chosen: NSharpLang.Compiler.Columnar.ColumnarExplicitGenericCallSelection? = null
+            fitting := new List<NSharpLang.Compiler.Columnar.ColumnarExplicitGenericCallSelection>()
             for closed in ColumnarExplicitRuntimeGenericMethodResolver.Candidates(lookupType, memberName, typeArguments, argCount, expectedStatic, _structRegistry.Values) {
                 fits := true
                 for a := 0; a < argCount; a++ {
@@ -4152,10 +4173,30 @@ sealed class ColumnarIlEmitter {
                 if (fits) {
                     applicable = applicable + 1
                     chosen = closed
+                    fitting.Add(closed)
                 }
             }
             if (applicable == 1 && chosen != null) {
                 return chosen
+            }
+
+            // MORE THAN ONE FITS BY ARITY, so the lambda's BODY decides — and the analyzer already
+            // decided it: `Task.Run<int>(() => { return 7 })` fits `Func<int>` and `Func<Task<int>>`
+            // alike by shape, and only the analyzer knows the body returns an `int`. Its selection is
+            // followed by declaration; without one the choice is still refused, never guessed.
+            let analyzerBinding: AnalyzerInvocationBinding? = null
+            if (applicable > 1 && TryGetAnalyzerInvocationBinding(callIdx, out analyzerBinding) && analyzerBinding != null && analyzerBinding.ReflectedMethod != null) {
+                let analyzerChosen: NSharpLang.Compiler.Columnar.ColumnarExplicitGenericCallSelection? = null
+                selectedCount := 0
+                for candidate in fitting {
+                    if (IsAnalyzerSelectedDeclaration(candidate.Method, analyzerBinding.ReflectedMethod)) {
+                        selectedCount = selectedCount + 1
+                        analyzerChosen = candidate
+                    }
+                }
+                if (selectedCount == 1 && analyzerChosen != null) {
+                    return analyzerChosen
+                }
             }
 
             // A contextual lambda has no independent type for the scored fallback below. In
@@ -4349,7 +4390,7 @@ sealed class ColumnarIlEmitter {
 
     // The instance form. THE RECEIVER VALUE IS ALREADY ON THE STACK, so a value receiver has to be
     // spilled to reach its address: an instance method on a value type takes a managed pointer.
-    private func TryEmitOrdinaryRuntimeInstanceCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
+    private func TryEmitOrdinaryRuntimeInstanceCall(callIdx: int, receiverType: Type, member: string, argCount: int, receiverNode: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         selection := SelectOrdinaryRuntimeCall(callIdx, receiverType, member, argCount, false)
         if (!selection.IsSelected || selection.Method == null || !CanEmitOrdinaryRuntimeCallArguments(callIdx, selection)) {
@@ -4358,12 +4399,9 @@ sealed class ColumnarIlEmitter {
         if (receiverType.IsValueType) {
             // A method the value type INHERITS would need a box or a `constrained.` prefix, which is a
             // different dispatch; only the type's own declarations bind here.
-            if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType)) {
+            if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType) || !EmitValueReceiverThis(receiverType, receiverNode)) {
                 return false
             }
-            spilledReceiver := _il.DeclareLocal(receiverType)
-            _il.Emit(OpCodes.Stloc, spilledReceiver)
-            _il.Emit(OpCodes.Ldloca, spilledReceiver)
         }
         return EmitOrdinaryRuntimeCallArgumentsAndDispatch(callIdx, selection, out columnarResolvedType)
     }
@@ -4431,6 +4469,23 @@ sealed class ColumnarIlEmitter {
 
     private func EmitOrdinaryRuntimeCallArgumentsAndDispatch(callIdx: int, selection: ColumnarOrdinaryRuntimeDirectCallSelection, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
+        if (!EmitOrdinaryRuntimeCallArguments(callIdx, selection, false)) {
+            return false
+        }
+        ordinaryCallOpcode := match selection.UsesCallVirtual {
+            true => OpCodes.Callvirt,
+            _ => OpCodes.Call
+        }
+        ColumnarEmitReflectionFacts.EmitMethod(_il, ordinaryCallOpcode, selection.Method, "selected runtime member method")
+        columnarResolvedType = selection.ReturnType
+        return true
+    }
+
+    // THE ARGUMENT HALF OF AN ORDINARY CALL: every written argument against its declared parameter, a
+    // `params` tail packed, and every omitted optional filled. `declineAtArgument` names a failing
+    // argument as the reason, for a caller whose member is already decided — the analyzer-bound door,
+    // where nothing else will be tried and the argument is the only thing left that can be wrong.
+    private func EmitOrdinaryRuntimeCallArguments(callIdx: int, selection: ColumnarOrdinaryRuntimeDirectCallSelection, declineAtArgument: bool): bool {
         parameterTypes := selection.ParameterTypes
         method := selection.Method
         if method == null {
@@ -4461,6 +4516,9 @@ sealed class ColumnarIlEmitter {
             }
             modifierKind := a < modifierKinds.Length ? modifierKinds[a] : 0
             if (!EmitDeclaredCallArgument(Child(callIdx, a + 1), parameterTypes[a], true, modifierKind)) {
+                if (declineAtArgument) {
+                    return Decline("emit.call.argument", "argument " + (a + 1).ToString() + " of the call to '" + method.Name + "' could not be emitted as its parameter type '" + parameterTypes[a].Name + "'", Child(callIdx, a + 1))
+                }
                 return false
             }
             if (elementType != null && a >= fixedCount) {
@@ -4481,12 +4539,527 @@ sealed class ColumnarIlEmitter {
                 filled += 1
             }
         }
-        ordinaryCallOpcode := match selection.UsesCallVirtual {
-            true => OpCodes.Callvirt,
-            _ => OpCodes.Call
+        return true
+    }
+
+    // ── THE CALL THE ANALYZER BOUND ─────────────────────────────────────────────────────────────────
+    //
+    // A MEMBER CALL IS NOT "UNMODELED" WHEN THE ANALYZER HAS BOUND IT. Every tier above this one
+    // re-chooses the member from the emitter's own reflection, with whatever argument types the
+    // emitter's preflight can answer, and every one of them can run out: a lambda whose body the
+    // preflight cannot type cannot pick between `Parallel.For(int, int, Action<int>)` and its `long`
+    // twin, a `match` argument has no preflight type at all, and two overloads the preflight cannot
+    // order are refused. Whether a call emitted therefore depended on where it was written and on the
+    // shapes of its arguments — not on the call.
+    //
+    // The analyzer has already answered the question all of them ask (C# §12.6.4, over the same
+    // candidates, with every argument typed), and recorded the answer in the file's semantic model. This
+    // door reads that answer back, finds the SAME declaration on the emitter's own owner type (the two
+    // sides do not share type objects; see `ColumnarAnalyzerCallSelection.DeclarationKey`), and writes
+    // the call: each argument emitted against its declared parameter type — which is what shapes a
+    // lambda or a target-typed literal — then `call`, `callvirt`, or `constrained. callvirt` for a member
+    // a value type inherits.
+    //
+    // It is the LAST door before a decline, so a call another door already writes is unchanged; and it
+    // is asked on EVERY path that would otherwise decline, including the one where the direct-call
+    // planner left the call unowned without yielding it to the residual tiers. It is also FINAL: the
+    // member is decided, so an argument that cannot be written is the reason the call declines, and it
+    // is reported at that argument rather than as the call being "not modeled".
+    //
+    // `receiverNode` is the written receiver of an INSTANCE call whose value is already on the stack,
+    // or -1 (a static call, or a receiver with no syntax of its own). `bound` says whether the
+    // analyzer's member was found here. When it was and the call still could not be written, the reason
+    // has already been recorded and the caller must not add a second one.
+    private func TryEmitAnalyzerBoundCall(callIdx: int, lookupType: Type, member: string, argCount: int, expectedStatic: bool, receiverNode: int, out bound: bool, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        bound = false
+        let selection: ColumnarAnalyzerBoundCallSelection? = null
+        if (!TrySelectAnalyzerBoundCall(callIdx, lookupType, member, argCount, expectedStatic, out selection) || selection == null) {
+            return false
         }
-        ColumnarEmitReflectionFacts.EmitMethod(_il, ordinaryCallOpcode, selection.Method, "selected runtime member method")
+        bound = true
+        return EmitAnalyzerBoundCall(callIdx, lookupType, member, argCount, selection, receiverNode, false, out columnarResolvedType)
+    }
+
+    // THE CHOICE, WITH NOTHING EMITTED. Preflight asks it for the call's result type; emission writes
+    // exactly what it chose.
+    private func TrySelectAnalyzerBoundCall(callIdx: int, lookupType: Type, member: string, argCount: int, expectedStatic: bool, out selection: ColumnarAnalyzerBoundCallSelection?): bool {
+        selection = null
+        if (lookupType == null || lookupType.IsByRef || lookupType.IsPointer || lookupType.IsGenericParameter || lookupType.IsGenericTypeDefinition || !Object.ReferenceEquals(_source, _bodySource)) {
+            return false
+        }
+        let analyzerMethod: System.Reflection.MethodInfo? = null
+        let analyzerExtension: bool = false
+        if (!ColumnarAnalyzerCallSelection.TryGetBoundReflectedMethod(_context.SemanticModelForCurrentFile(), _nodes, _source, callIdx, member, out analyzerMethod, out analyzerExtension) || analyzerMethod == null) {
+            return false
+        }
+        key := ColumnarAnalyzerCallSelection.DeclarationKey(analyzerMethod)
+        if (key == null) {
+            return false
+        }
+        if (analyzerExtension) {
+            if (expectedStatic || !analyzerMethod.IsStatic) {
+                return false
+            }
+            let extension: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate? = null
+            if (!TrySelectAnalyzerBoundExtension(callIdx, lookupType, member, argCount, key, analyzerMethod, out extension) || extension == null) {
+                return false
+            }
+            selection = new ColumnarAnalyzerBoundCallSelection(null, extension, true, true, extension.ReturnType)
+            return true
+        }
+        if (analyzerMethod.IsStatic != expectedStatic) {
+            return false
+        }
+
+        // THE SAME DECLARATION ON THE EMITTER'S OWNER. A runtime generic closed over a source type
+        // answers no member query, so its candidates are its open definition's, closed by position.
+        candidateLookupType := lookupType
+        closedArguments := System.Array.Empty<Type>()
+        let builderBoundDefinition: System.Type? = null
+        builderBound := ColumnarOrdinaryRuntimeDirectCallResolver.TryGetBuilderBoundRuntimeDefinition(lookupType, out builderBoundDefinition, out closedArguments)
+        if (builderBound) {
+            candidateLookupType = must builderBoundDefinition
+        } else if (RuntimeTypeShapeFacts.ContainsBuilderBoundType(lookupType)) {
+            return false
+        }
+        let candidates: System.Reflection.MethodInfo[]? = null
+        try {
+            candidates = ColumnarOrdinaryRuntimeDirectCallResolver.CandidateMethods(candidateLookupType)
+        } catch ex: NotSupportedException {
+            return false
+        } catch ex: InvalidOperationException {
+            return false
+        }
+        if (candidates == null) {
+            return false
+        }
+        let matched: System.Reflection.MethodInfo? = null
+        for candidate in candidates {
+            if (candidate == null || candidate.Name != member || candidate.IsStatic != expectedStatic || ColumnarAnalyzerCallSelection.DeclarationKey(candidate) != key) {
+                continue
+            }
+            if (matched != null && !Object.ReferenceEquals(matched, candidate)) {
+                return false
+            }
+            matched = candidate
+        }
+        if (matched == null) {
+            return false
+        }
+        selectedMethod := matched
+        if (selectedMethod.IsGenericMethodDefinition) {
+            let generic: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate? = null
+            if (TrySelectAnalyzerBoundGeneric(callIdx, lookupType, member, key, argCount, expectedStatic, out generic) && generic != null) {
+                selection = new ColumnarAnalyzerBoundCallSelection(null, generic, false, expectedStatic, generic.ReturnType)
+                return true
+            }
+            // THE EMITTER'S INFERENCE COULD NOT CLOSE IT, AND THE ANALYZER'S DID. An argument whose
+            // type the preflight cannot answer (`Task.Run(f)` over a `Func<Task<int>>`, which three
+            // `Run` overloads accept) leaves inference with nothing to fix a type parameter from; the
+            // analyzer's closed binding names CLR types, and they are carried across when they can be.
+            let analyzerClosed: System.Reflection.MethodInfo? = null
+            if (builderBound || !ColumnarAnalyzerCallSelection.TryCloseLikeAnalyzer(analyzerMethod, selectedMethod, out analyzerClosed) || analyzerClosed == null) {
+                return false
+            }
+            selectedMethod = analyzerClosed
+        }
+
+        parameters := selectedMethod.GetParameters()
+        parameterTypes := ColumnarOrdinaryRuntimeDirectCallResolver.ResolveParameterTypes(selectedMethod, candidateLookupType, parameters, closedArguments)
+        returnType := ColumnarOrdinaryRuntimeDirectCallResolver.ResolveReturnType(selectedMethod, candidateLookupType, closedArguments)
+        let ordinary: ColumnarOrdinaryRuntimeDirectCallSelection? = null
+        lastIndex := parameters.Length - 1
+        hasParamsTail := lastIndex >= 0 && ColumnarExtensionMethodResolver.IsParamsParameter(parameters[lastIndex])
+        if (argCount == parameters.Length && (!hasParamsTail || CanDeclaredCallArgumentMatch(Child(callIdx, argCount), parameterTypes[lastIndex], true))) {
+            if (builderBound) {
+                ordinary = ColumnarOrdinaryRuntimeDirectCallResolver.SelectedBuilderBound(lookupType, candidateLookupType, selectedMethod, parameterTypes, returnType, expectedStatic)
+            } else {
+                ordinary = ColumnarOrdinaryRuntimeDirectCallResolver.Selected(lookupType, selectedMethod, parameterTypes, expectedStatic)
+            }
+        } else if (!builderBound && hasParamsTail && argCount >= lastIndex) {
+            tailType := parameterTypes[lastIndex]
+            elementType := tailType.GetElementType()
+            if (elementType == null || !tailType.IsArray) {
+                return false
+            }
+            expandedTypes := new Type[](argCount)
+            for p := 0; p < argCount; p++ {
+                expandedTypes[p] = p < lastIndex ? parameterTypes[p] : elementType
+            }
+            ordinary = ColumnarOrdinaryRuntimeDirectCallResolver.SelectedExpanded(lookupType, selectedMethod, expandedTypes, parameterTypes, returnType, elementType, lastIndex, expectedStatic)
+        } else if (!builderBound && argCount < parameters.Length && ColumnarOrdinaryRuntimeDirectCallResolver.HasOptionalExpansion(parameters, argCount)) {
+            ordinary = ColumnarOrdinaryRuntimeDirectCallResolver.SelectedOptionalFill(lookupType, selectedMethod, parameterTypes, returnType, argCount, expectedStatic)
+        } else {
+            return false
+        }
+        if (ordinary == null) {
+            return false
+        }
+        selection = new ColumnarAnalyzerBoundCallSelection(ordinary, null, false, expectedStatic, ordinary.ReturnType)
+        return true
+    }
+
+    // WRITING THE CHOICE. The receiver of an instance call is already on the stack as a value.
+    //
+    // A VALUE RECEIVER IS CALLED THROUGH ITS ADDRESS. Its own declaration takes the managed pointer
+    // with `call`; a member it INHERITS (`GetType`, `ToString`, `Equals`, `GetHashCode` from
+    // `object`/`ValueType`/`Enum`) is reached with `constrained. T callvirt`, which the runtime resolves
+    // to the type's own override or boxes the value for the inherited one — the instruction C# writes
+    // for the same call. Which address is `EmitValueReceiverThis`'s question: the receiver's own
+    // storage when it has some, so a mutating member (`sw.SpinOnce(...)`) changes the variable.
+    private func EmitAnalyzerBoundCall(callIdx: int, lookupType: Type, member: string, argCount: int, selection: ColumnarAnalyzerBoundCallSelection, receiverNode: int, receiverIsAddress: bool, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        contextual := selection.Contextual
+        if (selection.IsExtension && contextual != null) {
+            // A REDUCED EXTENSION: the receiver value is already the extension's first argument. A
+            // type-parameter receiver is boxed into the reference slot it satisfies.
+            if (lookupType.IsGenericParameter) {
+                _il.Emit(OpCodes.Box, lookupType)
+            }
+            for a := 0; a < argCount; a++ {
+                if (!EmitDeclaredCallArgument(Child(callIdx, 1 + a), contextual.ParameterTypes[a + 1], true)) {
+                    return Decline("emit.call.argument", "argument " + (a + 1).ToString() + " of the call to '" + member + "' could not be emitted as its parameter type '" + contextual.ParameterTypes[a + 1].Name + "'", Child(callIdx, 1 + a))
+                }
+            }
+            _il.Emit(OpCodes.Call, contextual.Method)
+            columnarResolvedType = contextual.ReturnType
+            return true
+        }
+
+        valueReceiver := !selection.IsStatic && lookupType.IsValueType
+        if (valueReceiver && !receiverIsAddress && !EmitValueReceiverThis(lookupType, receiverNode)) {
+            return Decline("emit.call.receiver", "the receiver of the call to '" + member + "' could not be addressed", receiverNode >= 0 ? receiverNode : callIdx)
+        }
+
+        let method: System.Reflection.MethodInfo? = null
+        let declaringType: System.Type? = null
+        let usesCallVirtual: bool = false
+        ordinary := selection.Ordinary
+        if (ordinary != null) {
+            if (!EmitOrdinaryRuntimeCallArguments(callIdx, ordinary, true)) {
+                return false
+            }
+            method = ordinary.Method
+            declaringType = ordinary.DeclaringType
+            usesCallVirtual = ordinary.UsesCallVirtual
+        } else if (contextual != null) {
+            for a := 0; a < argCount; a++ {
+                if (!EmitDeclaredCallArgument(Child(callIdx, 1 + a), contextual.ParameterTypes[a], true)) {
+                    return Decline("emit.call.argument", "argument " + (a + 1).ToString() + " of the call to '" + member + "' could not be emitted as its parameter type '" + contextual.ParameterTypes[a].Name + "'", Child(callIdx, 1 + a))
+                }
+            }
+            method = contextual.Method
+            declaringType = contextual.Method.DeclaringType
+            usesCallVirtual = !selection.IsStatic
+        }
+        if (method == null) {
+            return false
+        }
+        if (!valueReceiver) {
+            ColumnarEmitReflectionFacts.EmitMethod(_il, usesCallVirtual ? OpCodes.Callvirt : OpCodes.Call, method, "analyzer-bound runtime member method")
+        } else if (declaringType != null && RuntimeTypeShapeFacts.ExactTypeShapeMatches(declaringType, lookupType)) {
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, method, "analyzer-bound value-type member method")
+        } else {
+            _il.Emit(OpCodes.Constrained, lookupType)
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, method, "analyzer-bound inherited value-type member method")
+        }
         columnarResolvedType = selection.ReturnType
+        return true
+    }
+
+    private static func ReadOnlyParameters(names: string[], modifierKinds: int[]): HashSet<string>? {
+        let result: HashSet<string>? = null
+        for index := 0; index < names.Length && index < modifierKinds.Length; index++ {
+            if (modifierKinds[index] == 5) {
+                if (result == null) {
+                    result = new HashSet<string>(StringComparer.Ordinal)
+                }
+                result.Add(names[index])
+            }
+        }
+        return result
+    }
+
+    private func IsReadOnlyValueReceiverParameter(node: int): bool {
+        readOnlyParameters := _readOnlyParameters
+        if (readOnlyParameters == null) {
+            return false
+        }
+        node = UnwrapParenthesizedNode(node)
+        while (_nodes.Kind(node) == ColumnarExpressionNodeKind.MemberAccessExpression) {
+            node = UnwrapParenthesizedNode(Child(node, 0))
+        }
+        if (_nodes.Kind(node) != ColumnarExpressionNodeKind.IdentifierExpression) {
+            return false
+        }
+        name := ColumnarNodeTextFacts.Text(_nodes, _source, node)
+        let shape: System.Type? = null
+        if (!readOnlyParameters.Contains(name) || _locals.ContainsKey(name) || !_paramTypes.TryGetValue(name, out shape) || shape == null || !shape.IsByRef) {
+            return false
+        }
+        element := shape.GetElementType()
+        return element != null && element.IsValueType
+    }
+
+    // A bound call on writable storage loads the receiver address on its first evaluation.
+    // This also preserves evaluation order for effectful field and array receivers.
+    private func TryEmitAnalyzerBoundStorageCall(callIdx: int, receiverNode: int, member: string, argCount: int, out owned: bool, out resultType: Type): bool {
+        resultType = null
+        owned = false
+        if (IsReadOnlyValueReceiverParameter(receiverNode)) {
+            return false
+        }
+        node := UnwrapParenthesizedNode(receiverNode)
+        kind := _nodes.Kind(node)
+        let storageType: System.Type? = null
+        let staticField: System.Reflection.FieldInfo? = null
+        let chain: ColumnarMemberWriteChain = new ColumnarMemberWriteChain(null, 0, null, null, null, -1, false)
+        elementAddress := false
+        simpleAddress := false
+        if (kind == ColumnarExpressionNodeKind.MemberAccessExpression && TryResolveMemberWriteChain(node, out chain) && WritableValueFieldChain(chain)) {
+            storageType = chain.ReceiverType
+        } else if (kind == ColumnarExpressionNodeKind.IndexAccessExpression) {
+            if (!TryResolveExpressionWriteRoot(node, out storageType, out elementAddress) || !elementAddress) {
+                return false
+            }
+        } else if (TryResolveReceiverStaticField(node, out staticField) && staticField != null && !staticField.IsInitOnly) {
+            storageType = staticField.FieldType
+        } else if (kind == ColumnarExpressionNodeKind.IdentifierExpression && TryGetAddressableTargetType(node, out storageType) && IsWritableValueReceiverStorage(node, storageType)) {
+            simpleAddress = true
+        } else {
+            return false
+        }
+        if (storageType == null || !storageType.IsValueType) {
+            return false
+        }
+
+        let selection: ColumnarAnalyzerBoundCallSelection? = null
+        if (!TrySelectAnalyzerBoundCall(callIdx, storageType, member, argCount, false, out selection) || selection == null || selection.IsExtension) {
+            return false
+        }
+
+        owned = true
+        if (simpleAddress) {
+            if (!EmitAddressOfByRefTarget(node, storageType)) {
+                return false
+            }
+        } else if (staticField != null) {
+            _il.Emit(OpCodes.Ldsflda, staticField)
+        } else if (elementAddress) {
+            elementChain := new ColumnarMemberWriteChain(null, -1, storageType, null, storageType, node, true)
+            if (!EmitMemberWriteExpressionRoot(elementChain)) {
+                return false
+            }
+        } else if (!EmitMemberAddressLocator(chain)) {
+            return false
+        }
+        return EmitAnalyzerBoundCall(callIdx, storageType, member, argCount, selection, node, true, out resultType)
+    }
+
+    private func TryResolveReceiverStaticField(node: int, out field: System.Reflection.FieldInfo?): bool {
+        field = null
+        kind := _nodes.Kind(node)
+        if ((kind != ColumnarExpressionNodeKind.IdentifierExpression && kind != ColumnarExpressionNodeKind.MemberAccessExpression) || _nodes.ValueStart(node) < 0) {
+            return false
+        }
+
+        name := ColumnarNodeTextFacts.Text(_nodes, _source, node)
+        let owner: ColumnarStructDef? = null
+        if (kind == ColumnarExpressionNodeKind.IdentifierExpression) {
+            if (_locals.ContainsKey(name) || _paramOrdinals.ContainsKey(name) || _liftedLocals.ContainsKey(name) || (_boxedCaptures != null && _boxedCaptures.ContainsKey(name))) {
+                return false
+            }
+            let currentField: System.Reflection.Emit.FieldBuilder? = null
+            let currentProperty: ColumnarPropertyDef? = null
+            if (_currentStruct != null && (ColumnarSourceMemberChainResolver.TryFindFieldOnChain(_currentStruct, name, out currentField) || TryFindPropertyOnChain(_currentStruct, name, out currentProperty))) {
+                return false
+            }
+            owner = _enclosingType
+        } else {
+            qualifier := Child(node, 0)
+            let ownerName: string? = null
+            if (IsBareTypeNameReceiver(qualifier)) {
+                ownerName = ColumnarNodeTextFacts.Text(_nodes, _source, qualifier)
+            } else if (!TryClassifyDottedTypeNameReceiver(qualifier, out ownerName)) {
+                return false
+            }
+            if (ownerName == null || !_typeResolutionStructs.TryGetValue(ownerName, out owner)) {
+                return false
+            }
+        }
+        if (owner == null) {
+            return false
+        }
+
+        let declaringOwner: ColumnarStructDef? = null
+        let ignoredFieldType: System.Type? = null
+        return ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(owner, name, out declaringOwner, out field, out ignoredFieldType) && field != null && !field.IsLiteral
+    }
+
+    // THE ANALYZER-BOUND CALL'S RESULT TYPE, for preflight: a static call on `ownerType`, or an
+    // instance call on a receiver of that type.
+    private func TryGetPreflightAnalyzerBoundCallType(callIdx: int, ownerType: Type, member: string, expectedStatic: bool, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        let selection: ColumnarAnalyzerBoundCallSelection? = null
+        if (ownerType == null || !TrySelectAnalyzerBoundCall(callIdx, ownerType, member, _nodes.ChildCount(callIdx) - 1, expectedStatic, out selection) || selection == null) {
+            return false
+        }
+        columnarResolvedType = selection.ReturnType
+        return true
+    }
+
+    // THE `this` OF A VALUE-TYPE INSTANCE CALL, with the receiver's VALUE on the stack on entry and its
+    // address on exit.
+    //
+    // A RECEIVER WITH STORAGE OF ITS OWN IS CALLED THROUGH THAT STORAGE. `sw.SpinOnce(...)` on a
+    // `SpinWait` local, field or by-reference parameter has to advance THAT variable — the `this`
+    // pointer is what the callee writes through — so the loaded copy is dropped and the storage's own
+    // address (`ldloca`, `ldarga`, `ldflda`, the by-ref pointer itself) taken instead: Roslyn's shape for
+    // the same call. Re-reading the storage is free of effects, because only a local, a parameter, a
+    // captured variable, a field of this instance or a field chain rooted at one of those qualifies.
+    //
+    // Everything else is spilled to a temporary and called through the temporary's address, which is
+    // C# too: a call result, a property read or a `readonly` field is a value with no storage the call
+    // may write (C#'s defensive copy), so a mutating member acts on the copy.
+    private func EmitValueReceiverThis(receiverType: Type, receiverNode: int): bool {
+        if (receiverNode >= 0 && IsWritableValueReceiverStorage(receiverNode, receiverType)) {
+            _il.Emit(OpCodes.Pop)
+            return EmitAddressOfByRefTarget(receiverNode, receiverType)
+        }
+        receiverSpill := _il.DeclareLocal(receiverType)
+        _il.Emit(OpCodes.Stloc, receiverSpill)
+        _il.Emit(OpCodes.Ldloca, receiverSpill)
+        return true
+    }
+
+    // Whether `node` names writable storage of exactly `receiverType` whose address
+    // `EmitAddressOfByRefTarget` can take with no side effect — the question `EmitValueReceiverThis`
+    // asks. A `readonly` field is not writable storage, and neither is an auto-property's backing field:
+    // a property read is a copy.
+    private func IsWritableValueReceiverStorage(node: int, receiverType: Type): bool {
+        if (receiverType == null || !receiverType.IsValueType || receiverType.IsGenericParameter || IsReadOnlyValueReceiverParameter(node)) {
+            return false
+        }
+        node = UnwrapParenthesizedNode(node)
+        let storageType: System.Type? = null
+        if (!TryGetAddressableTargetType(node, out storageType) || storageType == null || !TypesEquivalent(storageType, receiverType)) {
+            return false
+        }
+        if (_nodes.Kind(node) == ColumnarExpressionNodeKind.IdentifierExpression) {
+            name := ColumnarNodeTextFacts.Text(_nodes, _source, node)
+            if ((_boxedCaptures != null && _boxedCaptures.ContainsKey(name)) || _liftedLocals.ContainsKey(name) || _locals.ContainsKey(name) || (_paramOrdinals.ContainsKey(name) && _paramTypes.ContainsKey(name))) {
+                return true
+            }
+            let bareField: System.Reflection.Emit.FieldBuilder? = null
+            return TryFindBareByRefField(name, out bareField) && bareField != null && !bareField.IsInitOnly && !ColumnarAutoPropertyEmitter.IsBackingField(bareField)
+        }
+        let chain: NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain = new NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain(null, 0, null, null, null, -1, false)
+        return _nodes.Kind(node) == ColumnarExpressionNodeKind.MemberAccessExpression && TryResolveMemberWriteChain(node, out chain) && chain.RootExpression < 0 && WritableValueFieldChain(chain)
+    }
+
+    private static func WritableValueFieldChain(chain: ColumnarMemberWriteChain): bool {
+        if (chain.Hops == null || chain.Hops.Count == 0) {
+            return false
+        }
+        for hop in chain.Hops {
+            if (hop == null || (hop.FieldType.IsValueType && (hop.IsInitOnly || ColumnarAutoPropertyEmitter.IsBackingField(hop)))) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // A REDUCED EXTENSION CALL (`values.AsParallel().Select(x => x * 2)`), with the receiver as the
+    // extension's first argument. The candidate is the analyzer's declaration taken from the same
+    // extension index every other extension call reads, and its type arguments are inferred over the
+    // emitter's types exactly as `TryResolveContextualExtensionCandidate` infers them.
+    private func TrySelectAnalyzerBoundExtension(callIdx: int, receiverType: Type, member: string, argCount: int, key: string, analyzerMethod: System.Reflection.MethodInfo, out candidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate?): bool {
+        candidate = null
+        scope := ColumnarBindingScopeFacts.Of(_nodes)
+        if (scope == null || argCount < 0) {
+            return false
+        }
+        matchType := receiverType
+        if (receiverType.IsGenericParameter) {
+            constraints := GetGenericInterfaceConstraints(receiverType)
+            if (constraints.Length != 1) {
+                return false
+            }
+            matchType = constraints[0]
+        }
+        let chosen: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
+        let declared: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate? = null
+        for extensionCandidate in scope.ExtensionCandidates(member) {
+            if (extensionCandidate == null || ColumnarAnalyzerCallSelection.DeclarationKey(extensionCandidate.Method) != key) {
+                continue
+            }
+            declared = extensionCandidate
+            let extensionBinding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
+            if (ColumnarContextualExtensionInference.TryBegin(extensionCandidate, matchType, argCount, out extensionBinding) && extensionBinding != null) {
+                if (chosen != null) {
+                    return false
+                }
+                chosen = extensionBinding
+            }
+        }
+        let closed: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate? = null
+        if (chosen == null || !TryRunContextualInference(callIdx, chosen, argCount) || !ColumnarContextualExtensionInference.TryClose(chosen, out closed) || closed == null) {
+            // As for a generic member: the analyzer's closed binding, carried across.
+            let analyzerClosed: System.Reflection.MethodInfo? = null
+            if (declared == null || !ColumnarAnalyzerCallSelection.TryCloseLikeAnalyzer(analyzerMethod, declared.Method, out analyzerClosed) || analyzerClosed == null) {
+                return false
+            }
+            closedMethod := analyzerClosed
+            closedParameters := closedMethod.GetParameters()
+            if (closedParameters.Length != argCount + 1) {
+                return false
+            }
+            closedParameterTypes := new Type[](closedParameters.Length)
+            for p := 0; p < closedParameters.Length; p++ {
+                closedParameterTypes[p] = closedParameters[p].ParameterType
+            }
+            closed = new NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate(closedMethod, declared.DeclaringType, closedParameterTypes, closedMethod.ReturnType)
+        }
+        closedCandidate := closed
+        if (!ColumnarExtensionMethodResolver.ReferenceAssignableFrom(closedCandidate.ParameterTypes[0], receiverType)) {
+            return false
+        }
+        if (receiverType.IsGenericParameter && closedCandidate.ParameterTypes[0].IsValueType) {
+            return false
+        }
+        candidate = closedCandidate
+        return true
+    }
+
+    // THE GENERIC HALF: the declaration is the analyzer's, and its TYPE ARGUMENTS are inferred here,
+    // over the emitter's own types, by the same contextual inference every lambda-carrying call runs —
+    // the analyzer's own type arguments may stand for a source type it could only spell as a
+    // surrogate, so they are not reused. Only the one declaration the analyzer chose takes part, which
+    // is what removes the overload ambiguity that inference alone could not.
+    private func TrySelectAnalyzerBoundGeneric(callIdx: int, lookupType: Type, member: string, key: string, argCount: int, expectedStatic: bool, out candidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate?): bool {
+        candidate = null
+        if (argCount < 1) {
+            return false
+        }
+        let chosen: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
+        for contextualBinding in ContextualDirectBindings(lookupType, member, argCount, expectedStatic) {
+            if (contextualBinding != null && ColumnarAnalyzerCallSelection.DeclarationKey(contextualBinding.Candidate.Method) == key) {
+                chosen = contextualBinding
+            }
+        }
+        if (chosen == null) {
+            return false
+        }
+        binding := chosen
+        if (!TryRunContextualInference(callIdx, binding, argCount)) {
+            return false
+        }
+        let closed: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate? = null
+        if (!ColumnarContextualExtensionInference.TryClose(binding, out closed) || closed == null) {
+            return false
+        }
+        candidate = closed
         return true
     }
 
@@ -5958,6 +6531,7 @@ sealed class ColumnarIlEmitter {
             s := structMethodOrder[so]
             def := structDefsInOrder[s]
             typeResolution := structTypeResolutions[s]
+            explicitSlotClaims := new ColumnarExplicitInterfaceSlotClaims()
             // Reference-type (record/class) instance methods are supported: the body emit (bare field -> `ldarg.0;
             // ldfld`) is identical to a value type's (ldfld works on both a managed pointer and an object ref), and
             // the instance CALL branches on IsReference (ldloc + callvirt for a ref receiver vs ldloca + call for a
@@ -6383,7 +6957,13 @@ sealed class ColumnarIlEmitter {
                     return false
                 }
                 ColumnarSignatureMetadataEmitter.ApplyToReturn(mb, mSignatureReturn, m.ReturnLabeledCanonical)
-                methodOverrideCompletion.Apply(def.Builder, mb, typeResolution.Structs.StructuralTypeReferences)
+                // An explicit member's rows go in now and claim their slots; an implicit member's
+                // rows wait until the whole type is declared (`ColumnarExplicitInterfaceSlotClaims`).
+                if (explicitInterfaceQualifier != "") {
+                    methodOverrideCompletion.ApplyClaiming(def.Builder, mb, typeResolution.Structs.StructuralTypeReferences, explicitSlotClaims, mParamTypes)
+                } else {
+                    explicitSlotClaims.Defer(methodOverrideCompletion, mb, mParamTypes, typeResolution.Structs.StructuralTypeReferences)
+                }
                 instanceDefinition := new ColumnarInstanceMethodDef(mb, mParamTypes, m.ParamModifierKinds, mSignatureReturn, m.ReturnLabeledCanonical)
                 instanceDefinition.SourceFileId = m.SourceFileId
                 instanceSourceFile := program.SourceFileForFileId(m.SourceFileId)
@@ -6412,6 +6992,7 @@ sealed class ColumnarIlEmitter {
                 }
                 structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, m, mb, mSignatureReturn, mReturn, mAsyncWrappedReturn, mOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(mParamTypeMap, false)))
             }
+            explicitSlotClaims.ApplyDeferred(def.Builder)
         }
 
         // PASS 0b' (property accessors): declare each computed property as a `get_Name` instance
@@ -7442,7 +8023,7 @@ sealed class ColumnarIlEmitter {
                         typeResolution.Structs.Resolver.ExactSourceTypes,
                         null,
                         typeResolution.StructuralTypeReferences,
-                        freeFunctionScope.OverloadsFor(fn.SourceFileId)
+                        emitContext.ForSourceFile(fn.SourceFileId)
                     )
                     generatorFacts.ModifiedMemberReferences = modifiedMemberReferences
                     generatorFacts.SemanticModel = program.SemanticModelForFileId(fn.SourceFileId)
@@ -7534,7 +8115,7 @@ sealed class ColumnarIlEmitter {
                     typeResolution.Structs.Resolver.ExactSourceTypes,
                     null,
                     typeResolution.StructuralTypeReferences,
-                    freeFunctionScope.OverloadsFor(fn.SourceFileId)
+                    emitContext.ForSourceFile(fn.SourceFileId)
                 )
                 asyncBodyFacts.ModifiedMemberReferences = modifiedMemberReferences
                 asyncBodyFacts.SemanticModel = program.SemanticModelForFileId(fn.SourceFileId)
@@ -7589,7 +8170,8 @@ sealed class ColumnarIlEmitter {
                 asyncWrappedByFunc[f],
                 bodyTypeParamMap,
                 localFunctionDisplay,
-                genericLocalFuncs
+                genericLocalFuncs,
+                ReadOnlyParameters(fn.ParamNames, fn.ParamModifierKinds)
             )
             ColumnarDeclineTrace.SetSourceFileId(fn.SourceFileId, fn.Name)
             try {
@@ -7647,7 +8229,8 @@ sealed class ColumnarIlEmitter {
                 null,
                 job.Item1.GenericParameters,
                 null,
-                null
+                null,
+                ReadOnlyParameters(job.Item2.ParamNames, job.Item2.ParamModifierKinds)
             )
             ColumnarDeclineTrace.SetSourceFileId(job.Item2.SourceFileId, job.Item2.Name)
             try {
@@ -7691,7 +8274,7 @@ sealed class ColumnarIlEmitter {
                         bodyTypeResolution2.Structs.Resolver.ExactSourceTypes,
                         job.Item1,
                         bodyTypeResolution2.StructuralTypeReferences,
-                        freeFunctionScope.OverloadsFor(job.Item2.SourceFileId)
+                        emitContext.ForSourceFile(job.Item2.SourceFileId)
                     )
                     memberGeneratorFacts.ModifiedMemberReferences = modifiedMemberReferences
                     memberGeneratorFacts.SemanticModel = program.SemanticModelForFileId(job.Item2.SourceFileId)
@@ -7808,7 +8391,7 @@ sealed class ColumnarIlEmitter {
                 memberVisibleLocalFuncNames = memberLocalFunctionLowering.VisibleNames
                 memberLocalFunctionClosure = memberLocalFunctionLowering.Closure
             }
-            memberBodyContext := emitContext.WithRegistries(methodJobEnumRegistry, methodJobStructRegistry, methodJobUnionRegistry, methodJobUnionCaseRegistry).WithSiblings(methodJobSiblings, freeFunctionScope.ReturnLabeledCanonicalsFor(job.Item2.SourceFileId)).WithSourceFileId(job.Item2.SourceFileId).WithProgramHolder(new ColumnarFreeFunctionHolderSlot(holders, job.Item2.SourceFileId)).WithTypeResolution(bodyTypeResolution).WithGenericInterfaceConstraints(memberGenericInterfaceConstraints)
+            memberBodyContext := emitContext.WithRegistries(methodJobEnumRegistry, methodJobStructRegistry, methodJobUnionRegistry, methodJobUnionCaseRegistry).WithSiblings(methodJobSiblings, freeFunctionScope.ReturnLabeledCanonicalsFor(job.Item2.SourceFileId), freeFunctionScope.OverloadsFor(job.Item2.SourceFileId)).WithSourceFileId(job.Item2.SourceFileId).WithProgramHolder(new ColumnarFreeFunctionHolderSlot(holders, job.Item2.SourceFileId)).WithTypeResolution(bodyTypeResolution).WithGenericInterfaceConstraints(memberGenericInterfaceConstraints)
             if job.Item2.IsAsync {
                 asyncMemberFacts := ColumnarIteratorBodyFacts.FromEmissionFacts(
                     enumRegistry,
@@ -7818,7 +8401,7 @@ sealed class ColumnarIlEmitter {
                     bodyTypeResolution.Structs.Resolver.ExactSourceTypes,
                     job.Item1,
                     bodyTypeResolution.StructuralTypeReferences,
-                    freeFunctionScope.OverloadsFor(job.Item2.SourceFileId)
+                    memberBodyContext
                 )
                 asyncMemberFacts.ModifiedMemberReferences = modifiedMemberReferences
                 asyncMemberFacts.SemanticModel = program.SemanticModelForFileId(job.Item2.SourceFileId)
@@ -7869,7 +8452,8 @@ sealed class ColumnarIlEmitter {
                 job.Item6,
                 memberBodyTypeParameters,
                 memberLocalFunctionClosure,
-                memberGenericLocalFuncs
+                memberGenericLocalFuncs,
+                ReadOnlyParameters(job.Item2.ParamNames, job.Item2.ParamModifierKinds)
             )
             // A property SETTER body is void (it assigns a field and falls through); a method/getter is a value
             // function (always-returns). EmitBody handles both — pass isVoid by the job's declared return type.
@@ -8012,7 +8596,8 @@ sealed class ColumnarIlEmitter {
                 null,
                 job.Struct.GenericParameters,
                 null,
-                null
+                null,
+                ReadOnlyParameters(job.Ctor.Body.ParamNames, job.Ctor.Body.ParamModifierKinds)
             )
             ColumnarDeclineTrace.SetSourceFileId(job.Ctor.Body.SourceFileId, job.Struct.DeclaredTypeName)
             try {
@@ -8272,7 +8857,7 @@ sealed class ColumnarIlEmitter {
                             testTypeResolution.Structs.Resolver.ExactSourceTypes,
                             null,
                             testTypeResolution.StructuralTypeReferences,
-                            freeFunctionScope.OverloadsFor(testBody.SourceFileId)
+                            emitContext.ForSourceFile(testBody.SourceFileId)
                         )
                         testBodyFacts.ModifiedMemberReferences = modifiedMemberReferences
                         testBodyFacts.SemanticModel = program.SemanticModelForFileId(testBody.SourceFileId)
@@ -9033,7 +9618,7 @@ sealed class ColumnarIlEmitter {
                         typeResolution.Structs.Resolver.ExactSourceTypes,
                         localOwnerDefinition,
                         typeResolution.StructuralTypeReferences,
-                        context.SiblingOverloads
+                        context
                     )
                     bodyFacts.ModifiedMemberReferences = context.ModifiedMemberReferences
                     bodyFacts.SemanticModel = context.SemanticModelForCurrentFile()
@@ -9099,7 +9684,8 @@ sealed class ColumnarIlEmitter {
                 localAsyncReturn,
                 localTypeParamMap,
                 localClosureView,
-                lowering.GenericLocalFuncs
+                lowering.GenericLocalFuncs,
+                ReadOnlyParameters(localFn.ParamNames, localFn.ParamModifierKinds)
             )
             ColumnarDeclineTrace.SetSourceFileId(localFn.SourceFileId, fn.Name + "." + localFn.Name)
             try {
@@ -14044,7 +14630,7 @@ sealed class ColumnarIlEmitter {
         if (_siblingCallFacts != null) {
             return _siblingCallFacts
         }
-        facts := ColumnarSiblingViewProjections.CallFactsFor(_siblings)
+        facts := ColumnarSiblingViewProjections.WithOverloadSelection(ColumnarSiblingViewProjections.CallFactsFor(_siblings), _context)
         _siblingCallFacts = facts
         return facts
     }
@@ -14200,7 +14786,7 @@ sealed class ColumnarIlEmitter {
             // StringLiteral
             stringText := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
             if (stringText.Length > 0 && stringText[0] == '$') {
-                return TryEmitInterpolatedString(stringText, out columnarResolvedType)
+                return TryEmitInterpolatedString(stringText, _nodes.ValueStart(idx), out columnarResolvedType)
             }
             return false
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.ParenthesizedExpression {
@@ -18509,6 +19095,14 @@ sealed class ColumnarIlEmitter {
             }
         }
 
+        let ownedStorage: bool = false
+        if (TryEmitAnalyzerBoundStorageCall(callIdx, receiver, memberName, argCount, out ownedStorage, out resolvedClrType)) {
+            return true
+        }
+        if (ownedStorage) {
+            return false
+        }
+
         // THE TWO HALVES OF AN INSTANCE CALL ARE REPORTED APART. A call that declines here is either a
         // receiver this body cannot put on the stack or a member this emitter cannot dispatch, and the
         // reader's next move is different for each; one shared "call could not be emitted" made every
@@ -18518,7 +19112,7 @@ sealed class ColumnarIlEmitter {
             // instance: receiver value goes on the stack first.
             return Decline("emit.call.receiver", "call receiver could not be emitted for '" + memberName + "'", receiver)
         }
-        if (!TryEmitInstanceCall(callIdx, receiverType, memberName, argCount, legacyWholeSubtreePlanning, out resolvedClrType)) {
+        if (!TryEmitInstanceCall(callIdx, receiverType, memberName, argCount, legacyWholeSubtreePlanning, receiver, out resolvedClrType)) {
             return Decline("emit.call.instance-member", "instance call '" + memberName + "' with " + argCount.ToString() + " argument(s) on '" + (receiverType.Name ?? "?") + "' could not be emitted", callIdx)
         }
         return true
@@ -19222,7 +19816,23 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // A STATIC CALL ON A NAMED TYPE. A ladder that refuses without writing anything has not declined
+    // the call; see `TryEmitInstanceCall`.
     private func TryEmitStaticCall(callIdx: int, typeName: string, member: string, argCount: int, legacyWholeSubtreePlanning: bool, out resolvedClrType: Type): bool {
+        ladderStart := _il.ILOffset
+        if (TryEmitStaticCallLadder(callIdx, typeName, member, argCount, legacyWholeSubtreePlanning, out resolvedClrType)) {
+            return true
+        }
+        if (_il.ILOffset != ladderStart) {
+            return false
+        }
+        let refusedOwnerType: System.Type? = null
+        let refusedOwnerClaimed: bool = false
+        let refusedBound: bool = false
+        return _typeResolutionStructs.Resolver.TryResolve(typeName, out refusedOwnerType, out refusedOwnerClaimed) && refusedOwnerType != null && TryEmitAnalyzerBoundCall(callIdx, refusedOwnerType, member, argCount, true, -1, out refusedBound, out resolvedClrType)
+    }
+
+    private func TryEmitStaticCallLadder(callIdx: int, typeName: string, member: string, argCount: int, legacyWholeSubtreePlanning: bool, out resolvedClrType: Type): bool {
         resolvedClrType = null
         userType: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
         if (_typeResolutionStructs.TryGetValue(typeName, out userType)) {
@@ -20111,6 +20721,15 @@ sealed class ColumnarIlEmitter {
         let ordinaryOwnerClaimed: bool = false
         if (_typeResolutionStructs.Resolver.TryResolve(typeName, out ordinaryOwnerType, out ordinaryOwnerClaimed) && ordinaryOwnerType != null && TryEmitOrdinaryRuntimeStaticCall(callIdx, ordinaryOwnerType, member, argCount, out resolvedClrType)) {
             return true
+        }
+
+        // AND WHAT THE ANALYZER BOUND IS EMITTED AS BOUND. See `TryEmitAnalyzerBoundCall`.
+        let analyzerBoundStatic: bool = false
+        if (ordinaryOwnerType != null && TryEmitAnalyzerBoundCall(callIdx, ordinaryOwnerType, member, argCount, true, -1, out analyzerBoundStatic, out resolvedClrType)) {
+            return true
+        }
+        if (analyzerBoundStatic) {
+            return false
         }
 
         return Decline(
@@ -24658,13 +25277,42 @@ sealed class ColumnarIlEmitter {
         if columnarSwitchValue11 == ColumnarExpressionNodeKind.AnonymousObjectInitializer {
             return TryGetPreflightAnonymousObjectType(node, out columnarResolvedType)
         }
-        // `anonymous with { ... }` is a copy of the receiver's own instantiation.
-        if columnarSwitchValue11 == ColumnarExpressionNodeKind.WithExpression && _nodes.ChildCount(node) >= 1 && _context.AnonymousTypes != null {
+        // `r with { ... }` IS A COPY OF THE RECEIVER, of the receiver's own type — a record, a record
+        // struct, an anonymous object's instantiation, or a referenced record alike (C# §12.10: the
+        // result has the receiver's type). The emission arm produces exactly that type for each of
+        // them. Without this answer a `with` written as an ARGUMENT left its call untypeable, so
+        // `Console.WriteLine(s with {...})`, `sb.Append(s with {...})` and `Task.Run(() => s with
+        // {...})` each declined (or, for the first, chose the `string` overload) while the same value
+        // bound to a local first emitted.
+        if columnarSwitchValue11 == ColumnarExpressionNodeKind.WithExpression && _nodes.ChildCount(node) >= 1 {
             let withReceiverPreflightType: System.Type? = null
-            if (TryGetPreflightExpressionType(Child(node, 0), out withReceiverPreflightType) && withReceiverPreflightType != null && _context.AnonymousTypes.IsAnonymousType(withReceiverPreflightType)) {
+            if (TryGetPreflightExpressionType(Child(node, 0), out withReceiverPreflightType) && withReceiverPreflightType != null && !withReceiverPreflightType.IsByRef && !withReceiverPreflightType.IsPointer) {
                 columnarResolvedType = withReceiverPreflightType
                 return true
             }
+            return false
+        }
+        // A `match` EXPRESSION PRODUCES ITS ARMS' ONE TYPE: the emission arm requires every arm's result
+        // to be the same type and leaves exactly that type on the stack, so the preflight answers it when
+        // every arm's result can be typed here and they agree. An arm that reads one of the match's own
+        // pattern bindings cannot be typed before the binding exists, and leaves the question open, as
+        // it was before. Without this a `match` written as an ARGUMENT had no type at all, so a generic
+        // callee could not infer from it (`h.Add(match x {...})` on `HashCode` declined as unmodeled).
+        if columnarSwitchValue11 == ColumnarExpressionNodeKind.MatchExpression {
+            matchChildCount := _nodes.ChildCount(node)
+            if (matchChildCount < 3 || (matchChildCount % 2) == 0) {
+                return false
+            }
+            let matchArmsType: System.Type? = null
+            for matchArm := 0; matchArm < (matchChildCount - 1) / 2; matchArm++ {
+                let matchArmType: System.Type? = null
+                if (!TryGetPreflightExpressionType(Child(node, 2 + (2 * matchArm)), out matchArmType) || matchArmType == null || (matchArmsType != null && !TypesEquivalent(matchArmType, matchArmsType))) {
+                    return false
+                }
+                matchArmsType = matchArmType
+            }
+            columnarResolvedType = matchArmsType
+            return matchArmsType != null
         }
         if columnarSwitchValue11 == ColumnarExpressionNodeKind.IntLiteralExpression {
             text := ColumnarNodeTextFacts.Text(_nodes, _source, node)
@@ -24810,10 +25458,23 @@ sealed class ColumnarIlEmitter {
                     return true
                 }
                 let receiverType: System.Type? = null
-                if (TryGetPreflightExpressionType(receiver, out receiverType) && TryGetPreflightInstanceCallType(receiverType, ColumnarNodeTextFacts.Text(_nodes, _source, callee), node, legacyWholeSubtreePlanning, out columnarResolvedType)) {
+                receiverTyped := TryGetPreflightExpressionType(receiver, out receiverType) && receiverType != null
+                if (receiverTyped && TryGetPreflightInstanceCallType(receiverType, ColumnarNodeTextFacts.Text(_nodes, _source, callee), node, legacyWholeSubtreePlanning, out columnarResolvedType)) {
                     return true
                 }
-                return TryGetPreflightRuntimeStaticCallType(node, callee, out columnarResolvedType)
+                if (TryGetPreflightRuntimeStaticCallType(node, callee, out columnarResolvedType)) {
+                    return true
+                }
+                // WHAT THE ANALYZER BOUND PRODUCES WHAT ITS METHOD RETURNS, the twin of the emission
+                // door of the same name: a call that door writes is one an enclosing call, member read
+                // or `print` must be able to type first.
+                boundMember := ColumnarNodeTextFacts.Text(_nodes, _source, callee)
+                if (receiverTyped) {
+                    return TryGetPreflightAnalyzerBoundCallType(node, receiverType, boundMember, false, out columnarResolvedType)
+                }
+                let boundOwnerType: System.Type? = null
+                let boundOwnerClaimed: bool = false
+                return staticReceiverTypeName != null && _typeResolutionStructs.Resolver.TryResolve(staticReceiverTypeName, out boundOwnerType, out boundOwnerClaimed) && boundOwnerType != null && TryGetPreflightAnalyzerBoundCallType(node, boundOwnerType, boundMember, true, out columnarResolvedType)
             }
             // AN EXPLICIT GENERIC CALL PRODUCES WHAT ITS SELECTED METHOD RETURNS, and until this arm
             // nothing could say so — which is why a CHAIN of them declined at the second link even
@@ -25718,6 +26379,32 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
+    // THE DECLARATION A RECEIVER-STYLE CALL `x.member(...)` BINDS. A name with one declaration
+    // answers with it. An overloaded name answers only with the analyzer's choice, recorded at the
+    // call's `.` (`AnalyzerSyntheticCallWalk.BindNSharpCall`), exactly as the bare-call arm and the
+    // direct-call planner read it: the view's primary declaration is merely the first one written,
+    // and declaration order never decides an overload.
+    private func TryGetReceiverSiblingForCall(callIdx: int, member: string, out target: ColumnarSiblingMethodDefinition?): bool {
+        target = null
+        let overloads: List<NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition>? = null
+        if (!_context.SiblingOverloads.TryGetValue(member, out overloads) || overloads == null || overloads.Count < 2) {
+            return _siblings.TryGetValue(member, out target) && target != null
+        }
+        calleeNode := Child(callIdx, 0)
+        if (_nodes.Kind(calleeNode) == 38) {
+            calleeNode = ColumnarGenericCalleeFacts.CalleeExpressionNode(_nodes, calleeNode)
+        }
+        if (calleeNode < 0) {
+            return false
+        }
+        dotOffset := ColumnarDirectCallPlanner.MemberAccessDotOffset(_nodes, _source, calleeNode)
+        if (dotOffset < 0 || !_context.TryGetBoundSibling(dotOffset, out target) || target == null || target.Method.Name != member) {
+            target = null
+            return false
+        }
+        return true
+    }
+
     // Residual preflight for inferred generic receiver siblings whose arguments need a delegate
     // target (a lambda or method group). Non-generic receiver siblings with contextual delegate
     // arguments have the same narrow residual path because the direct-call plan does not lower
@@ -25726,23 +26413,163 @@ sealed class ColumnarIlEmitter {
         columnarResolvedType = null
         argCount := _nodes.ChildCount(callIdx) - 1
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.ParamTypes.Length != argCount + 1 || target.ParamModifierKinds.Length == 0 || target.ParamModifierKinds[0] != 4 || target.TypeParams.Length == 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
-            return false
-        }
         let genericBinding: System.Type[]? = null
         let genericParamTypes: System.Type[]? = null
-        return TrySelectContextualGenericReceiverSibling(callIdx, target, receiverType, argCount, out genericBinding, out genericParamTypes, out columnarResolvedType)
+        let returnType: System.Type? = null
+        if (!TrySelectContextualReceiverSiblingOverload(callIdx, receiverType, member, argCount, out target, out genericBinding, out genericParamTypes, out returnType) || target == null || target.TypeParams.Length == 0) {
+            return false
+        }
+        columnarResolvedType = returnType
+        return true
     }
 
     private func TryGetPreflightContextualReceiverSiblingCallType(receiverType: Type, member: string, callIdx: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         argCount := _nodes.ChildCount(callIdx) - 1
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.TypeParams.Length != 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
+        let ignoredBinding: System.Type[]? = null
+        let parameterTypes: System.Type[]? = null
+        let returnType: System.Type? = null
+        if (!TrySelectContextualReceiverSiblingOverload(callIdx, receiverType, member, argCount, out target, out ignoredBinding, out parameterTypes, out returnType) || target == null || target.TypeParams.Length != 0) {
             return false
         }
-        let parameterTypes: System.Type[]? = null
-        return TrySelectContextualReceiverSibling(callIdx, target, receiverType, argCount, out parameterTypes, out columnarResolvedType)
+        columnarResolvedType = returnType
+        return true
+    }
+
+    // WHICH `this` FUNCTION A RECEIVER CALL WITH A LAMBDA OR METHOD-GROUP ARGUMENT MEANS. The
+    // direct-call planner selects every other receiver-style call from the whole overload group; a
+    // contextual delegate argument has no standalone type for it to score, so the call comes here.
+    // The same rule applies: every receiver-style declaration of the name is a candidate, never only
+    // the first one written. Each candidate is tested on its own (the receiver converts to its `this`
+    // parameter, each lambda fits its delegate parameter); one survivor is the call. Several are
+    // separated by the positions whose types are known — the receiver and the typed arguments —
+    // through the planner's most-specific rule, then by the only non-generic survivor. A lambda
+    // position whose delegate types differ between survivors cannot be compared here, so that call
+    // stays unselected rather than taking whichever overload was declared first.
+    private func TrySelectContextualReceiverSiblingOverload(callIdx: int, receiverType: Type, member: string, argCount: int, out target: ColumnarSiblingMethodDefinition, out binding: Type[], out closedParamTypes: Type[], out returnType: Type): bool {
+        target = null
+        binding = null
+        closedParamTypes = null
+        returnType = null
+        if (receiverType == null || !HasContextualDelegateArgument(callIdx, argCount)) {
+            return false
+        }
+
+        candidates := new List<NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition>()
+        let bound: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
+        if (TryGetReceiverSiblingForCall(callIdx, member, out bound) && bound != null) {
+            candidates.Add(bound)
+        } else {
+            let group: List<NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition>? = null
+            if (_context.SiblingOverloads.TryGetValue(member, out group) && group != null && group.Count > 0) {
+                for groupMember in group {
+                    candidates.Add(groupMember)
+                }
+            } else {
+                let single: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
+                if (_siblings.TryGetValue(member, out single) && single != null) {
+                    candidates.Add(single)
+                }
+            }
+        }
+
+        applicable := new List<NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition>()
+        applicableBindings := new List<Type[]>()
+        applicableParameters := new List<Type[]>()
+        applicableReturns := new List<Type>()
+        for candidate in candidates {
+            if (candidate.ParamTypes.Length != argCount + 1 || candidate.ParamModifierKinds.Length == 0 || candidate.ParamModifierKinds[0] != 4) {
+                continue
+            }
+            let candidateBinding: System.Type[]? = null
+            let candidateParameters: System.Type[]? = null
+            let candidateReturn: System.Type? = null
+            if (candidate.TypeParams.Length != 0) {
+                if (!TrySelectContextualGenericReceiverSibling(callIdx, candidate, receiverType, argCount, out candidateBinding, out candidateParameters, out candidateReturn)) {
+                    continue
+                }
+            } else if (!TrySelectContextualReceiverSibling(callIdx, candidate, receiverType, argCount, out candidateParameters, out candidateReturn)) {
+                continue
+            }
+            applicable.Add(candidate)
+            applicableBindings.Add(candidateBinding)
+            applicableParameters.Add(candidateParameters)
+            applicableReturns.Add(candidateReturn)
+        }
+
+        selected := -1
+        if (applicable.Count == 1) {
+            selected = 0
+        } else if (applicable.Count > 1) {
+            selected = SelectMostSpecificContextualReceiverSibling(callIdx, receiverType, argCount, applicable, applicableParameters)
+        }
+        if (selected < 0) {
+            return false
+        }
+
+        target = applicable[selected]
+        binding = applicableBindings[selected]
+        closedParamTypes = applicableParameters[selected]
+        returnType = applicableReturns[selected]
+        return true
+    }
+
+    private func SelectMostSpecificContextualReceiverSibling(callIdx: int, receiverType: Type, argCount: int, applicable: List<ColumnarSiblingMethodDefinition>, parameterLists: List<Type[]>): int {
+        knownPositions := new List<int>()
+        knownTypes := new List<Type>()
+        nullSlots := new List<int>()
+        knownPositions.Add(0)
+        knownTypes.Add(receiverType)
+        for a := 1; a <= argCount; a++ {
+            argNode := Child(callIdx, a)
+            if (_nodes.Kind(UnwrapParenthesizedNode(argNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+                nullSlots.Add(knownTypes.Count)
+                knownPositions.Add(a)
+                knownTypes.Add(typeof(object))
+                continue
+            }
+            let argType: System.Type? = null
+            if (!ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(UnwrapParenthesizedNode(argNode))) && TryGetPreflightExpressionType(argNode, out argType) && argType != null) {
+                knownPositions.Add(a)
+                knownTypes.Add(argType)
+                continue
+            }
+            for p := 1; p < parameterLists.Count; p++ {
+                if (!TypesEquivalent(parameterLists[0][a], parameterLists[p][a])) {
+                    return -1
+                }
+            }
+        }
+
+        reduced := new List<Type[]>()
+        for parameters in parameterLists {
+            row := new Type[knownPositions.Count]
+            for k := 0; k < knownPositions.Count; k++ {
+                row[k] = parameters[knownPositions[k]]
+            }
+            reduced.Add(row)
+        }
+        argumentFacts := ColumnarDirectCallArgumentFacts.Empty(knownTypes.Count)
+        argumentFacts.SourceTypeDefinitions = _structRegistry.Values
+        for slot in nullSlots {
+            argumentFacts.IsNullLiteral[slot] = true
+        }
+        mostSpecific := ColumnarSourceDirectCallResolver.SelectMostSpecificParameters(reduced, knownTypes.ToArray(), argumentFacts)
+        if (mostSpecific >= 0) {
+            return mostSpecific
+        }
+
+        nonGeneric := -1
+        for i := 0; i < applicable.Count; i++ {
+            if (applicable[i].TypeParams.Length == 0) {
+                if (nonGeneric >= 0) {
+                    return -1
+                }
+                nonGeneric = i
+            }
+        }
+        return nonGeneric
     }
 
     // `x.F(lambda)` is the one receiver-sibling shape the direct plan cannot yet lower: lambda
@@ -26784,13 +27611,45 @@ sealed class ColumnarIlEmitter {
     // throw a lambda's result away loses to one that uses it (`Task.Run(Action)` against
     // `Task.Run<TResult>(Func<TResult>)`), and between two candidates that close to the SAME
     // signature the less generic one wins (`Max<TSource>` against `Max<TSource, TResult>`).
+    //
+    // A FALLBACK FORM IS CONSIDERED ONLY WHEN NO ORDINARY FORM APPLIES, as in C#: a `params` array in
+    // its expanded form (`Parallel.Invoke(() => a(), () => b())`) and a call that leaves trailing
+    // optional parameters to their defaults (`source.ToListAsync()`) are tried after every candidate
+    // whose parameters the written arguments fill exactly has failed, so neither can turn a call
+    // that binds today into an ambiguity.
     private func TrySelectContextualCandidate(callIdx: int, argCount: int, candidateBindings: List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>, receiverType: Type, checkReceiver: bool, out closedCandidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate): bool {
         closedCandidate = null
+        considered := AnalyzerSelectedContextualBindings(callIdx, candidateBindings)
+        ordinaryForms := new List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>()
+        fallbackForms := new List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>()
+        for formIndex := 0; formIndex < considered.Count; formIndex++ {
+            form := considered[formIndex]
+            if (form.IsFallbackForm()) {
+                fallbackForms.Add(form)
+            } else {
+                ordinaryForms.Add(form)
+            }
+        }
+        ordinaryCount := 0
+        if (TrySelectContextualCandidateAmong(callIdx, argCount, ordinaryForms, receiverType, checkReceiver, out closedCandidate, out ordinaryCount)) {
+            return true
+        }
+        if (ordinaryCount > 0 || fallbackForms.Count == 0) {
+            closedCandidate = null
+            return false
+        }
+        fallbackCount := 0
+        return TrySelectContextualCandidateAmong(callIdx, argCount, fallbackForms, receiverType, checkReceiver, out closedCandidate, out fallbackCount)
+    }
+
+    private func TrySelectContextualCandidateAmong(callIdx: int, argCount: int, considered: List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>, receiverType: Type, checkReceiver: bool, out closedCandidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate, out selectedCount: int): bool {
+        closedCandidate = null
+        selectedCount = 0
         let selectedBinding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
-        selectedCount := 0
         selectedTypeParameters := 0
         selectedDiscards := 0
-        for binding in candidateBindings {
+        for consideredIndex := 0; consideredIndex < considered.Count; consideredIndex++ {
+            binding := considered[consideredIndex]
             if (!TryRunContextualInference(callIdx, binding, argCount)) {
                 continue
             }
@@ -26877,6 +27736,52 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // THE ANALYZER'S OVERLOAD, WHEN IT CHOSE ONE. The analyzer resolved this call with every lambda
+    // body in hand and recorded the member it bound (`ColumnarAnalyzerCallSelection`); the candidates
+    // here are that member's declaration and its siblings, so the walk below runs over the declaration
+    // the analyzer chose and only closes it. Deciding again among the siblings is what declined
+    // `Parallel.For(0, 10, i => ...)`: its `Action<int>` and `Action<long>` overloads both close, and
+    // neither parameter list converts to the other. A call the analyzer recorded nothing for (or whose
+    // member is not among these candidates) keeps the whole list.
+    private func AnalyzerSelectedContextualBindings(callIdx: int, candidateBindings: List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>): List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding> {
+        let analyzerBinding: AnalyzerInvocationBinding? = null
+        if (candidateBindings.Count < 2 || !TryGetAnalyzerInvocationBinding(callIdx, out analyzerBinding) || analyzerBinding == null || analyzerBinding.ReflectedMethod == null) {
+            return candidateBindings
+        }
+        selected := new List<NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding>()
+        for binding in candidateBindings {
+            if (IsAnalyzerSelectedDeclaration(binding.Candidate.Method, analyzerBinding.ReflectedMethod)) {
+                selected.Add(binding)
+            }
+        }
+        return selected.Count > 0 ? selected : candidateBindings
+    }
+
+    private static func IsAnalyzerSelectedDeclaration(candidate: System.Reflection.MethodInfo?, selected: System.Reflection.MethodInfo?): bool {
+        try {
+            return ColumnarAnalyzerCallSelection.IsSameDeclaration(candidate, selected)
+        } catch ex: NotSupportedException {
+            return false
+        } catch ex: InvalidOperationException {
+            return false
+        }
+    }
+
+    private static func IsAnalyzerSelectedConstructor(candidate: System.Reflection.ConstructorInfo?, selected: System.Reflection.ConstructorInfo?): bool {
+        try {
+            return ColumnarAnalyzerCallSelection.IsSameConstructorDeclaration(candidate, selected)
+        } catch ex: NotSupportedException {
+            return false
+        } catch ex: InvalidOperationException {
+            return false
+        }
+    }
+
+    private func TryGetAnalyzerInvocationBinding(callIdx: int, out binding: AnalyzerInvocationBinding?): bool {
+        binding = null
+        return ColumnarAnalyzerCallSelection.TryGetInvocationBinding(_context.SemanticModelForCurrentFile(), _nodes, _source, 0, _source, callIdx, out binding)
+    }
+
     // WHICH OF TWO CLOSED CANDIDATES HAS PARAMETER TYPES THAT CONVERT TO THE OTHER'S, argument by
     // argument. One side must win somewhere and lose nowhere; anything else is no verdict.
     private static func CompareContextualConversionTargets(left: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate?, leftBinding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding?, right: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate, rightBinding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding, argCount: int): int {
@@ -26934,9 +27839,22 @@ sealed class ColumnarIlEmitter {
     // lambda's inputs depend on.
     private func TryRunContextualInference(callIdx: int, binding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding, argCount: int): bool {
         resolved := new bool[argCount]
+        // A LAMBDA THE ANALYZER CONVERTED IS AN ARGUMENT OF THAT DELEGATE TYPE, but only for the
+        // declaration the analyzer selected: its converted delegate (`Func<Task<int>>` for
+        // `async () => await Task.FromResult(3)`) answers the inference the lambda's body would
+        // otherwise have to be preflighted for, and preflight cannot type every body (an `await`).
+        let analyzerBinding: AnalyzerInvocationBinding? = null
+        analyzerConverted := TryGetAnalyzerInvocationBinding(callIdx, out analyzerBinding) && analyzerBinding != null && analyzerBinding.ReflectedMethod != null && IsAnalyzerSelectedDeclaration(binding.Candidate.Method, analyzerBinding.ReflectedMethod)
         for a := 0; a < argCount; a++ {
             argNode := UnwrapParenthesizedNode(Child(callIdx, 1 + a))
             if (ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(argNode))) {
+                let convertedType: System.Type? = null
+                if (analyzerConverted && ColumnarAnalyzerCallSelection.TryResolveRuntimeType(ColumnarAnalyzerCallSelection.ArgumentParameterType(analyzerBinding, a), ColumnarBindingScopeFacts.Of(_nodes), out convertedType) && convertedType != null && typeof(Delegate).IsAssignableFrom(convertedType) && !convertedType.ContainsGenericParameters) {
+                    if (!ColumnarContextualExtensionInference.TryUnifyArgument(binding, a, convertedType)) {
+                        return false
+                    }
+                    resolved[a] = true
+                }
                 continue
             }
             let groupParameterTypes: System.Type[]? = null
@@ -27209,6 +28127,10 @@ sealed class ColumnarIlEmitter {
             if (ColumnarContextualExtensionInference.TryBeginDirect(candidate, argCount, out binding)) {
                 bindings.Add(binding)
             }
+            let expandedBinding: NSharpLang.Compiler.Columnar.ColumnarContextualExtensionBinding? = null
+            if (ColumnarContextualExtensionInference.TryBeginDirectExpanded(candidate, argCount, out expandedBinding)) {
+                bindings.Add(expandedBinding)
+            }
         }
         return bindings
     }
@@ -27276,6 +28198,18 @@ sealed class ColumnarIlEmitter {
         columnarResolvedType = null
         if (argCount < 0 || constructedType.IsGenericTypeDefinition || constructedType.IsGenericParameter || constructedType.IsAbstract || constructedType.IsInterface || constructedType.IsArray || constructedType.IsByRef || constructedType.IsPointer) {
             return false
+        }
+
+        // A DELEGATE CREATION EXPRESSION (`new Predicate<int>(x => x < 0)`, `new Func<int>(MakeInt)`)
+        // is its one argument converted to the delegate type, exactly as the analyzer typed it. The
+        // delegate's metadata constructor is the runtime's `(object, IntPtr)` pair and is never a
+        // candidate for a written argument, so the argument is emitted AS the delegate instead.
+        if (argCount == 1 && ColumnarDirectCallPlanner.IsDelegateValueType(constructedType)) {
+            if (!EmitDeclaredCallArgument(Child(callIdx, 1), constructedType, true)) {
+                return false
+            }
+            columnarResolvedType = constructedType
+            return true
         }
 
         lookupType := constructedType
@@ -27563,6 +28497,27 @@ sealed class ColumnarIlEmitter {
             return true
         }
 
+        // TWO OR MORE CONSTRUCTORS ACCEPT THE WRITTEN SHAPE, and the analyzer already chose among
+        // them with every argument typed — including a lambda, which preflight cannot type at all:
+        // `new Timer(_ => done.Set(), null, 10, -1)` fits the `int`, `long`, `uint` and `TimeSpan`
+        // period pairs by shape alone. Its selection is followed by declaration.
+        let analyzerBinding: AnalyzerConstructionBinding? = null
+        if (ColumnarAnalyzerCallSelection.TryGetConstructionBinding(_context.SemanticModelForCurrentFile(), _nodes, 0, _source, callIdx, out analyzerBinding) && analyzerBinding != null && analyzerBinding.ReflectedConstructor != null) {
+            analyzerIndex := -1
+            matches := 0
+            for c := 0; c < applicable.Count; c++ {
+                if (IsAnalyzerSelectedConstructor(applicable[c], analyzerBinding.ReflectedConstructor)) {
+                    analyzerIndex = c
+                    matches = matches + 1
+                }
+            }
+            if (matches == 1 && analyzerIndex >= 0) {
+                chosen = applicable[analyzerIndex]
+                chosenParameterTypes = applicableParameterTypes[analyzerIndex]
+                return true
+            }
+        }
+
         argumentTypes := new Type[argCount]
         for a := 0; a < argCount; a++ {
             let argumentType: System.Type? = null
@@ -27639,8 +28594,29 @@ sealed class ColumnarIlEmitter {
                 return false
             }
         }
+        if (!EmitOmittedOptionalArguments(candidate, argCount + 1)) {
+            return false
+        }
         _il.Emit(OpCodes.Call, candidate.Method)
         columnarResolvedType = candidate.ReturnType
+        return true
+    }
+
+    // The declared default of every parameter from `writtenSlots` on, which the selected candidate
+    // left to its defaults.
+    private func EmitOmittedOptionalArguments(candidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate, writtenSlots: int): bool {
+        if (candidate.ExpandedParamsStart >= 0 || writtenSlots >= candidate.ParameterTypes.Length) {
+            return true
+        }
+        let parameters: System.Reflection.ParameterInfo[]? = NSharpLang.Compiler.Columnar.ColumnarExtensionMethodResolver.ParametersOrNull(candidate.Method)
+        if (parameters == null || parameters.Length != candidate.ParameterTypes.Length) {
+            return false
+        }
+        for omitted := writtenSlots; omitted < parameters.Length; omitted++ {
+            if (!NSharpLang.Compiler.Columnar.ColumnarExtensionMethodResolver.TryEmitOptionalDefault(_il, parameters[omitted], candidate.ParameterTypes[omitted])) {
+                return false
+            }
+        }
         return true
     }
 
@@ -27731,10 +28707,38 @@ sealed class ColumnarIlEmitter {
     // receiver the call has is already on the stack.
     private func EmitContextualDirectCall(callIdx: int, candidate: NSharpLang.Compiler.Columnar.ColumnarExtensionMethodCandidate, argCount: int, callOpcode: OpCode, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
-        for a := 0; a < argCount; a++ {
+        fixedCount := candidate.ExpandedParamsStart >= 0 ? candidate.ExpandedParamsStart : argCount
+        for a := 0; a < fixedCount; a++ {
             if (!EmitDeclaredCallArgument(Child(callIdx, 1 + a), candidate.ParameterTypes[a], true)) {
                 return false
             }
+        }
+        // The expanded form's trailing arguments are the elements of the declared `params` array.
+        if (candidate.ExpandedParamsStart >= 0) {
+            elementCount := argCount - fixedCount
+            elementType := fixedCount < candidate.ParameterTypes.Length ? candidate.ParameterTypes[fixedCount] : null
+            if (elementType == null) {
+                let declaredParameters: System.Reflection.ParameterInfo[]? = NSharpLang.Compiler.Columnar.ColumnarExtensionMethodResolver.ParametersOrNull(candidate.Method)
+                if (declaredParameters == null || declaredParameters.Length != fixedCount + 1) {
+                    return false
+                }
+                elementType = declaredParameters[fixedCount].ParameterType.GetElementType()
+            }
+            if (elementType == null || !ColumnarTypeOfPlanner.IsSupportedElementType(elementType)) {
+                return false
+            }
+            _il.Emit(OpCodes.Ldc_I4, elementCount)
+            _il.Emit(OpCodes.Newarr, elementType)
+            for e := 0; e < elementCount; e++ {
+                _il.Emit(OpCodes.Dup)
+                _il.Emit(OpCodes.Ldc_I4, e)
+                if (!EmitDeclaredCallArgument(Child(callIdx, 1 + fixedCount + e), elementType, true) || !EmitArrayElementStore(elementType)) {
+                    return false
+                }
+            }
+        }
+        if (!EmitOmittedOptionalArguments(candidate, argCount)) {
+            return false
         }
         _il.Emit(callOpcode, candidate.Method)
         columnarResolvedType = candidate.ReturnType
@@ -27839,7 +28843,32 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
-    private func TryEmitInstanceCall(callIdx: int, receiverType: Type, member: string, argCount: int, legacyWholeSubtreePlanning: bool, out columnarResolvedType: Type): bool {
+    // AN INSTANCE CALL, WITH ITS RECEIVER'S VALUE ALREADY ON THE STACK.
+    //
+    // `receiverNode` is the written receiver; a value-type receiver with storage of its own is called
+    // through that storage (`EmitValueReceiverThis`).
+    //
+    // A TIER THAT REFUSES WITHOUT WRITING ANYTHING HAS NOT DECLINED THE CALL. The ladder below is a
+    // sequence of owners, and several of them end in a bare `return false` — the direct-call planner's
+    // NotOwned-and-not-yielded verdict skips every residual tier, and a per-API arm that recognizes the
+    // member but not the arguments refuses the whole call. Which of those a call reached depended on
+    // its argument SHAPES (the planner yields a call whose arguments it cannot type and keeps one it
+    // can), so `Range(0, 4).AsParallel()` emitted while `Range(0, 3 + 1).AsParallel()` declined with no
+    // reason at all. When the ladder wrote nothing — the IL offset has not moved — the call the
+    // analyzer bound is still writable, and it is written.
+    private func TryEmitInstanceCall(callIdx: int, receiverType: Type, member: string, argCount: int, legacyWholeSubtreePlanning: bool, receiverNode: int, out columnarResolvedType: Type): bool {
+        ladderStart := _il.ILOffset
+        if (TryEmitInstanceCallLadder(callIdx, receiverType, member, argCount, legacyWholeSubtreePlanning, receiverNode, out columnarResolvedType)) {
+            return true
+        }
+        if (_il.ILOffset != ladderStart) {
+            return false
+        }
+        let refusedBound: bool = false
+        return TryEmitAnalyzerBoundCall(callIdx, receiverType, member, argCount, false, receiverNode, out refusedBound, out columnarResolvedType)
+    }
+
+    private func TryEmitInstanceCallLadder(callIdx: int, receiverType: Type, member: string, argCount: int, legacyWholeSubtreePlanning: bool, receiverNode: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
 
         if (TryEmitPlannedExternalCall(
@@ -27904,7 +28933,7 @@ sealed class ColumnarIlEmitter {
         // ORDINARY CLR MEMBER RESOLUTION over the receiver's own type, ahead of the per-API residuals
         // below. The direct-call planner owns every external instance call whose arguments it can
         // type; what reaches here is the rest, and a lambda argument is why there is a rest.
-        if (TryEmitOrdinaryRuntimeInstanceCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
+        if (TryEmitOrdinaryRuntimeInstanceCall(callIdx, receiverType, member, argCount, receiverNode, out columnarResolvedType)) {
             return true
         }
 
@@ -27915,7 +28944,7 @@ sealed class ColumnarIlEmitter {
         // `List<string>`, so the member is chosen on the base by the same scoped resolution and
         // dispatched with `callvirt` exactly as a base-typed receiver would dispatch it.
         inheritedReceiverType := ColumnarInheritedExternalBase.ResolveForReceiver(receiverType, _structRegistry.Values)
-        if (inheritedReceiverType != null && TryEmitOrdinaryRuntimeInstanceCall(callIdx, inheritedReceiverType, member, argCount, out columnarResolvedType)) {
+        if (inheritedReceiverType != null && TryEmitOrdinaryRuntimeInstanceCall(callIdx, inheritedReceiverType, member, argCount, -1, out columnarResolvedType)) {
             return true
         }
 
@@ -27965,10 +28994,6 @@ sealed class ColumnarIlEmitter {
         }
 
         if (TryEmitAspNetStaticFilesCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
-            return true
-        }
-
-        if (TryEmitAspNetMapEndpointCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
             return true
         }
 
@@ -28025,6 +29050,12 @@ sealed class ColumnarIlEmitter {
         }
 
         if (TryEmitContextualExtensionCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
+            return true
+        }
+
+        // The residual supplies a natural delegate for handlers that need the broad Delegate
+        // overload. The contextual tier above can emit a concrete target selected by analysis.
+        if (TryEmitAspNetMapEndpointCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
             return true
         }
 
@@ -28994,25 +30025,23 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = sb
                 return true
             }
-            if (member == "Append" && argCount == 1) {
-                // Resolve the overload by the ARGUMENT'S type (char/string/int): emit the arg, then bind
-                // Append(thatType). (The receiver is already on the stack, so the arg goes on top — correct order.)
-                let appendArgType: System.Type = null
-                if (!EmitExpression(Child(callIdx, 1), out appendArgType)) {
-                    return false
-                }
-                if (appendArgType != typeof(char) && appendArgType != typeof(string) && appendArgType != typeof(int)) {
-                    return false
-                }
+            // Append(char|string|int), chosen by the argument's type BEFORE anything is emitted. Any
+            // other argument — a record, a `with` copy, a value the preflight cannot type — is not this
+            // arm's: it falls through to ordinary resolution and the analyzer-bound door below, which
+            // choose among all of `Append`'s overloads. (This arm used to emit the argument first and
+            // then refuse the whole call, so `sb.Append(s with {...})` declined with no reason.)
+            let appendArgType: System.Type? = null
+            if (member == "Append" && argCount == 1 && TryGetPreflightExpressionType(Child(callIdx, 1), out appendArgType) && appendArgType != null && (appendArgType == typeof(char) || appendArgType == typeof(string) || appendArgType == typeof(int))) {
                 append := sb.GetMethod(nameof(System.Text.StringBuilder.Append), [appendArgType])
-                if (append == null) {
-                    return false
+                if (append != null) {
+                    if (!EmitDeclaredCallArgument(Child(callIdx, 1), appendArgType, true)) {
+                        return false
+                    }
+                    _il.Emit(OpCodes.Callvirt, append)
+                    columnarResolvedType = sb
+                    return true
                 }
-                _il.Emit(OpCodes.Callvirt, append)
-                columnarResolvedType = sb
-                return true
             }
-            return false
         }
         // ORDINARY CLR OVERLOAD RESOLUTION, ASKED WITH THE ARGUMENT TYPES THE PREFLIGHT CAN ANSWER FOR.
         //
@@ -29026,8 +30055,16 @@ sealed class ColumnarIlEmitter {
         //
         // LAST, AND DELIBERATELY. Everything above this line already answers, so nothing that emits
         // today changes shape; what reaches here would otherwise be a decline.
-        if (TryEmitPreflightedRuntimeInstanceCall(callIdx, receiverType, member, argCount, out columnarResolvedType)) {
+        if (TryEmitPreflightedRuntimeInstanceCall(callIdx, receiverType, member, argCount, receiverNode, out columnarResolvedType)) {
             return true
+        }
+        // AND WHAT THE ANALYZER BOUND IS EMITTED AS BOUND. See `TryEmitAnalyzerBoundCall`.
+        let analyzerBoundInstance: bool = false
+        if (TryEmitAnalyzerBoundCall(callIdx, receiverType, member, argCount, false, receiverNode, out analyzerBoundInstance, out columnarResolvedType)) {
+            return true
+        }
+        if (analyzerBoundInstance) {
+            return false
         }
         return Decline(
             "emit.call.instance-member-unmodeled",
@@ -29041,7 +30078,7 @@ sealed class ColumnarIlEmitter {
     // arity. An argument the preflight cannot type (a lambda, a chain it does not model) leaves the
     // call to the decline, exactly as it does one tier up — nothing is emitted before the selection
     // is complete, so a refusal here costs nothing.
-    private func TryEmitPreflightedRuntimeInstanceCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
+    private func TryEmitPreflightedRuntimeInstanceCall(callIdx: int, receiverType: Type, member: string, argCount: int, receiverNode: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         if (argCount < 1 || _nodes.ChildCount(callIdx) - 1 != argCount) {
             return false
@@ -29061,12 +30098,9 @@ sealed class ColumnarIlEmitter {
         if (receiverType.IsValueType) {
             // A method the value type INHERITS would need a box or a `constrained.` prefix, which is a
             // different dispatch; only the type's own declarations bind here.
-            if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType)) {
+            if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType) || !EmitValueReceiverThis(receiverType, receiverNode)) {
                 return false
             }
-            spilledReceiver := _il.DeclareLocal(receiverType)
-            _il.Emit(OpCodes.Stloc, spilledReceiver)
-            _il.Emit(OpCodes.Ldloca, spilledReceiver)
         }
         return EmitOrdinaryRuntimeCallArgumentsAndDispatch(callIdx, selection, out columnarResolvedType)
     }
@@ -29233,13 +30267,10 @@ sealed class ColumnarIlEmitter {
     private func TryEmitContextualGenericReceiverSiblingCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.ParamTypes.Length != argCount + 1 || target.ParamModifierKinds.Length == 0 || target.ParamModifierKinds[0] != 4 || target.TypeParams.Length == 0 || !HasContextualDelegateArgument(callIdx, argCount)) {
-            return false
-        }
         let binding: System.Type[]? = null
         let closedParamTypes: System.Type[]? = null
         let returnType: System.Type? = null
-        if (!TrySelectContextualGenericReceiverSibling(callIdx, target, receiverType, argCount, out binding, out closedParamTypes, out returnType)) {
+        if (!TrySelectContextualReceiverSiblingOverload(callIdx, receiverType, member, argCount, out target, out binding, out closedParamTypes, out returnType) || target == null || target.TypeParams.Length == 0) {
             return false
         }
 
@@ -29260,12 +30291,10 @@ sealed class ColumnarIlEmitter {
     private func TryEmitContextualReceiverSiblingCall(callIdx: int, receiverType: Type, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         let target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition? = null
-        if (!_siblings.TryGetValue(member, out target) || target.TypeParams.Length != 0) {
-            return false
-        }
+        let ignoredBinding: System.Type[]? = null
         let parameterTypes: System.Type[]? = null
         let returnType: System.Type? = null
-        if (!TrySelectContextualReceiverSibling(callIdx, target, receiverType, argCount, out parameterTypes, out returnType)) {
+        if (!TrySelectContextualReceiverSiblingOverload(callIdx, receiverType, member, argCount, out target, out ignoredBinding, out parameterTypes, out returnType) || target == null || target.TypeParams.Length != 0) {
             return false
         }
 
@@ -31821,7 +32850,12 @@ sealed class ColumnarIlEmitter {
     // ToStringAndClear. Hole chains resolve EMISSION-FREE first: roots are locals/params (lifted/boxed
     // decline), hops instance FIELDS, plus an optional final zero-argument user instance call
     // (`{value.ToString()}`); builder-typed hole VALUES decline (legacy boxes those — a later rung).
-    private func TryEmitInterpolatedString(literal: string, out columnarResolvedType: Type): bool {
+    //
+    // `literalStart` is where the literal sits in `_source`. A hole the plan has to PARSE keeps that
+    // position: its node table is placed at the hole's own offsets in `_source`, so everything the
+    // analyzer recorded by source offset -- which overload `{w(a)}` calls -- is read for the hole
+    // exactly as for the same expression written outside a string.
+    private func TryEmitInterpolatedString(literal: string, literalStart: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         parts := new List<ColumnarInterpolationPart>()
         if (!ColumnarInterpolationSplitter.TrySplit(literal, parts)) {
@@ -31852,7 +32886,11 @@ sealed class ColumnarIlEmitter {
                 continue
             }
             let plan: NSharpLang.Compiler.Columnar.ColumnarInterpolationHolePlan? = null
-            if (!TryResolveInterpolationHolePlan(part.Text, part.Format, out plan)) {
+            holeStart := -1
+            if (literalStart >= 0 && part.SourceOffset >= 0) {
+                holeStart = literalStart + part.SourceOffset
+            }
+            if (!TryResolveInterpolationHolePlan(part.Text, holeStart, part.Format, out plan)) {
                 return DeclineStatic(
                     "emit.interpolation.hole",
                     "interpolated string hole '" + part.Text + "' is not modeled",
@@ -31925,8 +32963,9 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
-    private func TryResolveInterpolationHolePlan(text: string, format: string?, out plan: ColumnarInterpolationHolePlan): bool {
+    private func TryResolveInterpolationHolePlan(text: string, holeStart: int, format: string?, out plan: ColumnarInterpolationHolePlan): bool {
         plan = null
+        untrimmed := text
         text = text.Trim()
         // The cast decomposition (target-type name + operand text) is decided by the N# splitter owner
         // (ColumnarInterpolationSplitter.TrySplitCast); this tier resolves the target type, plans the
@@ -32014,10 +33053,21 @@ sealed class ColumnarIlEmitter {
         let expressionNodes: NSharpLang.Compiler.Columnar.ColumnarNodeTable? = null
         let expressionRoot: int = 0
         let expressionType: System.Type? = null
-        if (TryParseInterpolationExpressionHole(text, out expressionNodes, out expressionRoot) && TryGetParsedInterpolationExpressionType(expressionNodes, text, expressionRoot, out expressionType)) {
+        // The trimmed hole's position in `_source`, when `_source` holds it there; otherwise the hole is
+        // parsed as a source of its own.
+        expressionSource := text
+        expressionOffset := 0
+        if (holeStart >= 0) {
+            trimmedStart := holeStart + untrimmed.IndexOf(text, StringComparison.Ordinal)
+            if (trimmedStart >= holeStart && trimmedStart + text.Length <= _source.Length && string.CompareOrdinal(_source, trimmedStart, text, 0, text.Length) == 0) {
+                expressionSource = _source
+                expressionOffset = trimmedStart
+            }
+        }
+        if (TryParseInterpolationExpressionHole(text, expressionOffset, out expressionNodes, out expressionRoot) && TryGetParsedInterpolationExpressionType(expressionNodes, expressionSource, expressionRoot, out expressionType)) {
             expressionPlan := new ColumnarInterpolationHolePlan()
             expressionPlan.ExpressionNodes = expressionNodes
-            expressionPlan.ExpressionSource = text
+            expressionPlan.ExpressionSource = expressionSource
             expressionPlan.ExpressionRoot = expressionRoot
             expressionPlan.ValueType = expressionType
             expressionPlan.Format = format
@@ -32228,7 +33278,9 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
-    private static func TryParseInterpolationExpressionHole(text: string, out nodes: ColumnarNodeTable, out root: int): bool {
+    // `offset` places the parsed nodes at the hole's position in the source that holds it (0 when the
+    // hole text is the whole source).
+    private static func TryParseInterpolationExpressionHole(text: string, offset: int, out nodes: ColumnarNodeTable, out root: int): bool {
         nodes = null
         root = -1
         if (string.IsNullOrWhiteSpace(text)) {
@@ -32308,6 +33360,7 @@ sealed class ColumnarIlEmitter {
             spanStarts[..rowCount],
             spanLengths[..rowCount]
         )
+        nodes.PlaceAt(offset)
         root = result[0]
         return true
     }
