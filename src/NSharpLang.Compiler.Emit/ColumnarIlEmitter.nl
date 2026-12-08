@@ -7892,7 +7892,6 @@ sealed class ColumnarIlEmitter {
         // placement state, default-constructor synthesis, and the three deferred job queues. The
         // remaining host loops consume those exact live jobs while lowering their expression bodies.
         constructorDeclaration := ColumnarConstructorDeclarationPlanner.Declare(
-            program,
             structs,
             structDefsInOrder,
             structTypeResolutions,
@@ -9069,14 +9068,6 @@ sealed class ColumnarIlEmitter {
             ColumnarDeclineTrace.SetSourceFileId(job.Ctor.Body.SourceFileId, job.Struct.DiagnosticName())
             try {
                 if (job.Ctor.ChainInitKind != 0) {
-                    // A `: this(...)` (kind 1) or `: base(...)` (kind 2) CHAINING constructor delegates field assignment
-                    // to the chained ctor, so the NL304 all-fields-assigned check does NOT apply (empirically pinned for
-                    // BOTH kinds against the N# pipeline) — but a VALUE-bearing `return` is still forbidden. Emit the chained
-                    // call (resolved from the ordinary argument expressions among the same type's / the base type's
-                    // ctors) in place of the base object ctor, then the body.
-                    if (ColumnarMethodBodyPlanner.ContainsValueReturnStatement(job.Ctor.Body.BodyNodes, job.Ctor.Body.BodyRoot)) {
-                        return false
-                    }
                     // A `: base(...)` ctor runs this type's field initializers BEFORE the base call, so a
                     // base constructor that reaches a derived override sees the initialized values — the C#
                     // order. A `: this(...)` ctor runs none: the delegated-to ctor already ran them.
@@ -9094,23 +9085,7 @@ sealed class ColumnarIlEmitter {
                     }
                 } else {
                     if (job.Struct.IsReference) {
-                        // A non-chaining ctor must (1) contain no VALUE-bearing `return` and (2) assign every OWN non-nullable
-                        // REFERENCE-typed field (NL304 —
-                        // inherited fields are the base ctor's responsibility). Synthesized initializer constructors
-                        // produced from class/record declarations may leave fields at their CLR defaults; explicit
-                        // constructors keep the all-fields-assigned check. Validate BEFORE emitting — declining here discards
-                        // the whole assembly (→ N# backend path). Then chain implicitly: to the declared base's parameterless
-                        // ctor when the type has one (decline when the base offers only parameterized ctors — ECMA-335
-                        // requires chaining to the DIRECT base, and the N# pipeline rejects the implicit chain), else to the
-                        // `object` ctor.
-                        if (job.Ctor.IsSynthesizedInitializer ? ColumnarMethodBodyPlanner.ContainsValueReturnStatement(job.Ctor.Body.BodyNodes, job.Ctor.Body.BodyRoot) : !ColumnarConstructorDeclarationPlanner.IsValidReferenceCtorBody(
-                            job.Ctor.Body.BodyNodes,
-                            ctorSource,
-                            job.Struct,
-                            job.Ctor.Body.BodyRoot
-                        )) {
-                            return false
-                        }
+                        // Chain implicitly to the direct base's parameterless constructor.
                         if (job.Struct.BaseDef != null && ColumnarConstructorDeclarationPlanner.ResolveParameterlessCtor(job.Struct.BaseDef) == null) {
                             return false
                         }
@@ -9125,12 +9100,6 @@ sealed class ColumnarIlEmitter {
                         }
                         ColumnarConstructorDeclarationPlanner.EmitCtorBaseChain(cil, job.Struct, objectCtor)
                     } else {
-                        // VALUE-TYPE ctor: no base chain (value types don't chain), and NO all-fields-assigned
-                        // validation — the legacy emitter ACCEPTS partial assignment in struct ctors (probed: unassigned
-                        // fields keep the zero-initialized value). Only a VALUE-bearing `return` is forbidden.
-                        if (ColumnarMethodBodyPlanner.ContainsValueReturnStatement(job.Ctor.Body.BodyNodes, job.Ctor.Body.BodyRoot)) {
-                            return false
-                        }
                         // A struct's field initializers run at the start of each declared constructor,
                         // the same placement a class's take — there is simply no base call to precede.
                         if (!EmitInlineInstanceInitializers(emitContext, cil, job.Struct, program, typeResolutionCatalog)) {
@@ -34130,6 +34099,9 @@ sealed class ColumnarIlEmitter {
     // definition of the explicit conversions rather than growing a second, divergent list beside it.
     private func TryEmitCastConversion(castSourceType: Type, targetType: Type): bool {
         let sourceType: System.Type? = castSourceType
+        if sourceType == null {
+            return false
+        }
         if (TypesEquivalent(sourceType, targetType)) {
             return true
         }
@@ -34217,7 +34189,7 @@ sealed class ColumnarIlEmitter {
             // and reaches them first; this is every other pair, including a source-defined base and
             // an interface a class implements, which declined here and made a written `(Square)shape`
             // an NL103 at the initializer.
-            if (!targetType.IsGenericParameter && !targetType.IsValueType && !(must sourceType).IsValueType && !sourceType.IsGenericParameter && ColumnarReferenceConversionFacts.TryEmitReferenceConversion(targetType, sourceType)) {
+            if (!targetType.IsGenericParameter && !targetType.IsValueType && !sourceType.IsValueType && !sourceType.IsGenericParameter && ColumnarReferenceConversionFacts.TryEmitReferenceConversion(targetType, sourceType)) {
                 _il.Emit(OpCodes.Castclass, targetType)
                 return true
             }
@@ -34227,7 +34199,7 @@ sealed class ColumnarIlEmitter {
         // three legal sources C# gives it: `object`, `System.ValueType`, and an interface the
         // boxed type implements. `unbox.any` is the opcode for all three, and it is the same one
         // the non-scalar target arm already emits for a source-defined struct.
-        if (targetType.IsValueType && !(must sourceType).IsValueType && !sourceType.IsGenericParameter && (sourceType == typeof(object) || sourceType == typeof(ValueType) || sourceType.IsInterface)) {
+        if (targetType.IsValueType && !sourceType.IsValueType && !sourceType.IsGenericParameter && (sourceType == typeof(object) || sourceType == typeof(ValueType) || sourceType.IsInterface)) {
             _il.Emit(OpCodes.Unbox_Any, targetType)
             return true
         }

@@ -69,7 +69,6 @@ class ColumnarConstructorDeclarationResult {
 // lowering remain in the host; they consume these declarations without re-deciding their shape.
 class ColumnarConstructorDeclarationPlanner {
     static func Declare(
-        program: ColumnarProgramInput,
         structs: IReadOnlyList<ColumnarStructInput>,
         structDefinitions: ColumnarStructDef[],
         typeResolutions: ColumnarSemanticTypeResolution[],
@@ -102,16 +101,8 @@ class ColumnarConstructorDeclarationPlanner {
                             // an array element) never run them, which is the language rule the
                             // analyzer already enforces (NL329 refuses a struct initializer when the
                             // type declares no constructor at all).
-                            ctorSource := program.GetSourceForFileId(ctor.Body.SourceFileId)
-                            initPlan := ColumnarFieldInitPlanner.PlanFieldInitialization(ctor.Body, ctorSource, definition)
-                            definition.InstanceInitializerPlan = initPlan
+                            definition.InstanceInitializerPlan = ColumnarFieldInitPlanner.PlanFieldInitialization(ctor.Body)
                             definition.InstanceInitializerCtor = ctor
-                            initializedFieldNames := initPlan.InitializedFieldNames
-                            initializedIndex := 0
-                            while initializedIndex < initializedFieldNames.Length {
-                                definition.InstanceInitializerFields.Add(initializedFieldNames[initializedIndex])
-                                initializedIndex += 1
-                            }
                         } else {
                             if ctor.ChainInitKind == 2 && definition.BaseDef == null && definition.ExactBaseType == null {
                                 return Declined(
@@ -427,68 +418,6 @@ class ColumnarConstructorDeclarationPlanner {
             return openConstructor
         }
         return TypeBuilder.GetConstructor(exactType, openConstructor)
-    }
-
-    static func IsValidReferenceCtorBody(nodes: ColumnarNodeTable, source: string, currentStruct: ColumnarStructDef?, bodyRoot: int): bool {
-        if currentStruct == null || nodes.Kind(bodyRoot) != ColumnarStatementNodeKind.BlockStatement || ColumnarMethodBodyPlanner.ContainsValueReturnStatement(nodes, bodyRoot) {
-            return false
-        }
-        assigned := new HashSet<string>(currentStruct.InstanceInitializerFields, StringComparer.Ordinal)
-        childIndex := 0
-        while childIndex < nodes.ChildCount(bodyRoot) {
-            statement := nodes.Child(bodyRoot, childIndex)
-            if nodes.Kind(statement) == ColumnarStatementNodeKind.ExpressionStatement {
-                expression := nodes.Child(statement, 0)
-                if nodes.Kind(expression) == ColumnarExpressionNodeKind.AssignmentExpression && ColumnarNodeTextFacts.Text(nodes, source, expression) == "=" {
-                    target := nodes.Child(expression, 0)
-                    if nodes.Kind(target) == ColumnarExpressionNodeKind.IdentifierExpression && currentStruct.Fields.ContainsKey(ColumnarNodeTextFacts.Text(nodes, source, target)) {
-                        assigned.Add(ColumnarNodeTextFacts.Text(nodes, source, target))
-                    }
-                }
-            }
-            childIndex += 1
-        }
-
-        fieldEnumerator := currentStruct.Fields.Keys.GetEnumerator()
-        try {
-            while fieldEnumerator.MoveNext() {
-                fieldName := fieldEnumerator.get_Current()
-                // ONLY A NON-NULLABLE REFERENCE-TYPED FIELD OWES THE CONSTRUCTOR AN ASSIGNMENT — the mirror
-                // of `AnalyzerDefiniteAssignment.CheckConstructorFields`. Every value type's `default` is a
-                // valid value the CLR has already written, so a `bool`, an `int`, an enum, a struct and a
-                // type-parameter field are all definitely assigned before the body runs.
-                // AN EVENT'S BACKING DELEGATE OWES NOTHING EITHER. An event with no subscribers IS
-                // null — that is the whole reason `Changed?.Invoke(...)` is the raise idiom — and the
-                // storage is written only by the synthesized `add_`/`remove_` accessors, so a
-                // constructor that assigned it would be assigning somebody else's private field.
-                // AN INIT-ONLY AUTO-PROPERTY'S STORAGE OWES NOTHING EITHER, for the reason the
-                // event storage beside it owes nothing: the field is written only by the accessor
-                // pair the emitter synthesized, and the whole point of `init` is that the value
-                // arrives from an OBJECT INITIALIZER — outside every constructor this rule can see.
-                if !assigned.Contains(fieldName) && !currentStruct.AutoPropertyBackingFields.Contains(fieldName) && !currentStruct.NullableFields.Contains(fieldName) && !currentStruct.Events.ContainsKey(fieldName) && IsReferenceTypedField(currentStruct, fieldName) {
-                    return false
-                }
-            }
-        } finally {
-            fieldEnumerator.Dispose()
-        }
-        return true
-    }
-
-    // Whether a declared field's CLR type is a reference type. A type parameter is NOT one: an
-    // unconstrained `T` can be instantiated with a struct, and C# asks nothing of such a field either.
-    static func IsReferenceTypedField(currentStruct: ColumnarStructDef, fieldName: string): bool {
-        let field: System.Reflection.Emit.FieldBuilder? = null
-        if !currentStruct.Fields.TryGetValue(fieldName, out field) {
-            return true
-        }
-
-        fieldType: Type = field.FieldType
-        if fieldType.IsGenericParameter {
-            return false
-        }
-
-        return !fieldType.IsValueType
     }
 
     static func ConstructorInputEnumerator(constructors: IEnumerable<ColumnarConstructorInput>): IEnumerator<ColumnarConstructorInput> {

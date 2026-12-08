@@ -67,7 +67,7 @@ func CaptureCollected(inner: DefiniteAssignmentState): HashSet<string> {
 test "A CALL TO A NAME THAT IS NOT A LOCAL FUNCTION IS NOT THIS RULE'S BUSINESS" {
     state := CaptureState("total", null)
 
-    assert AnalyzerLocalFunctionCaptures.BodyToRead("Console", state) == null
+    assert AnalyzerLocalFunctionCaptures.FunctionToRead("Console", state) == null
 }
 
 test "A BLOCK'S LOCAL FUNCTIONS ARE COLLECTED BY NAME AND THEIR BODIES ARE WHAT IS READ" {
@@ -77,7 +77,9 @@ test "A BLOCK'S LOCAL FUNCTIONS ARE COLLECTED BY NAME AND THEIR BODIES ARE WHAT 
 
     AnalyzerLocalFunctionCaptures.Collect(statements, state)
 
-    body := AnalyzerLocalFunctionCaptures.BodyToRead("readIt", state)
+    callee := AnalyzerLocalFunctionCaptures.FunctionToRead("readIt", state)
+    assert callee != null
+    body := callee.Body
     assert body != null
     assert body.Statements.Count == 1
 }
@@ -92,7 +94,7 @@ test "A CALLEE ALREADY BEING READ HIGHER UP THE SAME CYCLE IS SKIPPED" {
 
     // Without this guard a mutually recursive pair re-enters each other forever. The OUTER call
     // already asked the question for the whole cycle.
-    assert AnalyzerLocalFunctionCaptures.BodyToRead("even", state) == null
+    assert AnalyzerLocalFunctionCaptures.FunctionToRead("even", state) == null
 }
 
 test "THE SUB-WALK CARRIES THE CALLER'S ASSIGNED SET AND A COPY OF ITS CANDIDATES" {

@@ -311,7 +311,7 @@ class AnalyzerAmbientContext {
     // generator-element walk asks the declaration.
     CurrentFunctionDeclaresAsync: bool => HasModifier(currentFunctionValue, Modifiers.Async)
 
-    // Whether a loop body is currently open. `break` and `continue` are legal only here.
+    // Whether a loop body is currently open. `continue` is legal only here.
     InLoop: bool => inLoopValue
 
     // How many `finally` blocks enclose the walk. Depth, not immediate parent: a `return` inside a
@@ -320,7 +320,7 @@ class AnalyzerAmbientContext {
 
     // The finally depth at which the innermost `break` target — a loop, or a `switch` — was entered.
     // A `break` written deeper than this would have to leave a handler to reach it.
-    BreakTargetFinallyDepth: int => breakTargetFinallyDepthValue
+    BreakTargetFinallyDepth: int => Math.Max(0, breakTargetFinallyDepthValue)
 
     // The same for `continue`, whose target is always a LOOP: a `switch` moves the break target and
     // leaves this one alone.
@@ -475,7 +475,7 @@ class AnalyzerAmbientContext {
         lastInferredReturnTypeValue = null
         returnInferenceStackValue = new List<AmbientReturnInferenceFrame>()
         yieldForbiddenPlacementsValue = new List<string>()
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -518,7 +518,7 @@ class AnalyzerAmbientContext {
         lastInferredReturnTypeValue = null
         returnInferenceStackValue.Clear()
         yieldForbiddenPlacementsValue.Clear()
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -851,7 +851,7 @@ class AnalyzerAmbientContext {
         isAsyncValue = HasModifier(declaration, Modifiers.Async) || asyncBody
         inLoopValue = false
         finallyDepthValue = 0
-        breakTargetFinallyDepthValue = 0
+        breakTargetFinallyDepthValue = -1
         continueTargetFinallyDepthValue = 0
         catchHandlerDepthValue = 0
         rethrowTargetFinallyDepthValue = 0
@@ -1141,11 +1141,10 @@ class AnalyzerAmbientContext {
         currentExpectedTypeValue = saved
     }
 
-    // `break`: illegal outside a loop, and illegal when it would leave a `finally` to reach one.
-    // The two are exclusive — a `break` with no loop at all is told THAT, not told about handlers.
+    // A depth of -1 means this body has no loop or switch to break out of.
     func ReportBreakIfNeeded(line: int, column: int) {
-        if !inLoopValue {
-            diagnosticsValue.Report(ErrorCode.InvalidSyntax, "'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here", line, column, "Move this `break` inside a loop, or remove it if there is no loop to exit.", 5)
+        if breakTargetFinallyDepthValue < 0 {
+            diagnosticsValue.Report(ErrorCode.InvalidSyntax, "'break' can only be used inside a loop or switch — there's no target to break out of here", line, column, "Move this `break` inside a loop or switch, or remove it.", 5)
             return
         }
 

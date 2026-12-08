@@ -311,6 +311,11 @@ class AnalyzerCompileTimeConstants {
             return BuiltInTypes.Unknown
         }
 
+        if AnalyzerConversionFacts.IsDefinitelyReferenceType(declarationContextValue.ResolveDeclaredAlias(expected)) {
+            typeText := expected.ToString()
+            diagnosticsValue.Report(ErrorCode.TypeMismatch, "The default value of '" + typeText + "' is null, but this position requires a non-null value", defaultValue.Line, defaultValue.Column, "Provide a non-null value, or declare the destination with a nullable type.", "default".Length)
+            return BuiltInTypes.Unknown
+        }
         return expected
     }
 

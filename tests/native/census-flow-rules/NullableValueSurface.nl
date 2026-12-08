@@ -177,3 +177,16 @@ func MatchesBoxed(v: int?, other: object): bool {
 func TextOfAbsentMoney(m: Money?): string? {
     return m.ToString()
 }
+
+func CompareAssignedNullable(): bool {
+    number: int? = null
+    number = 25
+    return number != null && null != (number)
+}
+
+func CompoundNullableHasValue(): bool {
+    number: int? = null
+    number += 1
+    copy := number + 10
+    return copy.HasValue
+}

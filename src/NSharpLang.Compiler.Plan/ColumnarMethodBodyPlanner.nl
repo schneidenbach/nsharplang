@@ -230,8 +230,8 @@ class ColumnarMethodBodyPlanner {
     }
 
     // A `break` (21) THAT TARGETS THE LOOP THIS BODY BELONGS TO. The walk descends through the shapes
-    // a `break` can sit inside without changing what it binds to — a block (25), an `if` (27), a lock
-    // (51) and a `try`'s guarded block and handlers (49/50) — and stops at a NESTED loop (26/28/29/73),
+    // a `break` can sit inside without changing what it binds to — a block, an `if`, a lock,
+    // a using block and a `try`'s guarded block and handlers — and stops at a NESTED loop (26/28/29/73),
     // whose `break` is that loop's, and at a `finally`, out of which a jump is not legal IL.
     static func ContainsBreakTargetingThisLoop(nodes: ColumnarNodeTable, node: int): bool {
         if node < 0 || node >= nodes.Kinds.Length {
@@ -254,8 +254,14 @@ class ColumnarMethodBodyPlanner {
             return false
         }
 
-        if kind == ColumnarStatementNodeKind.LockStatement {
-            return ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 1))
+        if kind == ColumnarStatementNodeKind.LockStatement || kind == ColumnarStatementNodeKind.UsingStatement || kind == ColumnarStatementNodeKind.AwaitUsingStatement {
+            // A using declaration has only a resource child. Its protected statements
+            // are siblings already visited by the enclosing block.
+            return nodes.ChildCount(node) == 2 && ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 1))
+        }
+
+        if kind == ColumnarStatementNodeKind.AllowStatement {
+            return ContainsBreakTargetingThisLoop(nodes, nodes.Child(node, 0))
         }
 
         if kind == ColumnarStatementNodeKind.TryStatement {
@@ -313,11 +319,7 @@ class ColumnarMethodBodyPlanner {
         return true
     }
 
-    // Whether the subtree rooted at `node` contains a Return statement (kind 20) anywhere. Expression
-    // kinds are 0-19, so a kind-20 node only ever appears in statement position and walking every
-    // child is safe. The constructor paths use it as their `return`-is-forbidden guard (NL103); it is
-    // the same family of pure node-table statement-shape predicate as AlwaysReturns, and it lives
-    // beside it for that reason.
+    // The assert-throws emitter uses this to detect returns in its protected body.
     static func ContainsReturnStatement(nodes: ColumnarNodeTable, node: int): bool {
         if nodes == null {
             throw new InvalidOperationException("Columnar return-statement search requires a node table.")
@@ -332,31 +334,6 @@ class ColumnarMethodBodyPlanner {
         n := 0
         while n < nodes.ChildCount(node) {
             if ContainsReturnStatement(nodes, nodes.Child(node, n)) {
-                return true
-            }
-            n = n + 1
-        }
-        return false
-    }
-
-    // A `return` THAT GIVES BACK A VALUE, anywhere in the subtree. A constructor accepts a BARE
-    // `return` — it runs like a `void` body and the field initializers and base call have already
-    // happened — so what the constructor paths forbid is a VALUE-bearing one, which is a kind-20 node
-    // with a child.
-    static func ContainsValueReturnStatement(nodes: ColumnarNodeTable, node: int): bool {
-        if nodes == null {
-            throw new InvalidOperationException("Columnar return-statement search requires a node table.")
-        }
-        if node < 0 || node >= nodes.Kinds.Length {
-            throw new InvalidOperationException("Columnar return-statement search received an invalid node index.")
-        }
-
-        if nodes.Kind(node) == ColumnarStatementNodeKind.ReturnStatement && nodes.ChildCount(node) != 0 {
-            return true
-        }
-        n := 0
-        while n < nodes.ChildCount(node) {
-            if ContainsValueReturnStatement(nodes, nodes.Child(node, n)) {
                 return true
             }
             n = n + 1

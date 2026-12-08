@@ -12,17 +12,13 @@ import NSharpLang.Compiler.Columnar
 // Each of them analyses ONE expression and differs only in what is in force around it, and the
 // difference is observable in every case:
 //   1  the ordinary walk, which leaves everything as it found it.
-//   2  the walk with the NULLABILITY FLOW TYPE preserved. Only the left operand of `??` takes it:
+//   2  the walk with the declared nullability preserved for `??` and comparisons against null:
 //      the whole question `??` asks is whether its left side can be null, and the flow type is
 //      exactly the fact that would have been narrowed away before the question was asked. It is
 //      preserved for the OPERAND alone: `Take(n) ?? ""` asks whether the call's result can be
 //      null, and the `n` passed to it is an ordinary read that the flow may narrow.
-//   3  the walk inside a FRESH BLOCK SCOPE with a named list of narrowings installed. Only the
-//      right operand of `&&` and `||` takes it, and only when the left operand proved something:
-//      `x != null && x.Length > 0` is the reason the right side of a conjunction sees a narrower
-//      `x` than the surrounding code does. The driver joins writes from this conditional walk with
-//      the state before the operator when the temporary scope closes. The owner asks for this kind
-//      ONLY when the list is non-empty, so the driver never decides whether a scope is wanted.
+//   3  the conditional right operand of `&&`, `||` or `??`. The driver installs any
+//      left-operand narrowings in a child scope and joins the evaluated and skipped paths.
 //
 // SEVEN KINDS RETIRED WHEN THE WRITE-TARGET FAMILY BECAME N#. Five of them were WRITE-TARGET REPORTS
 // and one was the QUESTION in front of them: they were steps only because the reports lived in
@@ -334,6 +330,9 @@ class AnalyzerOperatorExpressions {
                 state.ShiftOperandOpen = true
             }
 
+            if (binaryNode.Operator == BinaryOperator.Equal || binaryNode.Operator == BinaryOperator.NotEqual) && NullComparisonFacts.IsNullOperand(binaryNode.Right) {
+                return new OperatorExpressionRequest(2, left, null, left.Line, left.Column)
+            }
             return new OperatorExpressionRequest(1, left, null, left.Line, left.Column)
         }
 
@@ -358,8 +357,7 @@ class AnalyzerOperatorExpressions {
     // THE LEFT SIDE OF `&&` OR `||` HAS ANSWERED, AND WHAT IT PROVED IS INSTALLED FOR THE RIGHT.
     // `&&` installs the THEN facts and `||` the ELSE facts, which is the whole difference between
     // them here: a conjunction's right side runs only when the left was true, a disjunction's only
-    // when it was false. A left side that proved nothing gets the ordinary walk rather than an empty
-    // scope, so the scope stack is not disturbed by a comparison that narrowed nothing.
+    // when it was false. Either right operand may be skipped, even with no initial narrowing.
     func AdvanceShortCircuitLeft(state: OperatorExpressionState): OperatorExpressionRequest? {
         binaryNode := state.Node as BinaryExpression
         if binaryNode == null {
@@ -377,11 +375,7 @@ class AnalyzerOperatorExpressions {
         right := binaryNode.Right
         state.Pending = 1
         state.Phase = 2
-        if narrowings.Count > 0 {
-            return new OperatorExpressionRequest(3, right, narrowings, right.Line, right.Column)
-        }
-
-        return new OperatorExpressionRequest(1, right, null, right.Line, right.Column)
+        return new OperatorExpressionRequest(3, right, narrowings, right.Line, right.Column)
     }
 
     // `&&` AND `||` ARE BOOLEANS. Both operands are measured for escape first, and neither operator
@@ -405,8 +399,7 @@ class AnalyzerOperatorExpressions {
         return null
     }
 
-    // THE LEFT SIDE OF `??` HAS ANSWERED. Its right side is walked plainly: the fallback value is an
-    // ordinary expression and nothing about the left side narrows it.
+    // THE LEFT SIDE OF `??` HAS ANSWERED. The right operand runs only on the fallback path.
     func AdvanceCoalesceLeft(state: OperatorExpressionState): OperatorExpressionRequest? {
         binaryNode := state.Node as BinaryExpression
         if binaryNode == null {
@@ -418,7 +411,7 @@ class AnalyzerOperatorExpressions {
         right := binaryNode.Right
         state.Pending = 1
         state.Phase = 4
-        return new OperatorExpressionRequest(1, right, null, right.Line, right.Column)
+        return new OperatorExpressionRequest(3, right, null, right.Line, right.Column)
     }
 
     func AdvanceCoalesceRight(state: OperatorExpressionState): OperatorExpressionRequest? {
@@ -465,6 +458,9 @@ class AnalyzerOperatorExpressions {
             state.ShiftOperandOpen = true
         }
 
+        if (binaryNode.Operator == BinaryOperator.Equal || binaryNode.Operator == BinaryOperator.NotEqual) && NullComparisonFacts.IsNullOperand(binaryNode.Left) {
+            return new OperatorExpressionRequest(2, right, null, right.Line, right.Column)
+        }
         return new OperatorExpressionRequest(1, right, null, right.Line, right.Column)
     }
 
@@ -587,9 +583,10 @@ class AnalyzerOperatorExpressions {
         }
         rightConstant := ConstantOperandFacts.FromExpression(expression.Right)
 
-        // For a value nullable, `present` is T. For a reference `?`, it is the same CLR type without
-        // the annotation, so this same conversion test selects the non-null reference result.
-        if assignabilityValue.IsAssignableWithConstant(present, rightType, rightConstant) {
+        // The present-value conversion applies only when the fallback cannot supply a
+        // nullable reference. A permissive CLR conversion must not erase that possibility.
+        rightNullableReference := assignabilityValue.ReferenceNullableInnerType(resolvedRight)
+        if rightNullableReference == null && assignabilityValue.IsAssignableWithConstant(present, rightType, rightConstant) {
             return NullabilityMetadataCore.TransferReferencedNullabilityOrigins(leftType, present)
         }
 

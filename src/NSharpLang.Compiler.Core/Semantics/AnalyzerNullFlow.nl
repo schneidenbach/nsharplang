@@ -244,6 +244,13 @@ class AnalyzerNullFlow {
             return NullState.Null
         }
 
+        if (expr as DefaultExpression) != null {
+            resolved := declarationContextValue.ResolveDeclaredAlias(expressionType)
+            if (resolved as NullableTypeInfo) != null || BuiltInTypes.Is(resolved, BuiltInTypes.Null) || AnalyzerConversionFacts.IsDefinitelyReferenceType(resolved) {
+                return NullState.Null
+            }
+        }
+
         newExpression := expr as NewExpression
         arrayLiteral := expr as ArrayLiteralExpression
         lambda := expr as LambdaExpression
@@ -415,7 +422,7 @@ class AnalyzerNullFlow {
     // derived from that path is invalidated first — `a.b.c` stops being known when `a.b` is
     // rewritten — and then the target records the VALUE's state, falling back to the TARGET type's
     // default when the value's own state is unknown.
-    func UpdateNullStateAfterAssignment(target: Expression, value: Expression, targetType: TypeInfo, valueType: TypeInfo) {
+    func UpdateNullStateAfterAssignment(target: Expression, value: Expression, targetType: TypeInfo, valueType: TypeInfo, operatorKind: AssignmentOperator, oldTarget: NullState) {
         path := AnalyzerDiagnosticSpanFacts.TryGetStableNullPath(target)
         if path == null {
             return
@@ -424,6 +431,22 @@ class AnalyzerNullFlow {
         scopesValue.InvalidateNullFactsForAssignment(path)
 
         valueState := GetExpressionNullState(value, valueType)
+        if operatorKind == AssignmentOperator.NullCoalesceAssign {
+            if oldTarget == NullState.NotNull || valueState == NullState.NotNull {
+                valueState = NullState.NotNull
+            } else if oldTarget != NullState.Null {
+                valueState = NullState.MaybeNull
+            }
+        } else if operatorKind != AssignmentOperator.Assign {
+            nullable := declarationContextValue.ResolveDeclaredAlias(targetType) as NullableTypeInfo
+            if nullable != null && AnalyzerConversionFacts.IsDefinitelyNonNullableValueType(nullable.InnerType) {
+                if oldTarget == NullState.Null || valueState == NullState.Null {
+                    valueState = NullState.Null
+                } else if oldTarget != NullState.NotNull || valueState != NullState.NotNull {
+                    valueState = NullState.MaybeNull
+                }
+            }
+        }
         if valueState == NullState.Unknown {
             valueState = GetDefaultNullState(targetType)
         }

@@ -4290,7 +4290,7 @@ test "020 s29 analyzer clean source: the parse is SILENT in both file-name spell
     assert AcRow(rich, 0) == "<no-such-error>"
 }
 
-test "020 s29 analyzer clean source: the parse is SILENT in both file-name spellings; and BOTH analyzer entry points are SILENT — empty censuses, zero errors, `<no-such-error>` at index 0; the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DefaultExpression_StringVariable_NoErrors)" {
+test "default in a non-nullable string initializer reports NL202 at the default token" {
     source := "\n            func Main() {\n                s: string = default\n            }\n        "
     assert AcParseSuccess(source) == "True"
     assert AcParseCensus(source) == ""
@@ -4298,15 +4298,15 @@ test "020 s29 analyzer clean source: the parse is SILENT in both file-name spell
     assert AcParseNamedCensus(source) == ""
     assert AcParseNamedRow(source, 0) == "<no-such-error>"
     analysis := AcAnalyze(source)
-    assert AcCensus(analysis) == ""
-    assert AcHasErrors(analysis) == "False"
-    assert AcErrorCount(analysis) == 0
-    assert AcRow(analysis, 0) == "<no-such-error>"
+    assert AcCensus(analysis) == "NL202:TypeMismatch@3:29+7;"
+    assert AcHasErrors(analysis) == "True"
+    assert AcErrorCount(analysis) == 1
+    assert AcRow(analysis, 0) == "TypeMismatch|The default value of 'string' is null, but this position requires a non-null value|Provide a non-null value, or declare the destination with a nullable type.|Error"
     rich := AcAnalyzeWithSource(source)
-    assert AcCensus(rich) == ""
-    assert AcHasErrors(rich) == "False"
-    assert AcErrorCount(rich) == 0
-    assert AcRow(rich, 0) == "<no-such-error>"
+    assert AcCensus(rich) == "NL202:TypeMismatch@3:29+7;"
+    assert AcHasErrors(rich) == "True"
+    assert AcErrorCount(rich) == 1
+    assert AcRow(rich, 0) == "TypeMismatch|The default value of 'string' is null, but this position requires a non-null value|Provide a non-null value, or declare the destination with a nullable type.|Error"
 }
 
 test "020 s29 analyzer clean source: the parse is SILENT in both file-name spellings; and BOTH analyzer entry points are SILENT — empty censuses, zero errors, `<no-such-error>` at index 0; the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.DefaultExpression_ReturnFromIntFunction_NoErrors)" {
@@ -5960,21 +5960,21 @@ test "020 s30 analyzer error codes: `ControlTransferOutOfFinally` / `InvalidSynt
     assert AcCensus(analysis) == "NL103:InvalidSyntax@9:17+5;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeErrorCount(analysis, "ControlTransferOutOfFinally") == 0
     assert AcCodeCount(analysis, "ControlTransferOutOfFinally") == 0
     assert AcCodeRow(analysis, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeAnchor(analysis, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeErrorCount(analysis, "InvalidSyntax") == 1
     assert AcCodeCount(analysis, "InvalidSyntax") == 1
-    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(analysis, "InvalidSyntax") == "NL103@9:17+5"
     assert AcSuggestions(analysis, 0) == "<null>"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL103:InvalidSyntax@9:17+5;"
     assert AcCodeRow(rich, "ControlTransferOutOfFinally") == "<no-such-code>"
     assert AcCodeAnchor(rich, "ControlTransferOutOfFinally") == "<no-such-code>"
-    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(rich, "InvalidSyntax") == "NL103@9:17+5"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcHint(rich, 0) == "<null>"
@@ -10227,7 +10227,7 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcCensus(analysis) == "NL103:InvalidSyntax@3:17+5;"
     assert AcHasErrors(analysis) == "True"
     assert AcErrorCount(analysis) == 1
-    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(analysis, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcHint(analysis, 0) == "<null>"
     assert AcSuggestions(analysis, 0) == "<null>"
     assert AcSnippet(analysis, 0) == "<null>"
@@ -10236,13 +10236,13 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcRow(analysis, 1) == "<no-such-error>"
     assert AcCodeCount(analysis, "InvalidSyntax") == 1
     assert AcCodeErrorCount(analysis, "InvalidSyntax") == 1
-    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(analysis, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(analysis, "InvalidSyntax") == "NL103@3:17+5"
     rich := AcAnalyzeWithSource(source)
     assert AcCensus(rich) == "NL103:InvalidSyntax@3:17+5;"
     assert AcHasErrors(rich) == "True"
     assert AcErrorCount(rich) == 1
-    assert AcRow(rich, 0) == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcRow(rich, 0) == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcHint(rich, 0) == "<null>"
     assert AcSuggestions(rich, 0) == "<null>"
     assert AcSnippet(rich, 0) == "                break"
@@ -10251,7 +10251,7 @@ test "020 s32 analyzer diagnostics: the fixture reports `NL103` at 3:17+5 — th
     assert AcRow(rich, 1) == "<no-such-error>"
     assert AcCodeCount(rich, "InvalidSyntax") == 1
     assert AcCodeErrorCount(rich, "InvalidSyntax") == 1
-    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop (for, foreach, while) — there's no loop to break out of here|Move this `break` inside a loop, or remove it if there is no loop to exit.|Error"
+    assert AcCodeRow(rich, "InvalidSyntax") == "InvalidSyntax|'break' can only be used inside a loop or switch — there's no target to break out of here|Move this `break` inside a loop or switch, or remove it.|Error"
     assert AcCodeAnchor(rich, "InvalidSyntax") == "NL103@3:17+5"
 }
 
@@ -17413,7 +17413,7 @@ test "020 s34 analyzer clean source: `AspNetCore_ChainedConfiguration` is analys
 }
 
 test "020 s34 analyzer clean source: `AspNetCore_EntityFramework_DbContext` parses to 2 classes behind 1 import and BOTH routes report an EMPTY census — the deleted claim was `HasErrors == false` and nothing else (was AnalyzerTests.AspNetCore_EntityFramework_DbContext)" {
-    source := "\n            import Microsoft.EntityFrameworkCore\n\n            class AppDbContext : DbContext {\n                Employees: DbSet<Employee>\n\n                constructor(options: DbContextOptions<AppDbContext>) : base(options) {\n                }\n            }\n\n            class Employee {\n                Id: int\n                Name: string\n            }\n        "
+    source := "\n            import Microsoft.EntityFrameworkCore\n\n            class AppDbContext : DbContext {\n                Employees: DbSet<Employee>\n\n                constructor(options: DbContextOptions<AppDbContext>) : base(options) {\n                    Employees = this.Set<Employee>()\n                }\n            }\n\n            class Employee {\n                Id: int\n                Name: string\n            }\n        "
     assert AcParseCensus(source) == ""
     assert AcParseSuccess(source) == "True"
     assert AcUnitShape(source) == "imports=1;ClassDeclaration:AppDbContext;ClassDeclaration:Employee;"
@@ -22836,4 +22836,66 @@ test "C# 12 accepts ref for in and reports the NL908 warning at the modifier" {
     assert AcHasErrors(analysis) == "False"
     assert AcCensus(analysis) == "NL908:RefArgumentForInWarning@5:17+3;", AcCensus(analysis)
     assert AcRow(analysis, 0) == "RefArgumentForInWarning|The 'ref' modifier for argument 1 corresponding to 'in' parameter is equivalent to 'in'. Consider using 'in' instead.|Write 'in' instead to show that the callee receives a read-only reference.|Warning"
+}
+
+test "definite assignment checks the match input, guard, and both arms" {
+    source := "func main() {\n    let y: int\n    r := match y {\n        0 => \"zero\",\n        _ => \"other\"\n    }\n    print r\n    let s: string\n    q := match 1 {\n        1 when s.Length > 0 => s,\n        _ => s\n    }\n    print q\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@3:16+1;NL304:DefiniteAssignmentError@10:16+1;NL304:DefiniteAssignmentError@10:32+1;NL304:DefiniteAssignmentError@11:14+1;"
+}
+
+test "definite assignment treats a switch break as an exit to the statement after the switch" {
+    source := "func Describe(value: int): string {\n    let result: string\n    switch value {\n        case 0 => {\n            result = \"zero\"\n            break\n        }\n        default => {\n            break\n        }\n    }\n    return result\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@12:12+6;"
+    assigned := source.Replace("default => {\n", "default => {\n            result = \"other\"\n")
+    assert AcCensus(AcAnalyze(assigned)) == ""
+}
+
+test "definite assignment checks an expression-bodied local function at its call" {
+    source := "func Main(): int {\n    let seed: int\n    func ReadSeed(): int => seed\n    return ReadSeed()\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@4:12+8;"
+    assigned := source.Replace("    return ReadSeed()", "    seed = 4\n    return ReadSeed()")
+    assert AcCensus(AcAnalyze(assigned)) == ""
+}
+
+test "definite assignment on a short-circuit true path does not escape to the merge" {
+    source := "func Set(out text: string): bool {\n    text = \"yes\"\n    return true\n}\n\nfunc Pick(flag: bool): string {\n    let answer: string\n    if flag && Set(out answer) {\n        return answer\n    }\n    return answer\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@11:12+6;"
+    alwaysRuns := source.Replace("if flag &&", "if true &&")
+    assert AcCensus(AcAnalyze(alwaysRuns)) == ""
+}
+
+test "definite assignment merges continue paths at the for iterator" {
+    source := "func Step(value: int): int {\n    return value + 1\n}\n\nfunc Count(skip: bool): int {\n    index := 0\n    let value: int\n    for index = 0; index < 2; index = Step(value) {\n        if skip {\n            continue\n        }\n        value = index\n    }\n    return index\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL304:DefiniteAssignmentError@8:44+5;"
+}
+
+test "the right operand of or cannot establish a null fact on the skipped path" {
+    source := "func Read(flag: bool, text: string?): int {\n    result := flag || (must text).Length > 0\n    print result\n    return text.Length\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL905:PossibleNullAccess@4:12+4;"
+}
+
+test "a maybe-null output stays maybe-null when the call result is stored" {
+    source := "import System.Collections.Generic\n\nfunc main() {\n    d := new Dictionary<string, string>()\n    v := \"\"\n    found := d.TryGetValue(\"missing\", out v)\n    print \"found = \" + found.ToString()\n    print \"length = \" + v.Length.ToString()\n}\n"
+    assert AcCensus(AcAnalyze(source)) == "NL905:PossibleNullAccess@8:25+1;"
+}
+
+test "block lambdas returning a value must reach a return on every path" {
+    source := "import System\nfunc main() {\n    f: Func<int> = () => { }\n    print f()\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL305:MissingReturn@3:20+2;"
+}
+
+test "body checks apply to getters, constructors, local functions, and block lambdas" {
+    source := "import System\n\nclass C {\n    P: int {\n        get {\n        }\n    }\n\n    constructor() {\n        let z: string\n        print z.Length.ToString()\n    }\n}\n\nfunc main() {\n    func local(): int {\n    }\n\n    f: Func<int> = () => {\n        let q: string\n        print q.Length.ToString()\n    }\n    print local().ToString()\n    print f().ToString()\n    print new C().P.ToString()\n}\n"
+    census := AcCensus(AcAnalyzeWithSource(source))
+    assert census == "NL305:MissingReturn@5:13+1;NL304:DefiniteAssignmentError@11:15+1;NL305:MissingReturn@16:5+10;NL304:DefiniteAssignmentError@21:15+1;NL305:MissingReturn@19:20+2;", census
+}
+
+test "calling a base constructor does not initialize fields of the derived class" {
+    source := "class Root {\n    constructor(value: int) {\n        print value\n    }\n}\n\nclass Child: Root {\n    Message: string\n\n    constructor(): base(2) {\n    }\n}\n\nfunc main() {\n    print new Child().Message\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL304:DefiniteAssignmentError@10:5+11;"
+}
+
+test "coalescing two nullable framework references still produces a nullable value" {
+    source := "import System.Text\n\nfunc Read(left: StringBuilder?, right: StringBuilder?): int {\n    value := left ?? right\n    return value.Length\n}\n"
+    assert AcCensus(AcAnalyzeWithSource(source)) == "NL905:PossibleNullAccess@5:12+5;"
 }

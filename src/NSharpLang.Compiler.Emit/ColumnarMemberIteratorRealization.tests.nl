@@ -952,7 +952,6 @@ test "member iterator realizes a body without enumerating enclosing method rows"
 // The planner's declaration walk over the hostile constructor list above: a disposal failure after
 // the decline is recorded is the one outcome the row below accepts.
 func MemberIteratorControlsCatchesHostileDeclarationDispose(
-    program: ColumnarProgramInput,
     inputs: List<ColumnarStructInput>,
     definitions: ColumnarStructDef[],
     resolutions: ColumnarSemanticTypeResolution[],
@@ -960,7 +959,6 @@ func MemberIteratorControlsCatchesHostileDeclarationDispose(
 ): bool {
     try {
         ColumnarConstructorDeclarationPlanner.Declare(
-            program,
             inputs,
             definitions,
             resolutions,
@@ -1016,7 +1014,6 @@ test "constructor declaration records its decline before a hostile constructor i
     ColumnarDeclineTrace.Reset()
     try {
         disposalCaught := MemberIteratorControlsCatchesHostileDeclarationDispose(
-            program,
             inputs,
             definitions,
             resolutions,

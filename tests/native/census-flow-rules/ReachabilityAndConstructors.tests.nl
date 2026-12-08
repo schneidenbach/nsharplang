@@ -73,3 +73,12 @@ test "an unconstrained type parameter field owes the constructor nothing" {
     assert text.Label == "text"
     assert text.Item == null
 }
+
+test "constructor branches initialize reference fields and a lambda returns to its own caller" {
+    positive := new BranchLabel(true)
+    negative := new BranchLabel(false)
+    assert positive.Name == "positive"
+    assert negative.Name == "negative"
+    assert positive.Make() == 42
+    assert negative.Make() == 42
+}

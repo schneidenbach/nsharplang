@@ -528,14 +528,16 @@ test "a using statement reads its expression, flows its declaration and RETURNS 
     assert harness.Errors.Count == 1
     assert harness.Errors[0].Line == 3
 }
-test "a lock statement reads its object and its body flows through without exiting" {
+test "a return inside a lock leaves the enclosing flow" {
     harness := DefiniteAssignmentDefault()
     lockStmt := new LockStatement(DaName("gate", 4, 4), DaOneBlock(DaReturn()), 1, 1)
     body := DaThreeBlock(DaDeclare("gate"), lockStmt, DaRead("gate", 9, 1))
 
     harness.Owner.CheckLocals(body, null)
 
-    assert harness.Errors.Count == 2
+    assert harness.Errors.Count == 1
+    assert harness.Errors[0].Line == 4
+    assert harness.Errors[0].Column == 4
 }
 test "an assert statement reads its condition and its message" {
     harness := DefiniteAssignmentDefault()
@@ -1331,4 +1333,26 @@ test "a HANDLED try whose every arm returns always-exits, and its `out` paramete
 
     assert open.Errors.Count == 1
     assert open.Errors[0].Message == "'value' is an `out` parameter and is not assigned on every path that reaches the end of the body"
+}
+
+test "constructor field checks include seeded and nullable fields and require a plain assignment to the tracked field" {
+    members := new List<Declaration>()
+    members.Add(DaField("Seeded", "string", new StringLiteralExpression("seed", 1, 1), Modifiers.Public))
+    members.Add(DaField("Assigned", "string", null, Modifiers.Public))
+    optionalField := new FieldDeclaration("Optional", new NullableTypeReference(new SimpleTypeReference("string", 1, 1)), null, Modifiers.Public, PropertyModifier.None, new List<AttributeNode>(), 1, 1)
+    members.Add(optionalField)
+    classDecl := DaClass(members)
+
+    valid := DefiniteAssignmentDefault()
+    valid.Owner.CheckConstructorFields(DaConstructor(DaOneBlock(DaAssign("Assigned", DaInt(1))), 12, 5), classDecl)
+    assert valid.Errors.Count == 0
+
+    invalid := DefiniteAssignmentDefault()
+    compound := new AssignmentExpression(DaName("Assigned", 1, 1), AssignmentOperator.AddAssign, DaInt(1), 1, 1)
+    body := DaTwoBlock(new ExpressionStatement(compound, 1, 1), DaAssign("Other", DaInt(1)))
+    invalid.Owner.CheckConstructorFields(DaConstructor(body, 12, 5), classDecl)
+    assert invalid.Errors.Count == 1
+    assert invalid.Errors[0].Code == ErrorCode.DefiniteAssignmentError
+    assert invalid.Errors[0].Line == 12
+    assert invalid.Errors[0].Column == 5
 }

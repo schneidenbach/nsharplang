@@ -32,7 +32,8 @@ let maxRetries := 3
 `default` is the zero value of whatever type the position it is written in expects — `0` for a
 number, `false` for a `bool`, the null reference for a class, string or array, an all-zero struct,
 and, inside a generic body, whichever of those the type argument turns out to be. It carries no type
-of its own, so it is written bare and the target supplies the type:
+of its own, so it is written bare and the target supplies the type. Use a nullable type when the default
+would be a null reference:
 
 ```n#
 count: int = default              // 0

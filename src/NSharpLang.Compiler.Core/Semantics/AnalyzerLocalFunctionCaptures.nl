@@ -46,10 +46,8 @@ class AnalyzerLocalFunctionCaptures {
         }
     }
 
-    // THE CALLEE'S BODY, or null when this call is not one this rule is about: a callee that is not a
-    // local function of this body, one already being read higher up the same cycle, or one with no
-    // block body to read.
-    static func BodyToRead(calleeName: string, state: DefiniteAssignmentState): BlockStatement? {
+    // Skip calls outside this local-function set and recursion already on the active path.
+    static func FunctionToRead(calleeName: string, state: DefiniteAssignmentState): FunctionDeclaration? {
         localFunction: LocalFunctionStatement? = null
         if !state.LocalFunctions.TryGetValue(calleeName, out localFunction) {
             return null
@@ -59,7 +57,7 @@ class AnalyzerLocalFunctionCaptures {
             return null
         }
 
-        return localFunction.Function.Body
+        return localFunction.Function
     }
 
     // THE SUB-WALK'S STATE. It carries the CALLER's assigned set, so a variable the caller has
@@ -67,10 +65,15 @@ class AnalyzerLocalFunctionCaptures {
     // remaining read is recorded instead of reported. The candidate set is COPIED: locals the callee
     // declares for itself must not join the caller's tracking. `LocalFunctions` and `Active` are
     // SHARED, because the cycle guard has to span the whole chain of calls.
-    static func BeginRead(state: DefiniteAssignmentState): DefiniteAssignmentState {
+    static func BeginRead(state: DefiniteAssignmentState, parameters: List<Parameter>? = null): DefiniteAssignmentState {
         inner := new DefiniteAssignmentState()
         inner.Candidates.UnionWith(state.Candidates)
         inner.Assigned.UnionWith(state.Assigned)
+        if parameters != null {
+            for parameter in parameters {
+                inner.Candidates.Remove(parameter.Name)
+            }
+        }
         inner.Collected = new HashSet<string>(StringComparer.Ordinal)
         inner.LocalFunctions = state.LocalFunctions
         inner.Active = state.Active
