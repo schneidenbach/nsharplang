@@ -720,10 +720,9 @@ above marks `get_IsOk`, and a property with both accessors marks both. That is N
 C# writes as a per-accessor `[MethodImpl]`.
 
 The option may be written as a single member, as a `|` combination, or fully qualified as
-`System.Runtime.CompilerServices.MethodImplOptions.NoInlining`. There is no way to name a constant of
-enum type at type scope in N# — `const` is a local-variable keyword, not a field modifier — so where
-C# would declare `private const MethodImplOptions HotPathImpl = ...` and reuse it, N# writes the
-combination at each member.
+`System.Runtime.CompilerServices.MethodImplOptions.NoInlining`. Write the enum expression at each
+attribute that needs it. N# supports class constants such as `const Limit: int = 7`. A
+`const MethodImplOptions` field initialized with an enum expression currently reports NL103.
 
 Three mistakes are refused rather than dropped: the attribute on a declaration that has no
 implementation flags ([`NL930`](./errors/NL930.md)), a value with a bit no `MethodImplOptions` member

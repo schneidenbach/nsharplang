@@ -146,3 +146,70 @@ test "a mutable T field is bumped through ldflda, and a readonly one through a c
     assert readonlyIl[9] == 254
     assert readonlyIl[10] == 22
 }
+
+// ---- A GENERIC BCL INTERFACE CONSTRAINT IN A BRANCH (#468) ---------------------------------------
+test "a class type parameter constrained to IComparable<T> compares in an if condition" {
+    assert new Larger<int>().Pick(1, 2) == 2
+    assert new Larger<int>().Pick(9, 2) == 9
+    assert new Larger<string>().Pick("b", "a") == "b"
+}
+
+test "a function type parameter constrained to IComparable<T> compares through a local before a branch" {
+    assert PickLarger(3, 8) == 8
+    assert PickLarger("z", "y") == "z"
+}
+
+test "two generic BCL interface constraints each provide their own member in branches" {
+    assert DescribeOrder(4, 4) == "same"
+    assert DescribeOrder(1, 4) == "less"
+    assert DescribeOrder("b", "a") == "more"
+}
+
+// ---- CONSTRAINED CALLS IN GENERIC ITERATOR AND ASYNC BODIES (#468) -------------------------------
+test "a generic iterator constrained to IEquatable<T> runs and yields the matches" {
+    ints := new System.Collections.Generic.List<int>()
+    ints.Add(1)
+    ints.Add(5)
+    ints.Add(1)
+    matched := new System.Collections.Generic.List<int>(Matching(ints, 1))
+    assert matched.Count == 2
+    words := new System.Collections.Generic.List<string>()
+    words.Add("a")
+    words.Add("b")
+    assert new System.Collections.Generic.List<string>(Matching(words, "b"))[0] == "b"
+}
+
+test "a generic iterator constrained to IComparable<T> compares in a branch" {
+    ints := new System.Collections.Generic.List<int>()
+    ints.Add(1)
+    ints.Add(3)
+    ints.Add(5)
+    low := new System.Collections.Generic.List<int>(AtMost(ints, 3))
+    assert low.Count == 2
+    assert low[1] == 3
+    high := new System.Collections.Generic.List<int>(new Ranker<int>().Above(ints, 2))
+    assert high.Count == 2
+    assert high[0] == 3
+    assert high[1] == 5
+}
+
+test "a generic async function calls its constrained members after an await" {
+    assert LargerLater(3, 8).Result == 8
+    assert LargerLater("z", "y").Result == "z"
+    assert SameLater(4, 4).Result
+    assert !SameLater("a", "b").Result
+}
+
+test "a generic iterator enumerates dictionary entries with builder-bound type arguments" {
+    names := new System.Collections.Generic.Dictionary<int, string>()
+    names[7] = "seven"
+    keys := new System.Collections.Generic.List<int>(DictionaryKeys(names))
+    assert keys.Count == 1
+    assert keys[0] == 7
+
+    counts := new System.Collections.Generic.Dictionary<string, int>()
+    counts["eight"] = 8
+    labels := new System.Collections.Generic.List<string>(DictionaryKeys(counts))
+    assert labels.Count == 1
+    assert labels[0] == "eight"
+}

@@ -263,3 +263,15 @@ test "the Result payload shape is a readonly struct with initonly fields" {
     assert a.Equals(b)
     assert a.GetHashCode() == b.GetHashCode()
 }
+
+test "a struct with no instance field constructs, compares and is stored like any value" {
+    a := new EmptyTag()
+    b := new EmptyTag()
+    assert a.Equals(b)
+    tags := new List<EmptyTag>()
+    tags.Add(a)
+    tags.Add(b)
+    assert tags.Count == 2
+    assert new StaticOnly().Greet() == "hi"
+    assert typeof(EmptyTag).IsValueType
+}

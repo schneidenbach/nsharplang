@@ -57,6 +57,10 @@ class DefinitionHandler: DefinitionHandlerBase {
     func createProjectLocation(uri: string, result: DefinitionResult): LocationOrLocationLinks {
         projectRoot := documentManager.GetProjectRootForUri(uri)
         filePath := documentManager.ResolveProjectFilePath(projectRoot, result.File)
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-lsflip2-initializer-member-new); this
+        // spelling waits only on the pinned seed and can be collapsed to `new Location { Uri: new
+        // Uri(p).AbsoluteUri, Range: new Range3(l) }` (analog) at the next reseed.
+        //
         // COMPILER: lsflip-2. Both values are bound to locals because an object initializer whose
         // member value is itself a `new` declines at `emit.local.initializer`.
         absoluteUri := new Uri(filePath).AbsoluteUri

@@ -544,9 +544,9 @@ test "compile-time bench: the skipped source directories are exactly the twelve 
 // slice adds the await-pattern fixture and referenced extension-metadata project, and the lambda
 // delegate-binding slice adds tests/native/lambda-delegate-binding. Historical project
 // ordinals are branch-local and overlap, so the count below comes from walking the merged tree.
-test "compile-time bench: the merged tree has 222 project.yml projects under examples, tests and templates" {
+test "compile-time bench: the merged tree has 226 project.yml projects under examples, tests and templates" {
     projects := BenchCollectCorpusProjects(BenchRepositoryRoot())
-    assert projects.Count == 222
+    assert projects.Count == 226
     advancedFeatureProjects := 0
     templateProjects := 0
     i := 1

@@ -75,6 +75,10 @@ test "the supported-type head retains scalars and admits exact external catalog 
     assert ColumnarTypeOfPlanner.IsSupportedType(typeof(UIntPtr))
     assert ColumnarTypeOfPlanner.IsSupportedType(typeof(decimal))
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-TextWriter); this spelling waits only
+    // on the pinned seed and can be collapsed to `typeof(TextWriter)`, `typeof(Guid)`, `typeof(void)` at the
+    // next reseed.
+    //
     // The named BCL reference and value types. `TextWriter`, `Guid` and `void` are reached
     // through the seeded runtime type rather than `typeof`: all of them decline at emit under the
     // pinned toolset (NL103), the same wall the head's own `RequiredTextWriterType` seed exists for.

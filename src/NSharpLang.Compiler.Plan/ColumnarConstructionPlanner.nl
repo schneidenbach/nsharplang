@@ -653,6 +653,10 @@ class ColumnarConstructionPlanner {
         if candidate >= 0 && ColumnarThrowExpressionPlanner.IsThrowExpression(nodes, candidate) {
             return ColumnarThrowExpressionPlanner.TryAppendThrow(nodes, source, candidate, bindings, handles, plan, fragment, depth)
         }
+        // A `null` or bare `default` has no type of its own: the position's type is what it is written as.
+        if candidate >= 0 && ColumnarStoreTargetPlanner.IsTypelessValue(nodes, candidate) && ColumnarNullableArgumentLowering.TryAppendTypelessValue(plan, fragment, nodes.Kind(candidate), candidate, targetType) {
+            return true
+        }
         if candidate >= 0 && nodes.Kind(candidate) == ColumnarExpressionNodeKind.ArrayLiteralExpression && ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(targetType) {
             return TryAppendTargetTypedArray(nodes, source, candidate, bindings, handles, plan, fragment, depth, targetType)
         }

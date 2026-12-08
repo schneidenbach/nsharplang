@@ -634,6 +634,24 @@ class AnalyzerTypeResolver {
         return ResolveSimpleTypeCore(name, name, line, column)
     }
 
+    // THE TYPE A BARE NAME IN PATTERN POSITION NAMES, OR NULL WHEN IT NAMES NONE. `match obj { int =>
+    // ..., Square => ... }` tests the value's type, exactly as C#'s type pattern does; a name that
+    // names no type is a binding. The question is asked positionlessly — nothing is reported and no
+    // binding is recorded, because a name that resolves to nothing is not an error here — and a dotted
+    // name is a union case or an enum member, which the pattern walk reads for itself.
+    func TryResolvePatternTypeName(name: string): TypeInfo? {
+        if name.Length == 0 || name == "_" || name.Contains('.') {
+            return null
+        }
+
+        resolved := ResolveSimpleType(name, 0, 0)
+        if BuiltInTypes.IsUnknown(resolved) || resolved as ExternalTypeInfo != null {
+            return null
+        }
+
+        return resolved
+    }
+
     // THE ARITY-AWARE ENTRY POINT — what a `Name<A, B>` head, a constructed-generic receiver or any
     // other caller that knows how many type arguments were written should ask.
     //

@@ -1199,6 +1199,25 @@ print next()    // 1
 print next()    // 2
 ```
 
+A **struct** is written by more than `=`: a method called on it changes its fields in place, and so
+does a member assignment. Either one, on either side of the lambda, changes the one shared variable,
+exactly as in C#:
+
+```n#
+struct Tally {
+    count: int
+    func Inc() { count = count + 1 }
+}
+
+tally := new Tally()
+bump := () => tally.Inc()
+bump()
+bump()
+tally.count += 10
+read := () => tally.count
+print read()    // 12
+```
+
 **A zero-parameter lambda needs no target to take a shape from.** Its return type is whatever the body
 answers, so `:=` is enough — and the body reads the scope around it exactly as any other lambda's
 does:
@@ -1907,9 +1926,12 @@ func main() {
 ## Indexers
 
 Give a type `[]` access with an indexer. Declare it as `func this[key: K]: V` with `get`
-and `set` accessors.
+and `set` accessors. Omit `set` for a read-only indexer. In a setter, `value` is the
+assigned value and the index parameter is available to both accessors.
 
 ```n#
+import System.Collections.Generic
+
 class Grid {
     storage: Dictionary<string, int> = new()
 
@@ -3216,6 +3238,19 @@ print $"Next year: {age + 1}"
 print $"Pi: {3.14159:F2}"             // Pi: 3.14
 ```
 
+A hole holds any expression: a comparison, a conditional in parentheses, an indexer, a call with
+several arguments, `?.` and `??`. After the expression, an optional `,alignment` (a constant integer)
+pads the value to that width, right-aligned when positive and left-aligned when negative, and an
+optional `:format` applies a .NET format string. The alignment comes before the format, as in C#.
+
+```n#
+n := 5
+scores := [90, 75]
+name: string? = "Ann"
+print $"{n == 5} {(n > 3 ? "big" : "small")} {scores[1]} {name?.Length ?? 0}"   // True big 75 3
+print $"[{name,-6}] [{n,4}] [{n,6:D3}]"                                         // [Ann   ] [   5] [   005]
+```
+
 ### Escape Sequences
 
 Inside a `"..."` or `$"..."` literal (and inside a character literal), a backslash begins an escape.
@@ -3258,6 +3293,8 @@ rejected.
 
 Triple-quoted raw strings (`"""..."""`) span multiple lines and have no escapes at all —
 quotes, backslashes and every sequence in the table above are taken literally. Prefix with `$` to interpolate.
+The value preserves line breaks and indentation, including the newline after an opening delimiter
+on its own line and the whitespace before the closing delimiter.
 
 ```n#
 name := "Ada"

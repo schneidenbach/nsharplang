@@ -236,6 +236,9 @@ test "diagnostic span covers an unterminated literal to the end of the line" {
 
 // ---- Operators ------------------------------------------------------------------------------
 
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage T-with-table); this spelling waits only on the
+// pinned seed and can be collapsed to `test "…" with (value: int, expected: int) [ … ]` at the next reseed.
+//
 // Successor to the twenty-one TwoCharOperator_CoversWholeOperator rows, expanded element-wise
 // because a `with (…) […]` table does not compile under the pinned toolset.
 test "diagnostic span covers every two character operator" {

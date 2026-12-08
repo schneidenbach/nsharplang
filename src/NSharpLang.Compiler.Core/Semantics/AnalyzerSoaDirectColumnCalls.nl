@@ -421,6 +421,10 @@ class AnalyzerSoaDirectColumnCalls {
         return false
     }
 
+    // #468: the paragraph below is stale. The body already reads `.IsStatic` and compiles under the
+    // pinned seed, and the tip runs it too (triage C-methodinfo-isstatic-property); this wrapper waits
+    // on nothing and can be inlined into its caller.
+    //
     // The ACCESSOR spelling, not the property one: a reflected `MethodInfo`'s `IsStatic` is on the
     // columnar catalog as `get_IsStatic()` and declines as `.IsStatic` — the same accessor-spelling
     // hazard the declaration-context and resource owners already route around.

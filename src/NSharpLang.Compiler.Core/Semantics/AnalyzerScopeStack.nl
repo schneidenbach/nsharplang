@@ -541,6 +541,37 @@ class AnalyzerScopeStack {
         Peek().StructConstrainedTypeParameters.Add(name)
     }
 
+    // THE `new()` (OR `struct`) CONSTRAINT, the guarantee `new T()` needs. Every `where` clause that
+    // gives a type parameter a parameterless constructor records it here, on the scope that declared
+    // the parameter, for the generic type's members and a generic function's body alike.
+    func RecordConstructibleTypeParameters(constraints: List<GenericConstraint>?) {
+        if constraints == null {
+            return
+        }
+
+        constructibleFlags := Convert.ToInt32(SpecialConstraintKind.New) | Convert.ToInt32(SpecialConstraintKind.Struct)
+        for constraint in constraints {
+            if (Convert.ToInt32(constraint.SpecialConstraints) & constructibleFlags) != 0 {
+                Peek().ConstructibleTypeParameters.Add(constraint.TypeParameter)
+            }
+        }
+    }
+
+    // Whether a type parameter visible here may be constructed with `new T()`. The INNERMOST
+    // declaration of the name decides, since an inner declaration of the same name hides the outer one.
+    func IsConstructibleTypeParameter(name: string): bool {
+        index := scopes.Count - 1
+        while index >= 0 {
+            if scopes[index].ConstructibleTypeParameters.Contains(name) {
+                return true
+            }
+
+            index = index - 1
+        }
+
+        return false
+    }
+
     // Whether a bare name visible here is a type parameter its declaration constrained to `struct`.
     // Any other name — an unconstrained parameter, or an ordinary type that merely shares a spelling
     // with one — answers false.
@@ -650,6 +681,9 @@ class AnalyzerScopeStack {
 
     // ---- flow-sensitive null facts ------------------------------------------------------------
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-nullable-enum-return); this spelling waits
+    // only on the pinned seed and can be collapsed to `func Find(): NullState?` at the next reseed.
+    //
     // Whether ANY open scope has recorded a null fact for a path. This is asked separately from the
     // fact itself because a path with no fact is NOT the same as a path recorded as
     // `NullState.Unknown`: the caller falls back to the DECLARED nullability in the first case and

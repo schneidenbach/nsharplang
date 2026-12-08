@@ -156,6 +156,10 @@ test "the project-loaded trace really reads both of its numbers" {
 // this product's to choose — the method names, the error codes it selects from the specification's
 // range, the `daemon/status` payload, and the two control results — is all below.
 
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage T-json-assert-chain); this spelling waits only on
+// the pinned seed and can be collapsed to `assert
+// doc.RootElement.GetProperty("a").GetProperty("b").GetInt32() == 3` at the next reseed.
+//
 // ── READING THE WIRE BACK ─────────────────────────────────────────────────────
 //
 // A `JsonElement.GetProperty` chain declines at `emit.call.instance-member-unmodeled` when it is

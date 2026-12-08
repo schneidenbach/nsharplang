@@ -1102,10 +1102,11 @@ test "a BARE NAME nobody resolved is admitted, in either position" {
     assert !AnalyzerPatternReachability.IsUnresolvedName(ReachabilityClass("Widget", false))
 }
 
-// A USER-DECLARED CONVERSION OPERATOR ADMITS THE PAIR. Pinned by CONTRACT and not by a source probe,
-// because no N# spelling reaches this arm today: `static func operator explicit(...)` is `NL103
-// "Invalid operator symbol 'explicit'"`, and the retired `NL604` records that the rule was never
-// written. The guard is on the AST flag the declaration model already carries, ahead of the syntax.
+// A USER-DECLARED CONVERSION OPERATOR ADMITS THE PAIR. Pinned by CONTRACT on the AST flag the
+// declaration model carries. The spelling `static func operator explicit(...)` is rejected (`NL103
+// "Invalid operator symbol 'explicit'"`), but the declared spelling `static explicit operator
+// Meters(v: int)` compiles and runs, so a source probe could now reach this arm (#468); add one
+// alongside this contract at the next seed.
 test "a type that DECLARES a conversion operator is never accused of having no conversion" {
     harness := ReachabilityDefault()
     meters := ReachabilityConversionOperatorClass("Meters")

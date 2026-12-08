@@ -33,7 +33,7 @@ import NSharpLang.Compiler.Columnar
 //   BinaryExpression        -> kind 12  ( left OP right -- slice 14; operator token in value span; the full
 //                                         left-associative precedence chain ?? || && | ^ & ==/!= rel << >> +- */% )
 //   TernaryExpression       -> kind 13  ( cond ? then : else -- slice 15; children [cond, then, else] )
-//   AssignmentExpression    -> kind 14  ( target OP value -- slice 15; = += -= *= /= ??=; right-associative )
+//   AssignmentExpression    -> kind 14  ( target OP value -- slice 15; = += -= *= /= %= &= |= ^= <<= >>= ??=; right-associative )
 //   NewExpression           -> kind 15  ( new <type> ( args ) or new <elementType>[length] -- slice 19;
 //                                         children [typeRoot, arg0, ...] or [arrayTypeRoot, length];
 //                                         the type child is a TYPE-kernel subtree (kinds 0-5), args are
@@ -2697,7 +2697,9 @@ func ParseAssignmentExpressionNode(tokens: ParserTokenTable, count: int, st: Par
 
     if st.Pos < count {
         op := tokens.Kinds[st.Pos]
-        if op == 93 || op == 94 || op == 95 || op == 96 || op == 97 || op == 117 {
+        // Assign 93, PlusAssign 94 .. SlashAssign 97, QuestionQuestionAssign 117, and PercentAssign 148
+        // .. RightShiftAssign 153.
+        if op == 93 || op == 94 || op == 95 || op == 96 || op == 97 || op == 117 || (op >= 148 && op <= 153) {
             opStart := tokens.Starts[st.Pos]
             opLength := tokens.ValueLengths[st.Pos]
             st.Pos = st.Pos + 1

@@ -12,6 +12,9 @@ import NSharpLang.Compiler.Ast
 // `TypeInfo` and once over an unresolved source `TypeReference`, plus a third entry point that
 // extracts `T` out of a `Task<T>`.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage T-with-table); this spelling waits only on the
+// pinned seed and can be collapsed to `test "…" with (value: int, expected: int) [ … ]` at the next reseed.
+//
 // WHY THIS ESTATE AND NOT A `tests/native` PROJECT. A `tests/native/*` project reaches its subject
 // through a `dll:` dependency, and a dependency-assembly CONSTRUCTED object is not emittable from
 // there: `new SimpleTypeInfo("Task")` in argument position declines at `emit.local.initializer`.

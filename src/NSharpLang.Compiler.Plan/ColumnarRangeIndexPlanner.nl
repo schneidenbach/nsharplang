@@ -554,6 +554,8 @@ class ColumnarRangeIndexPlanner {
             if !planned {
                 planned = TryPlanFromEnd(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
             }
+        } else if kind == ColumnarExpressionNodeKind.CastExpression && IsTypelessCastOperand(nodes, node) {
+            planned = TryPlanTypelessCast(nodes, source, node, bindings, plan, out resultType)
         } else if kind == ColumnarExpressionNodeKind.CastExpression {
             planned = TryPlanNumericCast(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
         } else if kind == ColumnarExpressionNodeKind.AsExpression {
@@ -743,6 +745,12 @@ class ColumnarRangeIndexPlanner {
             return false
         }
 
+        // A checked conversion that can lose the value is `conv.ovf.*`, which this table does not
+        // model: it stays with the emitter's cast owner, which selects it by source signedness.
+        if bindings != null && bindings.OverflowCheckingEnabled && ColumnarNumericFacts.CheckedConversionCanOverflow(operandType, targetType) {
+            return false
+        }
+
         // RULING (task 006, family f): a non-literal cast of an exact int/uint source, or of a known
         // int-backed enum source, to int/uint is an i4-slot reinterpretation the legacy case-16 arm
         // emits as a NO-OP (enum->int and int<->uint share the Int32 stack slot). A no-op would seal
@@ -778,15 +786,19 @@ class ColumnarRangeIndexPlanner {
 
         // The legacy target-driven opcode table. A non-identity ushort target shares conv.u2 with
         // char but the validation stack models conv.u2 as char, so that form stays legacy-owned.
+        // The SOURCE's signedness selects too (`ColumnarNumericFacts`): a uint/ulong is read as
+        // unsigned before it becomes floating, and a uint widens to 64 bits by zero extension.
+        if ColumnarNumericFacts.NeedsUnsignedToFloating(operandType, targetType) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+        }
         if targetType == typeof(double) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
         } else if targetType == typeof(float) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
-        } else if targetType == typeof(long) {
-            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
-        } else if targetType == typeof(ulong) {
-            // N# unchecked: int sign-extends, uint zero-extends — exactly the legacy selection.
-            if operandType == typeof(uint) {
+        } else if targetType == typeof(long) || targetType == typeof(ulong) {
+            // N# unchecked: a signed source sign-extends, a uint zero-extends, and a floating
+            // source converts to ulong as an unsigned magnitude.
+            if ColumnarNumericFacts.ConvertsToInt64Unsigned(operandType, targetType) {
                 plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
             } else {
                 plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
@@ -814,6 +826,56 @@ class ColumnarRangeIndexPlanner {
 
         resultType = targetType
         return true
+    }
+
+    // `(T?)null` / `(T)default`: the operand is a typeless literal, so the cast IS its type, exactly as C#
+    // reads it. The literal is written directly AS the target type: the null reference for a reference
+    // type (or a type parameter constrained to one), and the all-zero value otherwise.
+    static func IsTypelessCastOperand(nodes: ColumnarNodeTable, node: int): bool {
+        if nodes.ChildCount(node) != 2 {
+            return false
+        }
+        operandNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(node, 1))
+        if operandNode < 0 || operandNode >= nodes.Kinds.Length {
+            return false
+        }
+        operandKind := nodes.Kind(operandNode)
+        return operandKind == ColumnarExpressionNodeKind.NullLiteralExpression || (operandKind == ColumnarExpressionNodeKind.DefaultExpression && nodes.ChildCount(operandNode) == 0)
+    }
+
+    static func TryPlanTypelessCast(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
+        resultType = typeof(int)
+        canonical := ""
+        if !ColumnarTypeOfPlanner.TryBuildTypeCanonical(nodes, source, nodes.Child(node, 0), 0, out canonical) {
+            return false
+        }
+        targetType := typeof(object)
+        if !ColumnarConstructionPlanner.TryResolveExactType(nodes, canonical, bindings, out targetType) || targetType == null || targetType.IsByRef || targetType.IsPointer || ColumnarCodePlanExecutor.IsVoidType(targetType) {
+            return false
+        }
+        operandNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(node, 1))
+        isNull := nodes.Kind(operandNode) == ColumnarExpressionNodeKind.NullLiteralExpression
+        // A reference-constrained parameter's default value is null. Use the typed local
+        // emitted by AppendDefaultValue, so the verification stack sees an exact T.
+        if isNull && !ColumnarNullableArgumentLowering.CanAdoptNull(targetType) && !IsReferenceConstrainedCastTarget(targetType) {
+            return false
+        }
+        if !ColumnarNullableArgumentLowering.AppendDefaultValue(plan, targetType) {
+            return false
+        }
+        resultType = targetType
+        return true
+    }
+
+    static func IsReferenceConstrainedCastTarget(targetType: Type): bool {
+        if !targetType.IsGenericParameter {
+            return false
+        }
+        try {
+            return ColumnarRuntimeGenericMethodResolver.HasReferenceTypeGuarantee(targetType)
+        } catch ex: NotSupportedException {
+            return false
+        }
     }
 
     // The eleven builtin numeric cast targets the Conv-opcode table serves. decimal is excluded
@@ -1123,6 +1185,16 @@ class ColumnarRangeIndexPlanner {
     // pointer — the selector is spilled first so the written left-to-right order is the one that ran.
     static func PlanRuntimeIndexerRead(plan: ColumnarCodePlan, receiverType: Type, selectorType: Type, bindings: ColumnarFragmentBindings, out resultType: Type): bool {
         resultType = typeof(int)
+        sourceIndexer := ColumnarSourceIndexerAccess.Select(receiverType, bindings)
+        if sourceIndexer != null {
+            if receiverType.IsValueType || !ColumnarDirectCallPlanner.AppendArgumentConversion(plan, selectorType, sourceIndexer.IndexType, bindings.SourceTypeDefinitions) {
+                return false
+            }
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), plan.AddMethodWithSignature(sourceIndexer.Getter, sourceIndexer.Owner, [sourceIndexer.IndexType], sourceIndexer.ValueType, false, false))
+            resultType = sourceIndexer.ValueType
+            return true
+        }
+
         lookupType := ColumnarInheritedExternalBase.ResolveForReceiver(receiverType, bindings.SourceTypeDefinitions) ?? receiverType
         if lookupType is TypeBuilder {
             return false
@@ -1232,6 +1304,16 @@ class ColumnarRangeIndexPlanner {
             return false
         }
 
+        AppendArrayIndexOffset(plan, handles, arrayType)
+        AppendArrayElementLoad(plan, elementType)
+        resultType = elementType
+        return true
+    }
+
+    // `array, index` (a `System.Index`) on the stack becomes `array, offset`: the array is evaluated
+    // once and the offset is `index.GetOffset(array.Length)`, so `^1` names the last element. The
+    // element load (`PlanArrayIndex`) and the element ADDRESS a struct call takes share it.
+    static func AppendArrayIndexOffset(plan: ColumnarCodePlan, handles: ColumnarRangeIndexHandles, arrayType: Type) {
         indexLocal := DeclarePlanLocal(plan, typeof(Index))
         arrayLocal := DeclarePlanLocal(plan, arrayType)
         plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), indexLocal)
@@ -1243,9 +1325,6 @@ class ColumnarRangeIndexPlanner {
         plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI4())
         getOffset := plan.AddMethod(handles.IndexGetOffset)
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), getOffset)
-        AppendArrayElementLoad(plan, elementType)
-        resultType = elementType
-        return true
     }
 
     static func PlanArrayRange(plan: ColumnarCodePlan, handles: ColumnarRangeIndexHandles, arrayType: Type, out resultType: Type): bool {

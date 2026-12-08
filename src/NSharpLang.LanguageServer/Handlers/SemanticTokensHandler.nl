@@ -92,6 +92,10 @@ class SemanticTokensHandler: SemanticTokensHandlerBase {
         tokenTypes := new List<SemanticTokenType>()
         index := 0
         while index < TokenTypes.Length {
+            // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-lsflip2-ctor-indexed-arg); this
+            // spelling waits only on the pinned seed and can be collapsed to `list.Add(new T(arr[i]))` inline
+            // (analog: `new Version(names[index])`) at the next reseed.
+            //
             // COMPILER: lsflip-2. The element and the construction are both bound to locals.
             typeName := TokenTypes[index]
             tokenType := new SemanticTokenType(typeName)

@@ -132,6 +132,10 @@ class ColumnarCodePlanContract {
         return 13
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-null-into-type-array-cell); this spelling
+    // waits only on the pinned seed and can be collapsed to `arr[0] = null` into a `Type?[]` at the next
+    // reseed.
+    //
     // A private runtime type is the unsealed fragment sentinel because stage-0 cannot lower a
     // null assignment into a Type[] cell. It can never be a language expression result.
     static func UnsealedFragmentResultType(): Type {
@@ -309,6 +313,11 @@ class ColumnarCodePlanContract {
     }
     static func ConvU8(): short {
         return 110
+    }
+    // conv.r.un (0x76) reads an int32/int64 slot as UNSIGNED and pushes it as a floating value; a
+    // uint/ulong source goes through it before conv.r4/conv.r8, or its high bit would read as a sign.
+    static func ConvRUn(): short {
+        return 118
     }
     // conv.u2 (0xD1) and conv.u1 (0xD2) are single-byte opcodes whose OpCode.Value stays positive.
     static func ConvU2(): short {
@@ -519,6 +528,12 @@ class ColumnarCodePlanContract {
     static func Stobj(): short {
         return 129
     }
+    // ldelema (0x8F) pops an index and an array and pushes the managed ADDRESS of that element. A
+    // struct method called on an array element takes `this` as that address, so the call mutates the
+    // array's own slot rather than a copy loaded out of it.
+    static func Ldelema(): short {
+        return 143
+    }
     // constrained. (0xFE 0x16) is a PREFIX, not an instruction of its own: it modifies the `callvirt`
     // that follows it so the call runs on the value a managed pointer addresses rather than on a box
     // of it. That is the whole reason a value-typed `using` resource needs it — a boxed `Dispose`
@@ -557,7 +572,7 @@ class ColumnarCodePlanContract {
     }
 
     static func IsScalarNoOperandOpcode(opCodeValue: short): bool {
-        return opCodeValue == Ldnull() || opCodeValue == Dup() || opCodeValue == Add() || opCodeValue == Sub() || opCodeValue == Mul() || opCodeValue == Div() || opCodeValue == DivUn() || opCodeValue == Rem() || opCodeValue == RemUn() || opCodeValue == And() || opCodeValue == Or() || opCodeValue == Xor() || opCodeValue == Shl() || opCodeValue == Shr() || opCodeValue == ShrUn() || opCodeValue == AddOvf() || opCodeValue == AddOvfUn() || opCodeValue == MulOvf() || opCodeValue == MulOvfUn() || opCodeValue == SubOvf() || opCodeValue == SubOvfUn() || opCodeValue == Cgt() || opCodeValue == CgtUn() || opCodeValue == Clt() || opCodeValue == CltUn() || opCodeValue == Neg() || opCodeValue == Not() || opCodeValue == Ceq() || opCodeValue == LdindI1() || opCodeValue == LdindU1() || opCodeValue == LdindI2() || opCodeValue == LdindU2() || opCodeValue == LdindI4() || opCodeValue == LdindU4() || opCodeValue == LdindI8() || opCodeValue == LdindR4() || opCodeValue == LdindR8() || opCodeValue == LdindRef() || opCodeValue == ConvI8() || opCodeValue == ConvR4() || opCodeValue == ConvR8() || opCodeValue == ConvI1() || opCodeValue == ConvI2() || opCodeValue == ConvU4() || opCodeValue == ConvU8() || opCodeValue == ConvU2() || opCodeValue == ConvU1() || opCodeValue == StelemI1() || opCodeValue == StelemI2() || opCodeValue == StelemI4() || opCodeValue == StelemI8() || opCodeValue == StelemR4() || opCodeValue == StelemR8() || opCodeValue == StelemRef()
+        return opCodeValue == Ldnull() || opCodeValue == Dup() || opCodeValue == Add() || opCodeValue == Sub() || opCodeValue == Mul() || opCodeValue == Div() || opCodeValue == DivUn() || opCodeValue == Rem() || opCodeValue == RemUn() || opCodeValue == And() || opCodeValue == Or() || opCodeValue == Xor() || opCodeValue == Shl() || opCodeValue == Shr() || opCodeValue == ShrUn() || opCodeValue == AddOvf() || opCodeValue == AddOvfUn() || opCodeValue == MulOvf() || opCodeValue == MulOvfUn() || opCodeValue == SubOvf() || opCodeValue == SubOvfUn() || opCodeValue == Cgt() || opCodeValue == CgtUn() || opCodeValue == Clt() || opCodeValue == CltUn() || opCodeValue == Neg() || opCodeValue == Not() || opCodeValue == Ceq() || opCodeValue == LdindI1() || opCodeValue == LdindU1() || opCodeValue == LdindI2() || opCodeValue == LdindU2() || opCodeValue == LdindI4() || opCodeValue == LdindU4() || opCodeValue == LdindI8() || opCodeValue == LdindR4() || opCodeValue == LdindR8() || opCodeValue == LdindRef() || opCodeValue == ConvI8() || opCodeValue == ConvR4() || opCodeValue == ConvR8() || opCodeValue == ConvI1() || opCodeValue == ConvI2() || opCodeValue == ConvU4() || opCodeValue == ConvU8() || opCodeValue == ConvRUn() || opCodeValue == ConvU2() || opCodeValue == ConvU1() || opCodeValue == StelemI1() || opCodeValue == StelemI2() || opCodeValue == StelemI4() || opCodeValue == StelemI8() || opCodeValue == StelemR4() || opCodeValue == StelemR8() || opCodeValue == StelemRef()
     }
 
     static func IsLocalOpcode(opCodeValue: short): bool {
@@ -719,6 +734,17 @@ class ColumnarCodePlan {
     CurrentBranchIndex: int
     BranchParentIndices: int[]
 
+    // THE DECLARED CONSTRAINTS A `constrained.` CALL WAS SELECTED THROUGH. Reflection.Emit cannot
+    // answer "does generic parameter T provide IComparable<T>?" while T is still a
+    // GenericTypeParameterBuilder: `IsAssignableFrom` refuses the question and
+    // `GetGenericParameterConstraints` is not implemented on the builder. The planner reads T's
+    // declared constraints from its binding facts; it records each constraint it selected a member
+    // through here, so the sealed-plan validator can check the call's declaring type against the
+    // DECLARED constraint rather than trusting the planner's choice. Parallel rows; reset with the plan.
+    ConstraintProofParameters: Type[]
+    ConstraintProofConstraints: Type[]
+    ConstraintProofCount: int
+
     constructor() {
         SchemaVersion = ColumnarCodePlanContract.CurrentSchemaVersion()
         Status = ColumnarFragmentPlanStatus.NotOwned
@@ -799,6 +825,9 @@ class ColumnarCodePlan {
         CurrentBranchIndex = 0
         BranchParentIndices = new int[](1)
         BranchParentIndices[0] = -1
+        ConstraintProofParameters = new Type[](0)
+        ConstraintProofConstraints = new Type[](0)
+        ConstraintProofCount = 0
     }
 
     // Schema-v1 surface retained byte-for-byte at the public call boundary.
@@ -1399,7 +1428,7 @@ class ColumnarCodePlan {
 
     func AppendTypeInstruction(opCodeValue: short, typeIndex: int) {
         EnsureV2Building()
-        if (opCodeValue != ColumnarCodePlanContract.Ldelem() && (!AllowsScalarOrMethodBodyInstructions() || (opCodeValue != ColumnarCodePlanContract.Ldtoken() && opCodeValue != ColumnarCodePlanContract.Box() && opCodeValue != ColumnarCodePlanContract.Castclass() && opCodeValue != ColumnarCodePlanContract.Initobj() && opCodeValue != ColumnarCodePlanContract.Ldobj() && opCodeValue != ColumnarCodePlanContract.Stobj() && opCodeValue != ColumnarCodePlanContract.Newarr() && opCodeValue != ColumnarCodePlanContract.Stelem() && opCodeValue != ColumnarCodePlanContract.Constrained())) && !(IsMethodBodySchema() && (opCodeValue == ColumnarCodePlanContract.Isinst() || opCodeValue == ColumnarCodePlanContract.UnboxAny() || opCodeValue == ColumnarCodePlanContract.Constrained() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj()))) || typeIndex < 0 || typeIndex >= TypeCount {
+        if (opCodeValue != ColumnarCodePlanContract.Ldelem() && (!AllowsScalarOrMethodBodyInstructions() || (opCodeValue != ColumnarCodePlanContract.Ldtoken() && opCodeValue != ColumnarCodePlanContract.Box() && opCodeValue != ColumnarCodePlanContract.Castclass() && opCodeValue != ColumnarCodePlanContract.Initobj() && opCodeValue != ColumnarCodePlanContract.Ldobj() && opCodeValue != ColumnarCodePlanContract.Stobj() && opCodeValue != ColumnarCodePlanContract.Ldelema() && opCodeValue != ColumnarCodePlanContract.Newarr() && opCodeValue != ColumnarCodePlanContract.Stelem() && opCodeValue != ColumnarCodePlanContract.Constrained())) && !(IsMethodBodySchema() && (opCodeValue == ColumnarCodePlanContract.Isinst() || opCodeValue == ColumnarCodePlanContract.UnboxAny() || opCodeValue == ColumnarCodePlanContract.Constrained() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj()))) || typeIndex < 0 || typeIndex >= TypeCount {
             throw new InvalidOperationException("The opcode does not use this type pool entry.")
         }
         AppendV2Row(ColumnarCodePlanContract.EmitInstructionOperation(), opCodeValue, ColumnarCodePlanContract.TypeOperand(), typeIndex)
@@ -1781,6 +1810,34 @@ class ColumnarCodePlan {
         CurrentBranchIndex = 0
         EnsureBranchCapacity(1)
         BranchParentIndices[0] = -1
+        ConstraintProofCount = 0
+    }
+
+    // Record that `genericParameter` declares `constraint` (see ConstraintProofParameters). The row
+    // is a fact about the declaration, not an operation, so a rollback need not remove it.
+    func RecordGenericParameterConstraint(genericParameter: Type, constraint: Type) {
+        if genericParameter == null || constraint == null || !genericParameter.IsGenericParameter {
+            throw new InvalidOperationException("A constraint proof must name a generic parameter and one of its declared constraints.")
+        }
+        index := 0
+        while index < ConstraintProofCount {
+            if Object.ReferenceEquals(ConstraintProofParameters[index], genericParameter) && Object.ReferenceEquals(ConstraintProofConstraints[index], constraint) {
+                return
+            }
+            index += 1
+        }
+        if ConstraintProofCount == ConstraintProofParameters.Length {
+            capacity := ConstraintProofCount < 2 ? 4 : ConstraintProofCount * 2
+            parameters := new Type[](capacity)
+            constraints := new Type[](capacity)
+            Array.Copy(ConstraintProofParameters, parameters, ConstraintProofCount)
+            Array.Copy(ConstraintProofConstraints, constraints, ConstraintProofCount)
+            ConstraintProofParameters = parameters
+            ConstraintProofConstraints = constraints
+        }
+        ConstraintProofParameters[ConstraintProofCount] = genericParameter
+        ConstraintProofConstraints[ConstraintProofCount] = constraint
+        ConstraintProofCount = ConstraintProofCount + 1
     }
 
     func AppendV2Row(operationKind: int, opCodeValue: short, operandKind: int, operandIndex: int) {
@@ -2121,7 +2178,7 @@ class ColumnarCodePlan {
         if opCodeValue == ColumnarCodePlanContract.Br() || opCodeValue == ColumnarCodePlanContract.Brfalse() || opCodeValue == ColumnarCodePlanContract.Brtrue() {
             return operandKind == ColumnarCodePlanContract.LabelOperand() && operandIndex >= 0 && operandIndex < LabelCount
         }
-        if opCodeValue == ColumnarCodePlanContract.Ldelem() || (SchemaVersion == ColumnarCodePlanContract.ScalarSchemaVersion() && (opCodeValue == ColumnarCodePlanContract.Ldtoken() || opCodeValue == ColumnarCodePlanContract.Box() || opCodeValue == ColumnarCodePlanContract.Castclass() || opCodeValue == ColumnarCodePlanContract.Initobj() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj() || opCodeValue == ColumnarCodePlanContract.Newarr() || opCodeValue == ColumnarCodePlanContract.Stelem() || opCodeValue == ColumnarCodePlanContract.Constrained())) || (IsMethodBodySchema() && (opCodeValue == ColumnarCodePlanContract.Isinst() || opCodeValue == ColumnarCodePlanContract.UnboxAny() || opCodeValue == ColumnarCodePlanContract.Constrained() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj())) {
+        if opCodeValue == ColumnarCodePlanContract.Ldelem() || (SchemaVersion == ColumnarCodePlanContract.ScalarSchemaVersion() && (opCodeValue == ColumnarCodePlanContract.Ldtoken() || opCodeValue == ColumnarCodePlanContract.Box() || opCodeValue == ColumnarCodePlanContract.Castclass() || opCodeValue == ColumnarCodePlanContract.Initobj() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj() || opCodeValue == ColumnarCodePlanContract.Ldelema() || opCodeValue == ColumnarCodePlanContract.Newarr() || opCodeValue == ColumnarCodePlanContract.Stelem() || opCodeValue == ColumnarCodePlanContract.Constrained())) || (IsMethodBodySchema() && (opCodeValue == ColumnarCodePlanContract.Isinst() || opCodeValue == ColumnarCodePlanContract.UnboxAny() || opCodeValue == ColumnarCodePlanContract.Constrained() || opCodeValue == ColumnarCodePlanContract.Ldobj() || opCodeValue == ColumnarCodePlanContract.Stobj())) {
             return operandKind == ColumnarCodePlanContract.TypeOperand() && operandIndex >= 0 && operandIndex < TypeCount
         }
         return false

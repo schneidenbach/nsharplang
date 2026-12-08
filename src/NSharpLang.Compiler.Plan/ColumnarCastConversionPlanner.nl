@@ -97,15 +97,17 @@ class ColumnarCastConversionPlanner {
         }
         source := UnderlyingNumeric(sourceType)
         target := UnderlyingNumeric(targetType)
+        // The SOURCE's signedness matters too (`ColumnarNumericFacts`): a uint/ulong is read as
+        // unsigned before it becomes floating, and a uint widens to 64 bits by zero extension.
+        if ColumnarNumericFacts.NeedsUnsignedToFloating(source, target) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+        }
         if target == typeof(double) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
         } else if target == typeof(float) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
-        } else if target == typeof(long) {
-            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
-        } else if target == typeof(ulong) {
-            // N# is unchecked: an `int` sign-extends and a `uint` zero-extends.
-            if source == typeof(uint) {
+        } else if target == typeof(long) || target == typeof(ulong) {
+            if ColumnarNumericFacts.ConvertsToInt64Unsigned(source, target) {
                 plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
             } else {
                 plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())

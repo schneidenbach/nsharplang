@@ -2,7 +2,51 @@ namespace NSharpLang.Compiler.Columnar
 
 import System
 import System.Reflection
+import System.Reflection.Emit
 
+
+// A declared indexer can be selected while its owner is still a TypeBuilder. The CLR signature
+// types for a closed receiver come from substituting the receiver's arguments into the declaration.
+class ColumnarSourceIndexerAccess {
+    Owner: Type
+    IndexType: Type
+    ValueType: Type
+    Getter: MethodInfo
+    Setter: MethodInfo?
+
+    constructor(owner: Type, indexType: Type, valueType: Type, getter: MethodInfo, setter: MethodInfo?) {
+        Owner = owner
+        IndexType = indexType
+        ValueType = valueType
+        Getter = getter
+        Setter = setter
+    }
+
+    static func Select(receiverType: Type, bindings: ColumnarFragmentBindings): ColumnarSourceIndexerAccess? {
+        definition: ColumnarStructDef? = null
+        if !ColumnarSourceDefinitionResolver.TryResolveStruct(receiverType, bindings.SourceTypeDefinitions, out definition) || definition == null {
+            return null
+        }
+        declared := definition.Indexer
+        if declared == null {
+            return null
+        }
+        indexType := declared.IndexParameterTypes[0]
+        valueType := declared.PropertyType
+        getter: MethodInfo = declared.Getter
+        setter: MethodInfo? = declared.Setter
+        if ColumnarTypeOfPlanner.IsClosedSourceGeneric(receiverType) {
+            arguments := receiverType.GetGenericArguments()
+            indexType = ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(indexType, arguments)
+            valueType = ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(valueType, arguments)
+            getter = TypeBuilder.GetMethod(receiverType, declared.Getter)
+            if declared.Setter != null {
+                setter = TypeBuilder.GetMethod(receiverType, declared.Setter)
+            }
+        }
+        return new ColumnarSourceIndexerAccess(receiverType, indexType, valueType, getter, setter)
+    }
+}
 
 // THE WRITE TWIN OF THE MEMBER AND INDEX READS, AS CODE-PLAN ROWS.
 //
@@ -70,6 +114,11 @@ class ColumnarStoreTargetPlanner {
         // own VALUE is the question that used to decline the whole body.
         if ColumnarSourceStaticMemberPlanner.MayPlanRoot(nodes, source, targetNode, bindings) {
             return TryAppendSourceStaticStore(nodes, source, targetNode, valueNode, bindings, plan, memberName, out declineReason)
+        }
+
+        declaringType := typeof(object)
+        if TryResolveExternalStaticTarget(nodes, source, receiverNode, bindings, out declaringType) {
+            return TryAppendExternalStaticStore(nodes, source, valueNode, bindings, plan, declaringType, memberName, out declineReason)
         }
 
         receiverType := typeof(int)
@@ -144,6 +193,45 @@ class ColumnarStoreTargetPlanner {
         return ColumnarSourceStaticMemberPlanner.TryAppendStaticStoreRow(nodes, source, targetNode, bindings, plan)
     }
 
+    static func TryResolveExternalStaticTarget(nodes: ColumnarNodeTable, source: string, receiverNode: int, bindings: ColumnarFragmentBindings, out owner: Type): bool {
+        owner = typeof(object)
+        ownerName := ""
+        rootName := ""
+        scope := ColumnarBindingScopeFacts.Of(nodes)
+        if scope == null || !ColumnarPlannerSupport.TryGetQualifiedName(nodes, source, receiverNode, 0, true, out ownerName, out rootName)
+            || nodes.HasAdditionalRootBinding(rootName) || bindings.IsValueBinding(rootName) || bindings.IsCallable(rootName) {
+            return false
+        }
+        return scope.TryResolveExternalStaticOwnerType(nodes.EnclosingTypeName, nodes.VisibleTypeParameterNames, rootName, ownerName, out owner)
+    }
+
+    static func TryAppendExternalStaticStore(nodes: ColumnarNodeTable, source: string, value: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, owner: Type, name: string, out declineReason: string): bool {
+        flags := BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy
+        field := owner.GetField(name, flags)
+        if field != null && !field.IsInitOnly && !field.IsLiteral {
+            if !TryAppendStoredValue(nodes, source, value, bindings, plan, field.FieldType, out declineReason) {
+                return false
+            }
+            plan.AppendFieldInstruction(ColumnarCodePlanContract.Stsfld(), plan.AddField(field))
+            return true
+        }
+
+        declineReason = "the external static member '" + name + "' is not writable"
+        property := ReflectedMemberLookup.FindProperty(owner, name, flags)
+        if property == null || property.GetIndexParameters().Length != 0 {
+            return false
+        }
+        setter := property.GetSetMethod()
+        if setter == null || setter.ReturnParameter.GetRequiredCustomModifiers().Length != 0 || setter.ReturnParameter.GetOptionalCustomModifiers().Length != 0 {
+            return false
+        }
+        if !TryAppendStoredValue(nodes, source, value, bindings, plan, property.PropertyType, out declineReason) {
+            return false
+        }
+        plan.AppendMethodInstruction(ColumnarCodePlanContract.Call(), plan.AddMethod(setter))
+        return true
+    }
+
     // `<receiver>[<index>] = <value>`. An ARRAY stores through `stelem` with the element conversion an
     // assignment takes; every other receiver stores through the `set_Item` its own overload set
     // selects for the written index and value types — the same resolution `get_Item` takes on a read.
@@ -181,10 +269,38 @@ class ColumnarStoreTargetPlanner {
             return false
         }
 
+        sourceIndexer := ColumnarSourceIndexerAccess.Select(receiverType, bindings)
+        if sourceIndexer != null {
+            setter := sourceIndexer.Setter
+            if setter == null {
+                declineReason = "the indexed target has no setter"
+                return false
+            }
+            if !TryAppendIndexStoreReceiver(nodes, source, receiverNode, bindings, plan, receiverType, out declineReason)
+                || !TryAppendStoredValue(nodes, source, indexNode, bindings, plan, sourceIndexer.IndexType, out declineReason)
+                || !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, sourceIndexer.ValueType, out declineReason) {
+                return false
+            }
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), plan.AddMethodWithSignature(setter, sourceIndexer.Owner, [sourceIndexer.IndexType, sourceIndexer.ValueType], ColumnarTypeOfPlanner.RequiredVoidType(), false, false))
+            return true
+        }
+
         indexType := typeof(int)
         valueType := typeof(int)
-        if !TryDiscoverType(nodes, source, indexNode, bindings, out indexType) || !TryDiscoverType(nodes, source, valueNode, bindings, out valueType) {
-            declineReason = "the indexed target's index or value could not be planned"
+        if !TryDiscoverType(nodes, source, indexNode, bindings, out indexType) {
+            declineReason = "the indexed target's index could not be planned"
+            return false
+        }
+        // A `null` or `default` VALUE HAS NO TYPE OF ITS OWN: the indexer's element type is what it is
+        // stored as, the same as any other assignment. That type is the one the indexer's getter reads
+        // for this index; the setter below is then selected for it exactly as for a typed value.
+        if IsTypelessValue(nodes, valueNode) {
+            if !TryDiscoverIndexerElementType(receiverType, indexType, out valueType) {
+                declineReason = "'" + receiverType.Name + "' has no indexer that reads a '" + indexType.Name + "' index"
+                return false
+            }
+        } else if !TryDiscoverType(nodes, source, valueNode, bindings, out valueType) {
+            declineReason = "the indexed target's value could not be planned"
             return false
         }
 
@@ -236,6 +352,119 @@ class ColumnarStoreTargetPlanner {
         }
         callOpcode := (short)(receiverType.IsValueType ? ColumnarCodePlanContract.Call() : ColumnarCodePlanContract.Callvirt())
         plan.AppendMethodInstruction(callOpcode, plan.AddMethod(selection.Method))
+        return true
+    }
+
+    static func TryAppendIndexStep(nodes: ColumnarNodeTable, source: string, targetNode: int, op: string, keepValue: bool, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan): bool {
+        return TryAppendIndexedMutation(nodes, source, targetNode, -1, op, keepValue, bindings, plan)
+    }
+
+    static func TryAppendIndexedMutation(nodes: ColumnarNodeTable, source: string, targetNode: int, valueNode: int, op: string, keepValue: bool, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan): bool {
+        checkpoint := plan.CreateCheckpoint()
+        if TryAppendIndexedMutationCore(nodes, source, targetNode, valueNode, op, keepValue, bindings, plan) {
+            return true
+        }
+        plan.Rollback(checkpoint)
+        return false
+    }
+
+    static func TryAppendIndexedMutationCore(nodes: ColumnarNodeTable, source: string, targetNode: int, valueNode: int, op: string, keepValue: bool, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan): bool {
+        receiverNode := nodes.Child(targetNode, 0)
+        indexNode := nodes.Child(targetNode, 1)
+        receiverType := typeof(int)
+        argumentType := typeof(int)
+        if !TryDiscoverType(nodes, source, receiverNode, bindings, out receiverType)
+            || !TryDiscoverType(nodes, source, indexNode, bindings, out argumentType) {
+            return false
+        }
+        arrayTarget := ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(receiverType)
+        indexType := typeof(int)
+        getterPool := -1
+        setterPool := -1
+        if arrayTarget {
+            if ColumnarRuntimeTypeFacts.RequiredElementType(receiverType) != typeof(int) {
+                return false
+            }
+        } else {
+            if !IsObservableWriteReceiver(receiverType) {
+                return false
+            }
+            sourceIndexer := ColumnarSourceIndexerAccess.Select(receiverType, bindings)
+            if sourceIndexer != null {
+                setter := sourceIndexer.Setter
+                if setter == null || sourceIndexer.ValueType != typeof(int) {
+                    return false
+                }
+                indexType = sourceIndexer.IndexType
+                getterPool = plan.AddMethodWithSignature(sourceIndexer.Getter, sourceIndexer.Owner, [indexType], typeof(int), false, false)
+                setterPool = plan.AddMethodWithSignature(setter, sourceIndexer.Owner, [indexType, typeof(int)], ColumnarTypeOfPlanner.RequiredVoidType(), false, false)
+            } else {
+                lookup := ColumnarInheritedExternalBase.ResolveForReceiver(receiverType, bindings.SourceTypeDefinitions) ?? receiverType
+                getter := ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(lookup, "get_Item", [argumentType], false)
+                if !getter.IsSelected || getter.Method == null || getter.ReturnType != typeof(int) {
+                    return false
+                }
+                indexType = getter.ParameterTypes[0]
+                setter := ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(lookup, "set_Item", [indexType, typeof(int)], false)
+                if !setter.IsSelected || setter.Method == null || setter.ParameterTypes[0] != indexType || setter.ParameterTypes[1] != typeof(int) {
+                    return false
+                }
+                getterPool = plan.AddMethodWithSignature(getter.Method, getter.DeclaringType, getter.ParameterTypes, getter.ReturnType, false, getter.IsAbstract)
+                setterPool = plan.AddMethodWithSignature(setter.Method, setter.DeclaringType, setter.ParameterTypes, setter.ReturnType, false, setter.IsAbstract)
+            }
+        }
+
+        plannedReceiver := typeof(int)
+        if !TryAppendValue(nodes, source, receiverNode, bindings, plan, out plannedReceiver) {
+            return false
+        }
+        receiverLocal := plan.DeclarePlanLocal(plan.AddType(receiverType))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), receiverLocal)
+        reason := ""
+        if !TryAppendStoredValue(nodes, source, indexNode, bindings, plan, indexType, out reason) {
+            return false
+        }
+        indexLocal := plan.DeclarePlanLocal(plan.AddType(indexType))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), indexLocal)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), receiverLocal)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), indexLocal)
+        if arrayTarget {
+            element := typeof(int)
+            if !ColumnarRangeIndexPlanner.PlanArrayOrdinaryIndex(plan, receiverType, out element) {
+                return false
+            }
+        } else {
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), getterPool)
+        }
+
+        oldValue := -1
+        if keepValue {
+            oldValue = plan.DeclarePlanLocal(plan.AddType(typeof(int)))
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.Dup())
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), oldValue)
+        }
+        if valueNode < 0 {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.LdcI4_1())
+        } else if !TryAppendStoredValue(nodes, source, valueNode, bindings, plan, typeof(int), out reason) {
+            return false
+        }
+        resultType := typeof(int)
+        if !ColumnarPrimitiveBinaryPlanner.TryAppendArithmeticOperator(op, typeof(int), bindings, plan, out resultType) {
+            return false
+        }
+        newValue := plan.DeclarePlanLocal(plan.AddType(typeof(int)))
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Stloc(), newValue)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), receiverLocal)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), indexLocal)
+        plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), newValue)
+        if arrayTarget {
+            plan.AppendTypeInstruction(ColumnarCodePlanContract.Stelem(), plan.AddType(typeof(int)))
+        } else {
+            plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), setterPool)
+        }
+        if keepValue {
+            plan.AppendPlanLocalInstruction(ColumnarCodePlanContract.Ldloc(), oldValue)
+        }
         return true
     }
 
@@ -344,6 +573,30 @@ class ColumnarStoreTargetPlanner {
     // THE TYPE OF A VALUE, DISCOVERED BY PLANNING IT INTO A PLAN NOBODY EXECUTES. `set_Item` overload
     // selection needs the written index and value types before any row goes down, exactly as the read
     // path needs a receiver's type before it appends a receiver it cannot reach again.
+    // A `null`, or a bare `default`: a value with no type of its own, which takes its storage's type.
+    static func IsTypelessValue(nodes: ColumnarNodeTable, node: int): bool {
+        valueNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, node)
+        if valueNode < 0 || valueNode >= nodes.Kinds.Length {
+            return false
+        }
+        kind := nodes.Kind(valueNode)
+        return kind == ColumnarExpressionNodeKind.NullLiteralExpression || (kind == ColumnarExpressionNodeKind.DefaultExpression && nodes.ChildCount(valueNode) == 0)
+    }
+
+    // The element type of the indexer `receiverType[index]` for an index of `indexType`: the type its
+    // getter reads, which is the type its setter stores.
+    static func TryDiscoverIndexerElementType(receiverType: Type, indexType: Type, out elementType: Type): bool {
+        elementType = typeof(int)
+        getterArgumentTypes := new Type[](1)
+        getterArgumentTypes[0] = indexType
+        getter := ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(receiverType, "get_Item", getterArgumentTypes, false)
+        if !getter.IsSelected || getter.Method == null || getter.ReturnType.IsByRef || ColumnarCodePlanExecutor.IsVoidType(getter.ReturnType) {
+            return false
+        }
+        elementType = getter.ReturnType
+        return true
+    }
+
     static func TryDiscoverType(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, out resultType: Type): bool {
         resultType = typeof(int)
         scratch := new ColumnarCodePlan()

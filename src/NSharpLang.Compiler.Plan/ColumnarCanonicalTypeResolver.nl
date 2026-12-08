@@ -898,6 +898,29 @@ class ColumnarCanonicalTypeResolver {
         return true
     }
 
+    // Whether `type` mentions a generic parameter whose NAME this scope maps to a DIFFERENT parameter:
+    // the resolved shape was closed over another owner's parameter of the same spelling.
+    static func BindsShadowedTypeParameter(candidate: Type, typeParams: IReadOnlyDictionary<string, Type>): bool {
+        if candidate == null {
+            return false
+        }
+        if candidate.IsGenericParameter {
+            scopeParameter := typeof(object)
+            return typeParams.TryGetValue(candidate.Name, out scopeParameter) && scopeParameter.IsGenericParameter && !Object.ReferenceEquals(scopeParameter, candidate)
+        }
+        if candidate.HasElementType {
+            return BindsShadowedTypeParameter(candidate.GetElementType(), typeParams)
+        }
+        if candidate.IsGenericType && !candidate.IsGenericTypeDefinition {
+            for argument in candidate.GetGenericArguments() {
+                if BindsShadowedTypeParameter(argument, typeParams) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     static func MentionsVisibleTypeParameter(canonical: string, typeParams: IReadOnlyDictionary<string, Type>): bool {
         for pair in typeParams {
             if ColumnarExactTypeResolver.ContainsTypeParameter(canonical, pair.Key) {
@@ -951,7 +974,19 @@ class ColumnarCanonicalTypeResolver {
         }
 
         claimed := false
-        if structRegistry.Resolver.TryResolveSelected(canonical, out selected, out claimed) {
+        generalResolved := structRegistry.Resolver.TryResolveSelected(canonical, out selected, out claimed)
+        // THE GENERAL RESOLVER'S VIEW MAY STILL HOLD AN ENCLOSING OWNER'S `T`. A synthesized owner (an
+        // iterator or async machine, a local function) restates the method's parameters as its own,
+        // so `IEquatable<T>` claimed there names the METHOD's `T` (an MVAR) inside a TYPE that cannot
+        // mention one, which the runtime rejects as a bad image. A claim that binds a name this scope
+        // rebinds is not this scope's answer: the generic arms below construct it over the scope's own
+        // parameters instead.
+        if generalResolved && selected.HasRuntimeType && BindsShadowedTypeParameter(selected.RuntimeType, typeParams) {
+            generalResolved = false
+            claimed = false
+            selected = ColumnarSelectedTypeReference.Missing(table)
+        }
+        if generalResolved {
             if IsOpenGenericUnionDefinition(selected.RuntimeType, unionRegistry) {
                 selected = ColumnarSelectedTypeReference.Missing(table)
                 return false

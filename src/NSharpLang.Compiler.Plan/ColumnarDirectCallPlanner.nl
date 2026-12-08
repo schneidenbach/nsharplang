@@ -4629,6 +4629,7 @@ class ColumnarDirectCallPlanner {
 
         constraints := ColumnarGenericConstraintPlanner.ResolveCallConstraints(bindings.GenericInterfaceConstraints, receiverType)
         selected: ColumnarOrdinaryRuntimeDirectCallSelection? = null
+        selectedConstraint: Type? = null
         for constraint in constraints {
             if constraint == null || constraint.IsGenericParameter {
                 continue
@@ -4641,6 +4642,7 @@ class ColumnarDirectCallPlanner {
                 return false
             }
             selected = candidate
+            selectedConstraint = constraint
         }
 
         if selected == null || selected.Method == null || selected.IsStatic || selected.DeclaringType == null {
@@ -4663,6 +4665,9 @@ class ColumnarDirectCallPlanner {
 
         methodIndex := plan.AddMethodWithSignature(method, selected.DeclaringType, selected.ParameterTypes, selected.ReturnType, false, method.IsAbstract)
         receiverTypeIndex := plan.AddType(receiverType)
+        if selectedConstraint != null {
+            plan.RecordGenericParameterConstraint(receiverType, selectedConstraint)
+        }
         plan.AppendTypeInstruction(ColumnarCodePlanContract.Constrained(), receiverTypeIndex)
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), methodIndex)
         resultType = selected.ReturnType
@@ -5116,8 +5121,17 @@ class ColumnarDirectCallPlanner {
         receiverType := typeof(int)
         directStorage := false
         byRefParameter := false
-        if !receiverIsReference && ColumnarInstanceMemberPlanner.TryAppendAddressableValueReceiver(nodes, source, receiverNode, bindings, plan, parentFragment, expectedType) {
-            return true
+        // A VALUE-TYPE RECEIVER THAT IS A VARIABLE is called through its own address, so a mutating
+        // method changes the variable; only a receiver with no storage of its own is copied below.
+        if !receiverIsReference {
+            addressCheckpoint := plan.CreateCheckpoint()
+            storageType := typeof(int)
+            if ColumnarInstanceMemberPlanner.TryAppendValueStorageAddress(nodes, source, receiverNode, bindings, handles, plan, parentFragment, depth, out storageType) {
+                if RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(storageType, expectedType) {
+                    return true
+                }
+                plan.Rollback(addressCheckpoint)
+            }
         }
 
         if ColumnarBoundIdentifierPlanner.TryGetReceiverType(nodes, source, receiverNode, bindings, out receiverType, out directStorage, out byRefParameter) {
@@ -5654,17 +5668,28 @@ class ColumnarDirectCallPlanner {
             return true
         }
 
-        if parameterType == typeof(long) && actualType != typeof(uint) {
+        // A `uint` widens by ZERO-extension (`conv.u8`), never by sign-extension, so 4294967295 stays
+        // 4294967295.
+        if (parameterType == typeof(long) || parameterType == typeof(ulong)) && actualType == typeof(uint) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvU8())
+            return true
+        }
+
+        if parameterType == typeof(long) || parameterType == typeof(ulong) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvI8())
             return true
         }
 
-        if parameterType == typeof(float) && actualType != typeof(uint) && actualType != typeof(ulong) {
+        if (parameterType == typeof(float) || parameterType == typeof(double)) && (actualType == typeof(uint) || actualType == typeof(ulong)) {
+            plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvRUn())
+        }
+
+        if parameterType == typeof(float) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR4())
             return true
         }
 
-        if parameterType == typeof(double) && actualType != typeof(uint) && actualType != typeof(ulong) {
+        if parameterType == typeof(double) {
             plan.AppendInstructionWithoutOperand(ColumnarCodePlanContract.ConvR8())
             return true
         }

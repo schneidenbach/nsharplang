@@ -22,6 +22,10 @@ type ColumnarTypeParameterDictionary = Dictionary<string, Type>
 /// the columnar statement/expression tables with no object AST. Grown from the original stage-4 spike into the
 /// production columnar backend; unsupported shapes return false (a precise decline — never a silent fallback).
 /// </summary>
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage M-out-flow-nonnull-and); this spelling waits only on
+// the pinned seed and can be collapsed to `field: T? = null; if owner != null && TryFind(d, out field) {
+// field.Length }` (callee `out found: string`) at the next reseed.
+//
 // COMPILER: a local declared with an `out` parameter's own non-null type (`let owner: T = null`) is a
 // front-door fix, not a spelling of intent: the flow analysis does not yet carry an `out` write made by
 // the RIGHT operand of `&&`/`||` past a narrowing left operand (`owner != null && TryFind(name, out
@@ -111,6 +115,12 @@ sealed class ColumnarIlEmitter {
     private readonly _nullConditionalEscapes: Stack<Label>
     private _nullConditionalRoot: int
     private _nullConditionalReceivers: bool[]?
+    // -1 until asked, then 1 when this body's node table holds an `is` expression and 0 when not.
+    private _bodyTypeTestScan: int
+    // The storage type an assignment-shaped position offers the `match` it is about to emit, so a match
+    // whose every arm is `null` can take it (EmitMatchForStorage sets it; the match arm consumes it).
+    private _matchStorageType: Type?
+    private _matchStorageNode: int
     private readonly _genericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]>
     private readonly _enumRegistry: Dictionary<string, ColumnarEnumDef>
     private readonly _typeResolutionEnums: ColumnarSemanticRegistry<ColumnarEnumDef>
@@ -150,6 +160,8 @@ sealed class ColumnarIlEmitter {
     private static readonly s_noGenericInterfaceConstraints: IReadOnlyDictionary<Type, Type[]> = CreateNoGenericInterfaceConstraints()
     private static readonly s_noTypeParameters: Dictionary<string, Type> = CreateNoTypeParameters()
     private _liftedCandidates: HashSet<string>?
+    // Captured names a call or member write changes in place (#296); lifted when their type is a struct.
+    private _valueMutationLiftCandidates: HashSet<string>?
     private readonly _liftedLocals: Dictionary<string, (Box: LocalBuilder, ValueType: Type)>
     private readonly _localFuncs: Dictionary<string, (Method: MethodBuilder, ParamTypes: Type[], ReturnType: Type)>?
     // The GENERIC local functions this body can see. They are kept apart from the map above because an
@@ -548,8 +560,10 @@ sealed class ColumnarIlEmitter {
         _rethrowTargetFinallyDepth = 0
         _overflowCheckingEnabled = false
         _nullConditionalRoot = -1
+        _matchStorageNode = -1
         _nullConditionalEscapes = new Stack<Label>()
         _nullConditionalReceivers = null
+        _bodyTypeTestScan = -1
         _tupleNamesByVariable = new Dictionary<string, string[]>(StringComparer.Ordinal)
         _labeledTypeByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
         _labeledContextByVariable = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -718,9 +732,11 @@ sealed class ColumnarIlEmitter {
     // bare-identifier assignment get LIFTED into a shared StrongBox<T> (the legacy emitter's box-lift model) —
     // the box reference is what closures snapshot, so mutation is shared in both directions.
     // _liftedCandidates is the EmitBody pre-scan verdict (drives DECLARATION shape); _liftedLocals holds
-    // the live boxes (drives every read/write — checked BEFORE locals/params). Structural writes
-    // (foreach vars, deconstructions) and member/index-receiver uses are NOT lifted: those names simply
-    // never enter _liftedLocals, and their capture or usage declines exactly as in L3a.
+    // the live boxes (drives every read/write — checked BEFORE locals/params). A STRUCT capture that a
+    // call or member write changes in place (`p.Inc()`, `p.X = 5`) is lifted the same way
+    // (_valueMutationLiftCandidates, #296), and its calls and member writes address the box's `Value`.
+    // Other structural writes (foreach vars, deconstructions) are NOT lifted: those names never enter
+    // _liftedLocals, and their capture declines exactly as in L3a.
 
     // LOCAL FUNCTIONS (L4-i): name -> the synthesized `<parent>g__{n}` static (declared before the body
     // emits, so self/mutual recursion and parent calls all forward-reference MethodBuilders that bake at
@@ -2197,10 +2213,13 @@ sealed class ColumnarIlEmitter {
                 return false
             }
             // written but unlifted (structural write / unliftable / pre-declaration use).
+            // A STRUCT a call changes in place is written too (#296): a snapshot would let the call
+            // and the lambda see two different values, so an unlifted one declines rather than copy.
+            calledInPlace := ColumnarClosureBindingPlanner.IsNameCallReceiver(_nodes, _source, _bodyRoot, writtenCaptureNames)
             let capturedLocal: System.Reflection.Emit.LocalBuilder? = null
             if (_locals.TryGetValue(captureName, out capturedLocal)) {
                 captureType := capturedLocal.LocalType
-                if (!ColumnarTypeOfPlanner.IsSupportedType(captureType) || !ColumnarSemanticTypeRegistryBridge.IsValidSynthesizedMethodSignatureType(captureType, null)) {
+                if (!ColumnarTypeOfPlanner.IsSupportedType(captureType) || !ColumnarSemanticTypeRegistryBridge.IsValidSynthesizedMethodSignatureType(captureType, null) || (calledInPlace && IsInPlaceMutableValueType(captureType))) {
                     return false
                 }
                 snapshotNames.Add(captureName)
@@ -2211,7 +2230,7 @@ sealed class ColumnarIlEmitter {
             // A capture typed by (or embedding) a generic METHOD parameter would put an out-of-context
             // MVAR into the display class's field signature — unencodable CLI metadata that saves but
             // throws TypeLoadException at load (adversarial-review finding, probe-confirmed). Decline.
-            if (!ColumnarTypeOfPlanner.IsSupportedType(captureType) || !ColumnarSemanticTypeRegistryBridge.IsValidSynthesizedMethodSignatureType(captureType, null)) {
+            if (!ColumnarTypeOfPlanner.IsSupportedType(captureType) || !ColumnarSemanticTypeRegistryBridge.IsValidSynthesizedMethodSignatureType(captureType, null) || (calledInPlace && IsInPlaceMutableValueType(captureType))) {
                 return false
             }
             snapshotNames.Add(captureName)
@@ -2492,6 +2511,48 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // THE DELEGATE A LAMBDA WITH NO TARGET TAKES: `Action`/`Func` over its WRITTEN parameter types and
+    // the type its body answers, the same natural type the analyzer gives it. A block body answers
+    // `void` when no `return` in it carries a value (`() => { n++ }` is an `Action`) and otherwise the
+    // join of its returns; a body that is another lambda answers that lambda's own natural delegate,
+    // so `(a: int) => (b: int) => a + b` is a `Func<int, Func<int, int>>`.
+    private func TryInferLambdaDelegateType(lambdaIdx: int, out delegateType: Type): bool {
+        delegateType = null
+        if (ColumnarLambdaNodeFacts.IsAsyncLambda(_nodes.Kind(lambdaIdx)) || _nodes.ChildCount(lambdaIdx) < 1) {
+            return false
+        }
+        let signatureTypes: System.Type[]? = null
+        if (!TryResolveLambdaParameterTypes(lambdaIdx, null, true, out signatureTypes) || signatureTypes == null || !ColumnarCanonicalTypeResolver.SupportsInferredDelegateParameterCount(signatureTypes.Length)) {
+            return false
+        }
+        bodyNode := Child(lambdaIdx, _nodes.ChildCount(lambdaIdx) - 1)
+        let returnType: System.Type? = null
+        if (_nodes.Kind(bodyNode) == ColumnarStatementNodeKind.BlockStatement && !BlockReturnsValue(bodyNode)) {
+            returnType = ColumnarTypeOfPlanner.RequiredVoidType()
+        } else if (!TryPreflightContextualLambdaReturnType(lambdaIdx, signatureTypes, out returnType) || returnType == null) {
+            return false
+        }
+        return ColumnarCanonicalTypeResolver.TryConstructInferredDelegate(signatureTypes, returnType, out delegateType)
+    }
+
+    // Whether any `return` this block itself executes carries a value. A nested lambda's or local
+    // function's returns belong to that body, not this one.
+    private func BlockReturnsValue(node: int): bool {
+        kind := _nodes.Kind(node)
+        if (ColumnarLambdaNodeFacts.IsLambda(kind) || kind == ColumnarStatementNodeKind.LocalFunctionDeclaration) {
+            return false
+        }
+        if (kind == ColumnarStatementNodeKind.ReturnStatement) {
+            return _nodes.ChildCount(node) > 0
+        }
+        for childIndex := 0; childIndex < _nodes.ChildCount(node); childIndex++ {
+            if (BlockReturnsValue(Child(node, childIndex))) {
+                return true
+            }
+        }
+        return false
+    }
+
     // Emit an expression-bodied lambda whose delegate is inferred at a `:=` declaration. `() => 99`
     // has no input types to infer; `(x: int) => x + 1` supplies every input type explicitly. In both
     // cases the synthesized method is defined signature-less, its body emits first to determine the
@@ -2529,6 +2590,22 @@ sealed class ColumnarIlEmitter {
             return false
         }
         inferredBodyNode := lambdaSignature.BodyNode
+        // A BLOCK BODY, OR A BODY THAT IS ITSELF A LAMBDA, has no single expression to emit first and
+        // read the return type off. Its delegate is inferred up front instead (`TryInferLambdaDelegateType`)
+        // and the lambda is then emitted against that delegate by the targeted arm, which already owns
+        // block bodies, nested lambdas and both capture placements.
+        inferredBodyKind := _nodes.Kind(inferredBodyNode)
+        if (inferredBodyKind == ColumnarStatementNodeKind.BlockStatement || ColumnarLambdaNodeFacts.IsLambda(inferredBodyKind)) {
+            let targetDelegateType: System.Type? = null
+            if (!TryInferLambdaDelegateType(lambdaIdx, out targetDelegateType) || targetDelegateType == null) {
+                return DeclineMember("emit.lambda.inferred-return-type", "the return type of the inferred lambda's body could not be determined", lambdaIdx, "lambda")
+            }
+            if (!TryEmitLambdaLiteral(lambdaIdx, targetDelegateType)) {
+                return false
+            }
+            delegateType = targetDelegateType
+            return true
+        }
         captures := ColumnarClosureBindingPlanner.PlanOrderedCaptureSet(
             _nodes,
             _source,
@@ -4378,14 +4455,54 @@ sealed class ColumnarIlEmitter {
         }
         argCount := _nodes.ChildCount(callIdx) - 1
         selection := SelectOrdinaryRuntimeCall(callIdx, receiverType, member, argCount, false)
+        inheritedLookupType := ValueReceiverInheritedLookupType(receiverType)
+        if (!selection.IsSelected && inheritedLookupType != null) {
+            selection = SelectOrdinaryRuntimeCall(callIdx, inheritedLookupType, member, argCount, false)
+        }
         if (!selection.IsSelected || selection.Method == null || !CanEmitOrdinaryRuntimeCallArguments(callIdx, selection)) {
             return false
         }
-        if (receiverType.IsValueType && !RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType)) {
+        if (receiverType.IsValueType && !CanBindValueReceiver(receiverType, selection.DeclaringType)) {
             return false
         }
         columnarResolvedType = selection.ReturnType
         return true
+    }
+
+    // WHERE A VALUE RECEIVER'S INHERITED MEMBERS ARE LOOKED UP. Runtime member resolution answers a
+    // value type only for the methods it declares itself, so a member it inherits — `GetType` from
+    // `System.Object`, an un-overridden `System.ValueType` or `System.Enum` member — is asked of its
+    // base type, which is a reference type and so sees `System.Object`'s surface too. A receiver this
+    // compilation is still building has no reflectable base and is answered by the source tiers.
+    private func ValueReceiverInheritedLookupType(receiverType: Type): Type? {
+        if (!receiverType.IsValueType || receiverType.IsGenericParameter || RuntimeTypeShapeFacts.ContainsBuilderBoundType(receiverType)) {
+            return null
+        }
+        return receiverType.BaseType
+    }
+
+    // A VALUE RECEIVER BINDS a method its own type declares, through its address, or a method it
+    // INHERITS from a reference type (`System.Object`'s `GetType`, a `System.ValueType` or `System.Enum`
+    // member it does not override), through the boxed value. The box is what C# emits for the
+    // non-virtual inherited call and what `constrained.` amounts to for a virtual one the type does not
+    // override, so `5.GetType()` boxes and calls `object.GetType`. A method declared on some OTHER
+    // value type is no member of this receiver at all.
+    private func CanBindValueReceiver(receiverType: Type, declaringType: Type): bool {
+        if (RuntimeTypeShapeFacts.ExactTypeShapeMatches(declaringType, receiverType)) {
+            return true
+        }
+        return declaringType != null && !declaringType.IsValueType && !RuntimeTypeShapeFacts.ContainsBuilderBoundType(receiverType) && declaringType.IsAssignableFrom(receiverType)
+    }
+
+    // The receiver value on the stack becomes the `this` the bound method takes: the boxed value for
+    // an inherited method, or its writable storage address (or temporary spill) for an own method
+    // (see `CanBindValueReceiver` and `EmitValueReceiverThis`).
+    private func EmitValueReceiverFor(receiverType: Type, declaringType: Type, receiverNode: int): bool {
+        if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(declaringType, receiverType)) {
+            _il.Emit(OpCodes.Box, receiverType)
+            return true
+        }
+        return EmitValueReceiverThis(receiverType, receiverNode)
     }
 
     // The instance form. THE RECEIVER VALUE IS ALREADY ON THE STACK, so a value receiver has to be
@@ -4393,13 +4510,15 @@ sealed class ColumnarIlEmitter {
     private func TryEmitOrdinaryRuntimeInstanceCall(callIdx: int, receiverType: Type, member: string, argCount: int, receiverNode: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         selection := SelectOrdinaryRuntimeCall(callIdx, receiverType, member, argCount, false)
+        inheritedLookupType := ValueReceiverInheritedLookupType(receiverType)
+        if (!selection.IsSelected && inheritedLookupType != null) {
+            selection = SelectOrdinaryRuntimeCall(callIdx, inheritedLookupType, member, argCount, false)
+        }
         if (!selection.IsSelected || selection.Method == null || !CanEmitOrdinaryRuntimeCallArguments(callIdx, selection)) {
             return false
         }
         if (receiverType.IsValueType) {
-            // A method the value type INHERITS would need a box or a `constrained.` prefix, which is a
-            // different dispatch; only the type's own declarations bind here.
-            if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType) || !EmitValueReceiverThis(receiverType, receiverNode)) {
+            if (!CanBindValueReceiver(receiverType, selection.DeclaringType) || !EmitValueReceiverFor(receiverType, selection.DeclaringType, receiverNode)) {
                 return false
             }
         }
@@ -7085,6 +7204,18 @@ sealed class ColumnarIlEmitter {
                     def.StaticProperties[prop.Name] = staticAccessors
                     continue
                 }
+                indexTypes := new Type[](prop.Getter.ParamNames.Length)
+                getterOrdinals := new Dictionary<string, int>(StringComparer.Ordinal)
+                getterParamTypes := new Dictionary<string, Type>(StringComparer.Ordinal)
+                for index := 0; index < indexTypes.Length; index++ {
+                    let indexType: System.Type = null
+                    if (!ColumnarCanonicalTypeResolver.TryResolveMemberType(prop.Getter.ParamCanonicals[index], def, typeResolution.Enums, typeResolution.Structs, typeResolution.Unions, out indexType)) {
+                        return false
+                    }
+                    indexTypes[index] = indexType
+                    getterOrdinals[prop.Getter.ParamNames[index]] = index + 1
+                    getterParamTypes[prop.Getter.ParamNames[index]] = indexType
+                }
                 accessorAttributes := (MethodAttributes)declarationPlan.Properties.AccessorWords[s][pi]
                 propertyOwner := def.Builder
                 propertyGetterName := declarationPlan.Properties.GetterNames[s][pi]
@@ -7095,7 +7226,7 @@ sealed class ColumnarIlEmitter {
                 propertyGetterAttributes := accessorAttributes
                 propertyOwnerBaseNames := structs[s].BaseNames
                 let propertySlotType: System.Type? = null
-                if (TryFindDeclaredInterfaceValueMember(propertyOwnerBaseNames, typeResolution, prop.Name, out propertySlotType) || TryFindImplementedInterfaceValueMember(def, prop.Name, out propertySlotType)) {
+                if (indexTypes.Length == 0 && (TryFindDeclaredInterfaceValueMember(propertyOwnerBaseNames, typeResolution, prop.Name, out propertySlotType) || TryFindImplementedInterfaceValueMember(def, prop.Name, out propertySlotType))) {
                     if (!InterfaceValueSlotAccepts(propertySlotType, propType)) {
                         return DeclineStatic("emit.declaration.interface-value-member", "'" + structs[s].Name + "." + prop.Name + "' fills an interface value slot, so it must have the slot's own type", structs[s].Name, -1, 0)
                     }
@@ -7138,7 +7269,8 @@ sealed class ColumnarIlEmitter {
                     propertyType,
                     propertySetterName,
                     propertySetterAttributes,
-                    ColumnarInitRequiredMemberEmitter.SetterReturnModifiersFor(prop.IsInitOnly)
+                    ColumnarInitRequiredMemberEmitter.SetterReturnModifiersFor(prop.IsInitOnly),
+                    indexTypes
                 )
                 propertySourceFile := program.SourceFileForFileId(structs[s].SourceFileId)
                 if propertySourceFile != null && prop.SourceDeclarationStart >= 0 {
@@ -7151,7 +7283,10 @@ sealed class ColumnarIlEmitter {
                 if (!ColumnarMethodImplAttributes.TryApplyToMethod(getter, prop.Getter.SourceAttributes, typeResolution)) {
                     return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", prop.Name, -1, 0)
                 }
-                structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, prop.Getter, getter, propType, propType, null, new Dictionary<string, int>(StringComparer.Ordinal), new ValueTuple<Dictionary<string, Type>, bool>(new Dictionary<string, Type>(StringComparer.Ordinal), false)))
+                if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadata(getter, indexTypes, prop.Getter.ParamNames, Array.Empty<int>(), Array.Empty<int>(), Array.Empty<string?>(), typeResolution.Enums)) {
+                    return false
+                }
+                structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, prop.Getter, getter, propType, propType, null, getterOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(getterParamTypes, false)))
                 if (namedPropertyInterface != null) {
                     let explicitGetterSlot: System.Reflection.MethodInfo? = null
                     if (!ColumnarExplicitInterfaceImplementation.TryResolveValueSlotAccessor(def, namedPropertyInterface, explicitPropertySimpleName, false, out explicitGetterSlot) || explicitGetterSlot == null) {
@@ -7159,7 +7294,7 @@ sealed class ColumnarIlEmitter {
                     }
                     def.Builder.DefineMethodOverride(getter, explicitGetterSlot)
                 }
-                property := def.Builder.DefineProperty(propertyMetadataName, PropertyAttributes.None, propType, Type.EmptyTypes)
+                property := def.Builder.DefineProperty(propertyMetadataName, PropertyAttributes.None, propType, indexTypes)
                 ColumnarSignatureMetadataEmitter.ApplyToProperty(property, propertyType, prop.TypeCanonical)
                 def.MemberLabeledCanonicals[prop.Name] = prop.TypeCanonical
                 // One writer, for the reason spelled out on the static property above.
@@ -7174,13 +7309,16 @@ sealed class ColumnarIlEmitter {
                     if (!ColumnarMethodImplAttributes.TryApplyToMethod(exactSetter, prop.Setter.SourceAttributes, typeResolution)) {
                         return DeclineStatic("emit.methodimpl.options", "[MethodImpl] needs a compile-time MethodImplOptions value", prop.Name, -1, 0)
                     }
-                    if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadata(exactSetter, [propType], ["value"], Array.Empty<int>(), Array.Empty<int>(), Array.Empty<string?>(), typeResolution.Enums)) {
+                    setterTypes := new Type[](indexTypes.Length + 1)
+                    Array.Copy(indexTypes, setterTypes, indexTypes.Length)
+                    setterTypes[indexTypes.Length] = propType
+                    if (!ColumnarParameterDefaultEmitter.DefineMethodParameterMetadata(exactSetter, setterTypes, prop.Setter.ParamNames, Array.Empty<int>(), Array.Empty<int>(), Array.Empty<string?>(), typeResolution.Enums)) {
                         return false
                     }
                     // The body assigns fields via the reference-type field-write path (a void structMethodJob).
-                    setOrdinals := new Dictionary<string, int>(StringComparer.Ordinal)
-                    setOrdinals["value"] = declarationPlan.Properties.ValueOrdinals[s][pi]
-                    setParamTypes := new Dictionary<string, Type>(StringComparer.Ordinal)
+                    setOrdinals := new Dictionary<string, int>(getterOrdinals, StringComparer.Ordinal)
+                    setOrdinals["value"] = indexTypes.Length + 1
+                    setParamTypes := new Dictionary<string, Type>(getterParamTypes, StringComparer.Ordinal)
                     setParamTypes["value"] = propType
                     structMethodJobs.Add(new ValueTuple<ColumnarStructDef, ColumnarFunctionInput, MethodBuilder, Type, Type, Type, Dictionary<string, int>, ValueTuple<Dictionary<string, Type>, bool>>(def, prop.Setter, exactSetter, ColumnarTypeOfPlanner.RequiredVoidType(), ColumnarTypeOfPlanner.RequiredVoidType(), null, setOrdinals, new ValueTuple<Dictionary<string, Type>, bool>(setParamTypes, false)))
                     if (namedPropertyInterface != null) {
@@ -7192,7 +7330,16 @@ sealed class ColumnarIlEmitter {
                     }
                     property.SetSetMethod(exactSetter)
                 }
-                def.Properties[prop.Name] = accessors
+                if (indexTypes.Length == 0) {
+                    def.Properties[prop.Name] = accessors
+                } else {
+                    def.Indexer = accessors
+                    defaultMemberConstructor := typeof(DefaultMemberAttribute).GetConstructor([typeof(string)])
+                    if (defaultMemberConstructor == null) {
+                        return false
+                    }
+                    def.Builder.SetCustomAttribute(defaultMemberConstructor, ColumnarAttributeBlobs.OneString(propertyMetadataName))
+                }
             }
         }
 
@@ -9842,6 +9989,27 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // Whether a captured name declares as a shared `StrongBox<T>`: a bare-assigned capture of any
+    // liftable type, or a capture changed in place (a call or member write on it) whose type is a
+    // STRUCT -- a class local's storage is its reference, which nothing there changes.
+    private func ShouldLiftCapture(name: string, valueType: Type): bool {
+        if (!IsLiftableCaptureStorageType(valueType)) {
+            return false
+        }
+        if (_liftedCandidates != null && _liftedCandidates.Contains(name)) {
+            return true
+        }
+        return _valueMutationLiftCandidates != null && _valueMutationLiftCandidates.Contains(name) && IsInPlaceMutableValueType(valueType)
+    }
+
+    // A struct a call or member write can change in place. A primitive or enum has no fields a member
+    // write reaches and no method that writes its own storage. The enum question goes through the
+    // builder-safe fact: a closed SOURCE generic (`P<string>`, a `TypeBuilderInstantiation`) throws
+    // from `Type.IsEnum`.
+    private func IsInPlaceMutableValueType(valueType: Type): bool {
+        return !valueType.IsGenericParameter && !valueType.IsByRef && !IsReferenceWriteLink(valueType) && !valueType.IsPrimitive && !RuntimeTypeShapeFacts.IsEnumType(valueType)
+    }
+
     private func IsLiftableCaptureStorageType(valueType: Type): bool {
         if ColumnarClosureBindingPlanner.IsLiftableValueType(valueType) {
             return true
@@ -9971,10 +10139,13 @@ sealed class ColumnarIlEmitter {
         // (declared as shared StrongBox<T>); lifted PARAMS box-init here so every later read/write — in
         // the body or any closure — goes through the one box.
         liftedCandidates := _liftedCandidates
+        valueMutationLiftCandidates := _valueMutationLiftCandidates
         try {
             ColumnarClosureBindingPlanner.ComputeLiftedCandidates(_nodes, _source, bodyRoot, ref liftedCandidates)
+            ColumnarClosureBindingPlanner.ComputeValueMutationLiftCandidates(_nodes, _source, bodyRoot, ref valueMutationLiftCandidates)
         } finally {
             _liftedCandidates = liftedCandidates
+            _valueMutationLiftCandidates = valueMutationLiftCandidates
         }
         // A LOCAL FUNCTION CAPTURES THE SAME WAY A LAMBDA DOES. Every name this body's local functions
         // read or write is lifted into a shared box whether or not anything writes it, because the
@@ -9996,14 +10167,21 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Stfld, enclosingThisCaptureField)
             }
         }
+        liftParamNames := new SortedSet<string>(StringComparer.Ordinal)
         if (_liftedCandidates != null) {
-            for liftedParam in _liftedCandidates {
+            liftParamNames.UnionWith(_liftedCandidates)
+        }
+        if (_valueMutationLiftCandidates != null) {
+            liftParamNames.UnionWith(_valueMutationLiftCandidates)
+        }
+        if (liftParamNames.Count > 0) {
+            for liftedParam in liftParamNames {
                 let liftedOrdinal: int = 0
                 if (!_paramOrdinals.TryGetValue(liftedParam, out liftedOrdinal)) {
                     continue
                 }
                 liftedParamType := _paramTypes[liftedParam]
-                if (!IsLiftableCaptureStorageType(liftedParamType)) {
+                if (liftedParamType.IsByRef || !ShouldLiftCapture(liftedParam, liftedParamType)) {
                     continue
                 }
                 // stays a plain param; a later capture of it declines (written, unlifted).
@@ -10058,10 +10236,13 @@ sealed class ColumnarIlEmitter {
         }
         _bodyRoot = bodyRoot
         liftedCandidates := _liftedCandidates
+        valueMutationLiftCandidates := _valueMutationLiftCandidates
         try {
             ColumnarClosureBindingPlanner.ComputeLiftedCandidates(_nodes, _source, bodyRoot, ref liftedCandidates)
+            ColumnarClosureBindingPlanner.ComputeValueMutationLiftCandidates(_nodes, _source, bodyRoot, ref valueMutationLiftCandidates)
         } finally {
             _liftedCandidates = liftedCandidates
+            _valueMutationLiftCandidates = valueMutationLiftCandidates
         }
         for i := 0; i < ordinals.Count; i++ {
             ordinal := ordinals[i]
@@ -10510,7 +10691,7 @@ sealed class ColumnarIlEmitter {
                                             return false
                                         }
                                     } else {
-                                        if (!EmitExpression(retNode, out retType)) {
+                                        if (!EmitExpressionForStorage(retNode, _returnType, out retType)) {
                                             return Decline("emit.return.expression", "return expression could not be emitted", retNode)
                                         }
                                     }
@@ -10556,7 +10737,7 @@ sealed class ColumnarIlEmitter {
                 // A lifted candidate takes the shared box here for the same reason every other one
                 // does: a local function that captures the name reads it through the display's box,
                 // and a later write must be seen on both sides.
-                if (_liftedCandidates != null && _liftedCandidates.Contains(name) && IsLiftableCaptureStorageType(lambdaType)) {
+                if (ShouldLiftCapture(name, lambdaType)) {
                     lambdaBoxType := typeof(System.Runtime.CompilerServices.StrongBox<int>).GetGenericTypeDefinition().MakeGenericType([lambdaType])
                     lambdaBox := _il.DeclareLocal(lambdaBoxType)
                     _il.Emit(OpCodes.Newobj, ColumnarClosureBindingPlanner.StrongBoxConstructor(lambdaType))
@@ -10582,7 +10763,7 @@ sealed class ColumnarIlEmitter {
             // L3b: a lifted candidate (captured by some lambda AND bare-assigned) declares as a shared
             // StrongBox<T> — the init value is on the stack; wrap it. A non-liftable type stays plain
             // (a later capture of it declines — written, unlifted).
-            if (_liftedCandidates != null && _liftedCandidates.Contains(name) && IsLiftableCaptureStorageType(initType)) {
+            if (ShouldLiftCapture(name, initType)) {
                 liftBoxType := typeof(System.Runtime.CompilerServices.StrongBox<int>).GetGenericTypeDefinition().MakeGenericType([initType])
                 liftBox := _il.DeclareLocal(liftBoxType)
                 _il.Emit(OpCodes.Newobj, ColumnarClosureBindingPlanner.StrongBoxConstructor(initType))
@@ -10707,7 +10888,7 @@ sealed class ColumnarIlEmitter {
                                             }
                                         } else {
                                             let declaredInitType: System.Type? = null
-                                            if (!EmitExpression(declaredInit, out declaredInitType)) {
+                                            if (!EmitExpressionForStorage(declaredInit, declaredType, out declaredInitType)) {
                                                 return Decline("emit.typed-local.initializer", "typed local initializer expression emission declined for '" + declaredName + "'", declaredInit)
                                             }
                                             if (!TypesEquivalent(declaredInitType, declaredType) && !TryEmitImplicitWidening(declaredInitType, declaredType) && !ColumnarReferenceCoercionPlanner.TryEmitInterfaceUpcast(declaredInitType, declaredType, _structRegistry, _il) && !ColumnarReferenceCoercionPlanner.TryEmitExternalInterfaceUpcast(declaredInitType, declaredType, _structRegistry, _il) && !ColumnarReferenceConversionFacts.TryEmitReferenceConversion(declaredInitType, declaredType) && !ColumnarReferenceCoercionPlanner.TryEmitObjectConversion(declaredInitType, declaredType, _structRegistry, _il) && !TryEmitAnonymousUnionConversion(declaredInitType, declaredType) && !TryEmitUserDefinedConversion(declaredInitType, declaredType, false)) {
@@ -10726,7 +10907,7 @@ sealed class ColumnarIlEmitter {
             // and a local function that captures the name needs the box whatever produced it. (A
             // lambda whose own body names the local it initialises still declines: the box does not
             // exist while that body emits, so the name resolves to nothing.)
-            if (_liftedCandidates != null && _liftedCandidates.Contains(declaredName) && IsLiftableCaptureStorageType(declaredType)) {
+            if (ShouldLiftCapture(declaredName, declaredType)) {
                 typedBoxType := typeof(System.Runtime.CompilerServices.StrongBox<int>).GetGenericTypeDefinition().MakeGenericType([declaredType])
                 typedBox := _il.DeclareLocal(typedBoxType)
                 _il.Emit(OpCodes.Newobj, ColumnarClosureBindingPlanner.StrongBoxConstructor(declaredType))
@@ -10910,18 +11091,11 @@ sealed class ColumnarIlEmitter {
             // (`+=` `-=` `*=` `/=` on a bare local/param — lowered to load/op/store below).
             expr := UnwrapParenthesizedNode(Child(idx, 0))
 
-            if (_nodes.Kind(expr) == ColumnarExpressionNodeKind.PostfixUnary) {
-                // a bare `n++` / `n--` statement — the stepped value is not kept.
-                let columnarDiscard13: System.Type = null
-                return TryEmitPostfixUnary(expr, false, out columnarDiscard13)
-            }
-
-            if (_nodes.Kind(expr) == ColumnarExpressionNodeKind.UnaryExpression && (_nodes.ChildCount(expr) == 1 && (ColumnarNodeTextFacts.Text(_nodes, _source, expr) == "++" || ColumnarNodeTextFacts.Text(_nodes, _source, expr) == "--"))) {
-                // A PREFIX step in statement position still leaves no value on the stack. The same
-                // storage writer handles it as a postfix step; only the discarded expression result
-                // differs, which is immaterial in this position.
-                let columnarPrefixStepType: System.Type? = null
-                return TryEmitPostfixUnary(expr, false, out columnarPrefixStepType)
+            if (IsStorageStepNode(expr)) {
+                // A bare `n++` / `--n` statement on any assignable storage — the stepped value is
+                // not kept, so the prefix and postfix spellings emit the same thing here.
+                let columnarStepType: System.Type? = null
+                return TryEmitStorageStep(expr, false, out columnarStepType)
             }
 
             if (_nodes.Kind(expr) == ColumnarExpressionNodeKind.OnSubscriptionExpression) {
@@ -10989,255 +11163,22 @@ sealed class ColumnarIlEmitter {
                 return Decline("emit.expression-statement.unsupported", "expression statement is not a modeled assignment, call, await, or postfix mutation", expr)
             }
             assignOp := ColumnarNodeTextFacts.Text(_nodes, _source, expr)
-            // COMPOUND assignment `target op= value` (`+=` `-=` `*=` `/=`) on a bare LOCAL/PARAM target —
-            // lowered to load/op/store with the binary operator's exact opcode selection (ulong divides
-            // unsigned; string `+=` is Concat; both sides must share one type). Lifted/boxed captures use
-            // the same shared-box storage; member/index targets have their own arms, while `%=` (unparsed)
-            // and `??=` (nullability slice) decline.
-            if (assignOp == "+=" || assignOp == "-=" || assignOp == "*=" || assignOp == "/=") {
-                compoundTarget := UnwrapParenthesizedNode(Child(expr, 0))
-                // A COLLECTION indexer compound target (`d[k] += v` / `lst[i] += 1` — probe-pinned
-                // working legacy-emitter side): receiver and index evaluate ONCE into temps (N#'s
-                // single-evaluation semantics), then get_Item, the op, set_Item.
-                if (_nodes.Kind(compoundTarget) == ColumnarExpressionNodeKind.IndexAccessExpression) {
-                    let idxRecvType: System.Type? = null
-                    if (!EmitExpression(Child(compoundTarget, 0), out idxRecvType)) {
-                        return false
-                    }
-                    // AN ARRAY ELEMENT compound target (`totals[i] += v`). The array reference and the
-                    // index each evaluate ONCE into a temp and are then loaded twice -- once to read the
-                    // element and once to store it back -- so a side-effecting index expression runs a
-                    // single time, and the bounds check is the CLR's own on both halves.
-                    if (ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(idxRecvType)) {
-                        arrayElementType := ColumnarEmitReflectionFacts.RequiredElementType(idxRecvType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
-                        arrayTemp := _il.DeclareLocal(idxRecvType)
-                        _il.Emit(OpCodes.Stloc, arrayTemp)
-                        let arrayIndexType: System.Type? = null
-                        if (!EmitExpression(Child(compoundTarget, 1), out arrayIndexType) || arrayIndexType != typeof(int)) {
-                            return false
-                        }
-                        arrayIndexTemp := _il.DeclareLocal(typeof(int))
-                        _il.Emit(OpCodes.Stloc, arrayIndexTemp)
-                        _il.Emit(OpCodes.Ldloc, arrayTemp)
-                        _il.Emit(OpCodes.Ldloc, arrayIndexTemp)
-                        _il.Emit(OpCodes.Ldloc, arrayTemp)
-                        _il.Emit(OpCodes.Ldloc, arrayIndexTemp)
-                        EmitArrayElementLoad(arrayElementType)
-                        let arrayRhsType: System.Type? = null
-                        if (!TryEmitIntLiteralAsType(Child(expr, 1), arrayElementType, out arrayRhsType) && !EmitExpression(Child(expr, 1), out arrayRhsType)) {
-                            return false
-                        }
-                        if (!TryEmitCompoundOperation(assignOp, arrayElementType, arrayRhsType)) {
-                            return false
-                        }
-                        return EmitArrayElementStore(arrayElementType)
-                    }
-                    if (!IsSupportedIndexableCollectionType(idxRecvType)) {
-                        return false
-                    }
-                    // Builder-bound collections never have the scalar/string elements compound
-                    // assignment requires — decline BEFORE reflecting (plain GetMethod below
-                    // throws NotSupportedException on a TypeBuilderInstantiation).
-                    if (RuntimeTypeShapeFacts.ContainsBuilderBoundType(idxRecvType)) {
-                        return false
-                    }
-                    idxRecvDef := idxRecvType.GetGenericTypeDefinition()
-                    idxKeyType := idxRecvDef == typeof(List<int>).GetGenericTypeDefinition() ? typeof(int) : idxRecvType.GetGenericArguments()[0]
-                    idxElemType := idxRecvDef == typeof(List<int>).GetGenericTypeDefinition() ? idxRecvType.GetGenericArguments()[0] : idxRecvType.GetGenericArguments()[1]
-                    idxRecvTemp := _il.DeclareLocal(idxRecvType)
-                    _il.Emit(OpCodes.Stloc, idxRecvTemp)
-                    if (!EmitArg(compoundTarget, 1, idxKeyType)) {
-                        return false
-                    }
-                    idxKeyTemp := _il.DeclareLocal(idxKeyType)
-                    _il.Emit(OpCodes.Stloc, idxKeyTemp)
-                    _il.Emit(OpCodes.Ldloc, idxRecvTemp)
-                    _il.Emit(OpCodes.Ldloc, idxKeyTemp)
-                    _il.Emit(OpCodes.Ldloc, idxRecvTemp)
-                    _il.Emit(OpCodes.Ldloc, idxKeyTemp)
-                    ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(idxRecvType, idxRecvDef.GetMethod("get_Item"), "open member lookup: idxRecvDef.GetMethod(\"get_Item\")"), "CLR method get_Item")
-                    let idxRhsType: System.Type? = null
-                    if (TryEmitIntLiteralAsType(Child(expr, 1), idxElemType, out idxRhsType)) {
-                    } else {
-                        // constant adoption (`lst[0] += 1` on a small-int element).
-                        if (!EmitExpression(Child(expr, 1), out idxRhsType)) {
-                            return false
-                        }
-                    }
-                    if (!TryEmitCompoundOperation(assignOp, idxElemType, idxRhsType)) {
-                        return false
-                    }
-                    ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(idxRecvType, idxRecvDef.GetMethod("set_Item"), "open member lookup: idxRecvDef.GetMethod(\"set_Item\")"), "CLR method set_Item")
-                    return true
-                }
-                // `this.Count += 2` IS THE BARE `Count += 2` SPELLED WITH ITS RECEIVER: the current
-                // instance's own member, never a local.
-                if (_nodes.Kind(compoundTarget) == ColumnarExpressionNodeKind.MemberAccessExpression && ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, UnwrapParenthesizedNode(Child(compoundTarget, 0)))) {
-                    return TryEmitCurrentInstanceCompound(ColumnarNodeTextFacts.Text(_nodes, _source, compoundTarget), Child(expr, 1), assignOp)
-                }
-                // A MEMBER compound target (`s.X += 1`, `c.X += 1`, `o.i.X += 3` — the post-#22
-                // legacy emitter shape): locator; dup; ldfld; value; op; stfld — the dup'd locator (an
-                // address for value links, an object ref for reference links) makes the
-                // read-modify-write hit the SAME storage. The scalar/string op set matches the
-                // bare-local arm; decimal member compounds decline (unprobed — fallback).
-                if (_nodes.Kind(compoundTarget) == ColumnarExpressionNodeKind.MemberAccessExpression) {
-                    let compoundChain: NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain = new NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain(null, -1, null, null, null, -1, false)
-                    if (!TryResolveMemberWriteChain(Child(compoundTarget, 0), out compoundChain)) {
-                        return false
-                    }
-                    compoundMemberName := ColumnarNodeTextFacts.Text(_nodes, _source, compoundTarget)
-                    let compoundField: System.Reflection.FieldInfo? = null
-                    compoundOwnerTb := compoundChain.ReceiverType as TypeBuilder
-                    if (compoundOwnerTb != null) {
-                        let compoundMemberField: System.Reflection.Emit.FieldBuilder = null
-                        compoundOwnerDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, compoundOwnerTb)
-                        if (compoundOwnerDef == null) {
-                            return false
-                        }
-                        if (!ColumnarSourceMemberChainResolver.TryFindFieldOnChain(compoundOwnerDef, compoundMemberName, out compoundMemberField)) {
-                            let compoundSourceGetter: System.Reflection.MethodInfo? = null
-                            let compoundSourceSetter: System.Reflection.MethodInfo? = null
-                            let compoundSourcePropertyType: System.Type? = null
-                            if (!TryFindSourcePropertyAccessors(compoundOwnerDef, compoundMemberName, out compoundSourceGetter, out compoundSourceSetter, out compoundSourcePropertyType)) {
-                                return false
-                            }
-                            let compoundSourceResultType: System.Type? = null
-                            return TryEmitPropertyReadModifyWrite(compoundChain, compoundSourceGetter, compoundSourceSetter, compoundSourcePropertyType, Child(expr, 1), assignOp, false, false, out compoundSourceResultType)
-                        }
-                        compoundField = compoundMemberField
-                    } else {
-                        // A REFLECTED OWNER's field is read, combined and stored through the same
-                        // locator the plain write above uses, class or value type alike.
-                        if (compoundChain.ReceiverType == null || compoundChain.ReceiverType.IsGenericParameter || RuntimeTypeShapeFacts.ContainsBuilderBoundType(compoundChain.ReceiverType)) {
-                            return false
-                        }
-                        compoundField = compoundChain.ReceiverType.GetField(compoundMemberName)
-                        if (compoundField == null) {
-                            // A REFLECTED PROPERTY — a C# `{ get; set; }`, or an N# bare member another
-                            // assembly compiled (`MemberStorageRules`) — is read through its getter,
-                            // combined, and stored through its setter, on the same evaluated receiver.
-                            let compoundReflectedGetter: System.Reflection.MethodInfo? = null
-                            let compoundReflectedSetter: System.Reflection.MethodInfo? = null
-                            let compoundReflectedType: System.Type? = null
-                            if (!TryFindReflectedPropertyAccessors(compoundChain.ReceiverType, compoundMemberName, out compoundReflectedGetter, out compoundReflectedSetter, out compoundReflectedType)) {
-                                return false
-                            }
-                            let compoundReflectedResultType: System.Type? = null
-                            return TryEmitPropertyReadModifyWrite(compoundChain, compoundReflectedGetter, compoundReflectedSetter, compoundReflectedType, Child(expr, 1), assignOp, false, false, out compoundReflectedResultType)
-                        }
-                        if (compoundField.IsStatic || compoundField.IsInitOnly || compoundField.IsLiteral) {
-                            return false
-                        }
-                    }
-                    if (compoundField == null) {
-                        return false
-                    }
-                    compoundMemberType := compoundField.FieldType
-                    if (!EmitMemberWriteLocator(compoundChain)) {
-                        return false
-                    }
-                    _il.Emit(OpCodes.Dup)
-                    _il.Emit(OpCodes.Ldfld, compoundField)
-                    let compoundMemberValueType: System.Type? = null
-                    if (!TryEmitIntLiteralAsType(Child(expr, 1), compoundMemberType, out compoundMemberValueType) && !EmitExpression(Child(expr, 1), out compoundMemberValueType)) {
-                        return false
-                    }
-                    if (!TryEmitCompoundOperation(assignOp, compoundMemberType, compoundMemberValueType)) {
-                        return false
-                    }
-                    _il.Emit(OpCodes.Stfld, compoundField)
-                    return true
-                }
-                if (_nodes.Kind(compoundTarget) != ColumnarExpressionNodeKind.IdentifierExpression) {
-                    return false
-                }
-                compoundName := ColumnarNodeTextFacts.Text(_nodes, _source, compoundTarget)
-                let compoundBoxedField: System.Reflection.FieldInfo? = null
-                let compoundBoxedType: System.Type? = null
-                let compoundBoxedCapture: (BoxField: System.Reflection.FieldInfo, ValueType: System.Type) = (compoundBoxedField, compoundBoxedType)
-                boxedCompound := _boxedCaptures != null && _boxedCaptures.TryGetValue(compoundName, out compoundBoxedCapture)
-                let compoundLiftedBox: System.Reflection.Emit.LocalBuilder? = null
-                let compoundLiftedType: System.Type? = null
-                let compoundLiftedCapture: (Box: System.Reflection.Emit.LocalBuilder, ValueType: System.Type) = (compoundLiftedBox, compoundLiftedType)
-                liftedCompound := !boxedCompound && _liftedLocals.TryGetValue(compoundName, out compoundLiftedCapture)
-                compoundLocal: LocalBuilder? = null
-                compoundParamOrdinal := -1
-                compoundThroughReference := false
-                compoundThroughBox := false
-                let compoundBoxValueField: System.Reflection.FieldInfo = null
-                let compoundType: System.Type = null
-                if (boxedCompound || liftedCompound) {
-                    compoundThroughBox = true
-                    compoundType = boxedCompound ? compoundBoxedCapture.ValueType : compoundLiftedCapture.ValueType
-                    compoundBoxValueField = ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(compoundType, "compound captured value type")), "StrongBox<T>.Value field for compound closure storage")
-                } else {
-                    let compoundFound: System.Reflection.Emit.LocalBuilder? = null
-                    if (_locals.TryGetValue(compoundName, out compoundFound)) {
-                        compoundLocal = compoundFound
-                        compoundType = compoundFound.LocalType
-                    } else {
-                        let compoundOrdinal: int = 0
-                        if (_paramOrdinals.TryGetValue(compoundName, out compoundOrdinal)) {
-                            compoundParamOrdinal = compoundOrdinal
-                            compoundType = _paramTypes[compoundName]
-                            // A BY-REFERENCE PARAMETER (`ref v: int` or `v: &int`, both `int&`) is read
-                            // and written THROUGH the reference: its address stays under the operation
-                            // for the store, and the operation is on the element type.
-                            if (compoundType.IsByRef) {
-                                compoundThroughReference = true
-                                compoundType = ColumnarEmitReflectionFacts.RequiredElementType(compoundType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
-                            }
-                        } else {
-                            return TryEmitCurrentInstanceCompound(compoundName, Child(expr, 1), assignOp)
-                        }
-                    }
-                }
-
-                if (compoundThroughBox) {
-                    if (boxedCompound) {
-                        _il.Emit(OpCodes.Ldarg_0)
-                        _il.Emit(OpCodes.Ldfld, compoundBoxedCapture.BoxField)
-                    } else {
-                        _il.Emit(OpCodes.Ldloc, compoundLiftedCapture.Box)
-                    }
-                    _il.Emit(OpCodes.Dup)
-                    _il.Emit(OpCodes.Ldfld, compoundBoxValueField)
-                } else if (compoundLocal != null) {
-                    _il.Emit(OpCodes.Ldloc, compoundLocal)
-                } else if (compoundThroughReference) {
-                    ColumnarArgumentInstructionEmitter.EmitLoad(_il, compoundParamOrdinal)
-                    _il.Emit(OpCodes.Dup)
-                    EmitLoadByRefElement(compoundType)
-                } else {
-                    ColumnarArgumentInstructionEmitter.EmitLoad(_il, compoundParamOrdinal)
-                }
-                // `u /= 3` — an in-range int literal adopts the target's type (N# constant conversion).
-                let compoundValueType: System.Type? = null
-                if (!TryEmitIntLiteralAsType(Child(expr, 1), compoundType, out compoundValueType) && !EmitExpression(Child(expr, 1), out compoundValueType)) {
-                    return false
-                }
-
-                if (!TryEmitCompoundOperation(assignOp, compoundType, compoundValueType)) {
-                    return false
-                }
-
-                if (compoundThroughBox) {
-                    _il.Emit(OpCodes.Stfld, compoundBoxValueField)
-                } else if (compoundLocal != null) {
-                    _il.Emit(OpCodes.Stloc, compoundLocal)
-                } else if (compoundThroughReference) {
-                    EmitStoreByRefElement(compoundType)
-                } else {
-                    ColumnarArgumentInstructionEmitter.EmitStore(_il, compoundParamOrdinal)
-                }
-                return true
-            }
+            // EVERY READ-MODIFY-WRITE ASSIGNMENT (`+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=`
+            // and `??=`) goes through the one storage resolver, so it works on exactly the targets a
+            // plain assignment does: locals, parameters, captures, fields and properties (instance or
+            // static, source or referenced), array elements and collection indexers.
             if (assignOp != "=") {
-                return false
+                let columnarCompoundType: System.Type? = null
+                return TryEmitStorageAssignment(expr, false, out columnarCompoundType)
             }
             target := UnwrapParenthesizedNode(Child(expr, 0))
 
             if (_nodes.Kind(target) == ColumnarExpressionNodeKind.IndexAccessExpression) {
+                sourceIndexer := new ColumnarStorageTarget()
+                if (TryResolveSourceIndexer(target, sourceIndexer)) {
+                    let sourceIndexerResult: System.Type? = null
+                    return TryEmitStorageAssignment(expr, false, out sourceIndexerResult)
+                }
                 // array element write: a[i] = value
                 let arrayType: System.Type? = null
                 if (!EmitExpression(Child(target, 0), out arrayType)) {
@@ -11253,15 +11194,11 @@ sealed class ColumnarIlEmitter {
                     if (!EmitArg(target, 1, setIdxType)) {
                         return false
                     }
+                    // THE SAME VALUE SEAM EVERY OTHER STORE USES, so a value shaped by its storage —
+                    // a lambda, a `null` into a `string?` element, a literal into a `long` — stores
+                    // into an indexer exactly as it stores into a local.
                     let setValueType: System.Type? = null
-                    if (IsContextualDelegateValueNode(Child(expr, 1))) {
-                        if (!EmitDeclaredCallArgument(Child(expr, 1), setValType, true)) {
-                            return false
-                        }
-                        ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(arrayType, setDef.GetMethod("set_Item"), "open member lookup: setDef.GetMethod(\"set_Item\")"), "CLR method set_Item")
-                        return true
-                    }
-                    if (!EmitExpression(Child(expr, 1), out setValueType) || (!TypesEquivalent(setValueType, setValType) && !ColumnarReferenceConversionFacts.TryEmitReferenceConversion(setValueType, setValType) && !ColumnarReferenceCoercionPlanner.TryEmitObjectConversion(setValueType, setValType, _structRegistry, _il) && !TryEmitAnonymousUnionConversion(setValueType, setValType))) {
+                    if (!TryEmitAssignableValue(Child(expr, 1), setValType, out setValueType)) {
                         return false
                     }
                     ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(arrayType, setDef.GetMethod("set_Item"), "open member lookup: setDef.GetMethod(\"set_Item\")"), "CLR method set_Item")
@@ -11447,7 +11384,9 @@ sealed class ColumnarIlEmitter {
                             return true
                         }
                         let writeProp: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
-                        if (writeOwnerDef.IsReference && TryFindPropertyOnChain(writeOwnerDef, memberName, out writeProp) && writeProp.Setter != null) {
+                        // A VALUE owner's locator is its ADDRESS (ldloca/ldarga/ldflda/ldelema), which a
+                        // setter `call` stores through, exactly as the reflected-owner arm below does.
+                        if (TryFindPropertyOnChain(writeOwnerDef, memberName, out writeProp) && writeProp.Setter != null) {
                             if (!EmitMemberWriteLocator(writeChain)) {
                                 return false
                             }
@@ -11460,9 +11399,44 @@ sealed class ColumnarIlEmitter {
                             if (!TryEmitAssignableValue(Child(expr, 1), writeProp.PropertyType, out writePropValueType)) {
                                 return false
                             }
-                            _il.Emit(OpCodes.Callvirt, ColumnarSourceSelfInstantiation.BindSetter(writeProp))
+                            _il.Emit(writeOwnerDef.IsReference ? OpCodes.Callvirt : OpCodes.Call, ColumnarSourceSelfInstantiation.BindSetter(writeProp))
                             return true
                         }
+                    }
+                    // A CLOSED INSTANTIATION OF ONE OF THIS COMPILATION'S GENERIC TYPES — `Box<int>`, or
+                    // `Box<T>` inside a generic body. The receiver is a `TypeBuilderInstantiation`, not
+                    // the definition's builder, so the member is found on the open definition and its
+                    // handle rebound onto the instantiation, exactly as a read of the same member is; the
+                    // stored value is written AS the member's type with the instantiation's arguments
+                    // substituted. Without this arm `b.Value = v` declined while `b.Value` read fine.
+                    let closedWriteDef: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
+                    let closedWriteArgs: System.Type[]? = null
+                    if (writeOwnerDef == null && writeChain.ReceiverType != null && TryGetClosedReceiverDef(writeChain.ReceiverType, out closedWriteDef, out closedWriteArgs) && closedWriteDef != null && closedWriteArgs != null) {
+                        let closedOpenField: System.Reflection.Emit.FieldBuilder? = null
+                        if (closedWriteDef.Fields.TryGetValue(memberName, out closedOpenField) && closedOpenField != null && !closedOpenField.IsStatic && !closedOpenField.IsInitOnly) {
+                            if (!EmitMemberWriteLocator(writeChain)) {
+                                return false
+                            }
+                            let closedFieldValueType: System.Type = null
+                            if (!TryEmitAssignableValue(Child(expr, 1), ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(closedOpenField.FieldType, closedWriteArgs), out closedFieldValueType)) {
+                                return false
+                            }
+                            _il.Emit(OpCodes.Stfld, TypeBuilder.GetField(writeChain.ReceiverType, closedOpenField))
+                            return true
+                        }
+                        let closedOpenProperty: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
+                        if (closedWriteDef.Properties.TryGetValue(memberName, out closedOpenProperty) && closedOpenProperty != null && closedOpenProperty.Setter != null && !closedOpenProperty.IsInitOnly) {
+                            if (!EmitMemberWriteLocator(writeChain)) {
+                                return false
+                            }
+                            let closedPropertyValueType: System.Type = null
+                            if (!TryEmitAssignableValue(Child(expr, 1), ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(closedOpenProperty.PropertyType, closedWriteArgs), out closedPropertyValueType)) {
+                                return false
+                            }
+                            _il.Emit(closedWriteDef.IsReference ? OpCodes.Callvirt : OpCodes.Call, TypeBuilder.GetMethod(writeChain.ReceiverType, closedOpenProperty.Setter))
+                            return true
+                        }
+                        return false
                     }
                     // A REFLECTED OWNER — a type from a referenced assembly, including an N#-compiled
                     // record in one. The write is the same write: the member resolves by ORDINARY
@@ -11535,7 +11509,10 @@ sealed class ColumnarIlEmitter {
                         }
                     }
                 }
-                return false
+                // ANY OTHER ASSIGNABLE MEMBER — a static of a referenced type (`Environment.ExitCode =
+                // code`) — is written through the storage resolver every read-modify-write uses.
+                let columnarMemberAssignType: System.Type? = null
+                return TryEmitStorageAssignment(expr, false, out columnarMemberAssignType)
             }
 
             if (_nodes.Kind(target) != ColumnarExpressionNodeKind.IdentifierExpression) {
@@ -11596,15 +11573,11 @@ sealed class ColumnarIlEmitter {
             if (_boxedCaptures != null && _boxedCaptures.TryGetValue(targetName, out boxedWrite)) {
                 _il.Emit(OpCodes.Ldarg_0)
                 _il.Emit(OpCodes.Ldfld, boxedWrite.BoxField)
+                // THE SAME SEAM A LOCAL'S STORE USES: a lambda, a literal or a target-typed `new` takes
+                // the box's type, and a value converts to it -- a closed source generic
+                // (`Box<string>`) is a fresh instantiation object per mention, so identity is no test.
                 let boxedValueType: System.Type? = null
-                if (IsContextualDelegateValueNode(Child(expr, 1))) {
-                    if (!EmitDeclaredCallArgument(Child(expr, 1), boxedWrite.ValueType, true)) {
-                        return false
-                    }
-                    _il.Emit(OpCodes.Stfld, ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(boxedWrite.ValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage"))
-                    return true
-                }
-                if (!EmitExpression(Child(expr, 1), out boxedValueType) || boxedValueType != boxedWrite.ValueType) {
+                if (!TryEmitAssignableValue(Child(expr, 1), boxedWrite.ValueType, out boxedValueType)) {
                     return false
                 }
                 _il.Emit(OpCodes.Stfld, ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(boxedWrite.ValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage"))
@@ -11616,14 +11589,7 @@ sealed class ColumnarIlEmitter {
             if (_liftedLocals.TryGetValue(targetName, out liftedWrite)) {
                 _il.Emit(OpCodes.Ldloc, liftedWrite.Box)
                 let liftedValueType: System.Type? = null
-                if (IsContextualDelegateValueNode(Child(expr, 1))) {
-                    if (!EmitDeclaredCallArgument(Child(expr, 1), liftedWrite.ValueType, true)) {
-                        return false
-                    }
-                    _il.Emit(OpCodes.Stfld, ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(liftedWrite.ValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage"))
-                    return true
-                }
-                if (!EmitExpression(Child(expr, 1), out liftedValueType) || liftedValueType != liftedWrite.ValueType) {
+                if (!TryEmitAssignableValue(Child(expr, 1), liftedWrite.ValueType, out liftedValueType)) {
                     return false
                 }
                 _il.Emit(OpCodes.Stfld, ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(liftedWrite.ValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage"))
@@ -14153,7 +14119,14 @@ sealed class ColumnarIlEmitter {
         ColumnarFlowNarrowingFacts.CollectAssignedNames(_nodes, _source, body, written)
         surviving := new List<string>()
         for name in proved {
-            if (!written.Contains(name)) {
+            stale := false
+            for path in written {
+                if (ColumnarFlowNarrowingFacts.IsInvalidatedBy(name, path)) {
+                    stale = true
+                    break
+                }
+            }
+            if (!stale) {
                 surviving.Add(name)
             }
         }
@@ -14362,6 +14335,10 @@ sealed class ColumnarIlEmitter {
         if (!EmitExpressionRaw(idx, out columnarResolvedType)) {
             return false
         }
+        let typeNarrowedTarget: System.Type? = null
+        if (TryGetTypeNarrowedTarget(idx, columnarResolvedType, out typeNarrowedTarget)) {
+            return EmitTypeNarrowedConversion(columnarResolvedType, typeNarrowedTarget, out columnarResolvedType)
+        }
         narrowedElement := NarrowedNullableElement(idx, columnarResolvedType)
         if (narrowedElement == null) {
             return true
@@ -14405,6 +14382,212 @@ sealed class ColumnarIlEmitter {
         }
         _il.Emit(OpCodes.Throw)
         return true
+    }
+
+    // A BARE NAME FLOW HAS PROVED TO HOLD A NARROWER TYPE, AND THAT TYPE. `if value is string { ... }`
+    // types `value` as a `string` inside the branch — the analyzer's `x is T` narrowing — so the read
+    // has to produce one: the ordinary read is emitted as it always was and converted after it, the
+    // way the `Nullable<T>` unwrap above is. Only a read whose declared type is WIDER than the tested
+    // one changes: a reference type the target derives from or implements (`unbox.any`, which is
+    // `castclass` for a reference target and the unbox for a value one), or an anonymous union the
+    // target is an arm of (`As<T>`). Every other declared type keeps its own reading, which is the
+    // analyzer's "the more specific type wins" rule. When several tests narrowed the same name, the
+    // most specific one wins too, and tests with no single most specific answer narrow nothing.
+    private func TryGetTypeNarrowedTarget(idx: int, declaredType: Type, out target: Type?): bool {
+        target = null
+        if (_narrowedNonNull.Count == 0 || declaredType == null || idx < 0 || idx >= _nodes.Kinds.Length || _nodes.Kind(idx) != ColumnarExpressionNodeKind.IdentifierExpression || _nodes.ChildCount(idx) != 0) {
+            return false
+        }
+        name := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
+        candidates := new List<Type>()
+        for fact in _narrowedNonNull {
+            let factName: string = ""
+            let isNode: int = -1
+            if (!ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode) || factName != name) {
+                continue
+            }
+            let tested: System.Type? = null
+            if (TryResolveTypeTestTarget(isNode, declaredType, true, out tested) && tested != null && IsTypeNarrowing(declaredType, tested)) {
+                candidates.Add(tested)
+            }
+        }
+        if (candidates.Count == 0) {
+            return false
+        }
+        for candidate in candidates {
+            mostSpecific := true
+            for other in candidates {
+                if (!TypesEquivalent(candidate, other) && !IsTypeNarrowing(other, candidate)) {
+                    mostSpecific = false
+                    break
+                }
+            }
+            if (mostSpecific) {
+                target = candidate
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether reading a `declared` value as `tested` is a NARROWING the emitter can perform: the two
+    // differ, and every `tested` value is also a `declared` one.
+    private func IsTypeNarrowing(declared: Type, tested: Type): bool {
+        if (TypesEquivalent(declared, tested) || tested.IsByRef || tested.IsPointer || tested.IsGenericParameter) {
+            return false
+        }
+        if (ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(declared)) {
+            return CanUseAnonymousUnionConversion(tested, declared)
+        }
+        if (declared.IsValueType || declared.IsGenericParameter) {
+            return false
+        }
+        if (declared == typeof(object)) {
+            return true
+        }
+        return IsAssignableThroughBuilders(declared, tested)
+    }
+
+    // `declared.IsAssignableFrom(tested)` for types this compilation may still be building, where the
+    // reflection query is not available: the source type's declared base chain and interfaces.
+    private func IsAssignableThroughBuilders(declared: Type, tested: Type): bool {
+        if (!RuntimeTypeShapeFacts.ContainsBuilderBoundType(declared) && !RuntimeTypeShapeFacts.ContainsBuilderBoundType(tested)) {
+            return declared.IsAssignableFrom(tested)
+        }
+        current: Type? = tested
+        while (current != null) {
+            if (TypesEquivalent(current, declared)) {
+                return true
+            }
+            if (declared.IsInterface) {
+                for implemented in current.GetInterfaces() {
+                    if (TypesEquivalent(implemented, declared)) {
+                        return true
+                    }
+                }
+            }
+            current = current.BaseType
+        }
+        return false
+    }
+
+    // The read is on the stack at `declared`; leave it as `target`.
+    private func EmitTypeNarrowedConversion(declared: Type, target: Type, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        if (ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(declared)) {
+            let asMethod: System.Reflection.MethodInfo? = null
+            if (!TryGetAnonymousUnionGenericMethod(declared, "As", target, out asMethod)) {
+                return Decline("emit.narrowed-read.union-arm", "a type-narrowed read of an anonymous union has no arm accessor for the tested type", -1)
+            }
+            unionTemp := _il.DeclareLocal(declared)
+            _il.Emit(OpCodes.Stloc, unionTemp)
+            _il.Emit(OpCodes.Ldloca, unionTemp)
+            _il.Emit(OpCodes.Call, asMethod)
+            columnarResolvedType = target
+            return true
+        }
+        _il.Emit(OpCodes.Unbox_Any, target)
+        columnarResolvedType = target
+        return true
+    }
+
+    // WHETHER THE RECURSIVE EXPRESSION DOOR MAY OWN THIS SUBTREE. The door types a name from its
+    // declaration, so a subtree that reads a type-narrowed name — or that narrows one itself, in the
+    // right operand of `&&`/`||` or the arms of a conditional — would be typed against the WIDER
+    // declared type and refused, or bound to a member the analyzer did not choose. Such a subtree is
+    // emitted here, where every read passes through the narrowing in `EmitExpression`. A bare read of
+    // the name is still the door's: the conversion is appended after it either way.
+    private func SubtreeNeedsTypeNarrowing(idx: int): bool {
+        if (idx < 0 || idx >= _nodes.Kinds.Length || !BodyHasTypeTest()) {
+            return false
+        }
+        kind := _nodes.Kind(idx)
+        if (kind == ColumnarExpressionNodeKind.IdentifierExpression) {
+            return false
+        }
+        return SubtreeReadsTypeNarrowedName(idx)
+    }
+
+    private func SubtreeReadsTypeNarrowedName(idx: int): bool {
+        if (idx < 0 || idx >= _nodes.Kinds.Length) {
+            return false
+        }
+        kind := _nodes.Kind(idx)
+        if (kind == ColumnarExpressionNodeKind.IdentifierExpression && _nodes.ChildCount(idx) == 0) {
+            return HasTypeFactFor(ColumnarNodeTextFacts.Text(_nodes, _source, idx))
+        }
+        if (kind == ColumnarExpressionNodeKind.TernaryExpression && _nodes.ChildCount(idx) == 3 && ProvesTypeFact(Child(idx, 0))) {
+            return true
+        }
+        if (kind == ColumnarExpressionNodeKind.BinaryExpression && _nodes.ChildCount(idx) == 2) {
+            op := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
+            if ((op == "&&" || op == "||") && ProvesTypeFact(Child(idx, 0))) {
+                return true
+            }
+        }
+        for c := 0; c < _nodes.ChildCount(idx); c++ {
+            if (SubtreeReadsTypeNarrowedName(Child(idx, c))) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether any `is` expression exists in this body at all — no type fact can be proved without
+    // one, so the subtree walk above is skipped for every body that has none.
+    private func BodyHasTypeTest(): bool {
+        if (_bodyTypeTestScan < 0) {
+            _bodyTypeTestScan = 0
+            for n := 0; n < _nodes.Kinds.Length; n++ {
+                if (_nodes.Kind(n) == ColumnarExpressionNodeKind.IsExpression) {
+                    _bodyTypeTestScan = 1
+                    break
+                }
+            }
+        }
+        return _bodyTypeTestScan == 1
+    }
+
+    private static func TypeFactsOnly(facts: List<string>): List<string> {
+        typeFacts := new List<string>()
+        for fact in facts {
+            let factName: string = ""
+            let isNode: int = -1
+            if (ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode)) {
+                typeFacts.Add(fact)
+            }
+        }
+        return typeFacts
+    }
+
+    private func HasTypeFactFor(name: string): bool {
+        for fact in _narrowedNonNull {
+            let factName: string = ""
+            let isNode: int = -1
+            if (ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode) && factName == name) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func ProvesTypeFact(condition: int): bool {
+        split := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, condition)
+        for fact in split.Then {
+            let factName: string = ""
+            let isNode: int = -1
+            if (ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode)) {
+                return true
+            }
+        }
+        for fact in split.Else {
+            let factName: string = ""
+            let isNode: int = -1
+            if (ColumnarFlowNarrowingFacts.TryReadTypeFact(fact, out factName, out isNode)) {
+                return true
+            }
+        }
+        return false
     }
 
     // WHEN A READ IS OF A PATH FLOW HAS PROVED PRESENT, AND THE ELEMENT TYPE IT BECOMES. A bare name
@@ -14650,14 +14833,14 @@ sealed class ColumnarIlEmitter {
             return true
         }
         let nsharpOwned: bool = false
-        let legacyWholeSubtreePlanning: bool = false
+        let legacyWholeSubtreePlanning: bool = SubtreeNeedsTypeNarrowing(idx)
         // A MEMBER READ OFF A NAME FLOW HAS PROVED PRESENT IS NOT THE DOOR'S. The recursive expression
         // door resolves the receiver's binding from the raw maps, where the name still has the
         // `Nullable<T>` its declaration gave it, so `found.Line` on a narrowed `(Uri: string, Line: int)?`
         // reaches it as a member of `Nullable<…>` and no such member exists. The read belongs to the
         // arm below, which emits its receiver through THIS door's caller — where the unwrap lives — and
         // then reads the element off the tuple the unwrap produced.
-        if (!IsNarrowedNullableMemberRead(idx) && ColumnarRangeIndexPlanner.TryEmitFromFacts(
+        if (!IsNarrowedNullableMemberRead(idx) && !legacyWholeSubtreePlanning && ColumnarRangeIndexPlanner.TryEmitFromFacts(
             _nodes,
             _source,
             idx,
@@ -14814,6 +14997,10 @@ sealed class ColumnarIlEmitter {
             //
             // A `Nullable<T>` OPERAND IS LIFTED FIRST, for the same reason a lifted binary is: the
             // operand is not a value the unlifted opcodes below can read.
+            // A PREFIX STEP (`++x`, `--x`) is a storage write whose value is the stepped one.
+            if (IsStorageStepNode(idx)) {
+                return TryEmitStorageStep(idx, true, out columnarResolvedType)
+            }
             if (TryEmitLiftedNullableUnary(idx, out columnarResolvedType)) {
                 return true
             }
@@ -14835,6 +15022,17 @@ sealed class ColumnarIlEmitter {
                 return true
             }
             columnarSwitchValue3 := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
+            // UNARY NUMERIC PROMOTION (ECMA-334 §12.4.7.2) runs before the instruction: a `byte`,
+            // `short`, `char` or other narrow operand is already an extended i4 and simply IS an
+            // `int` here, and `-u` over a `uint` negates in `long`, because the negation of a `uint`
+            // does not fit one.
+            unaryPromoted := UnaryPromotedOperandType(columnarSwitchValue3, operandType)
+            if (unaryPromoted != null && unaryPromoted != operandType) {
+                if (!TryEmitNumericWidening(operandType, unaryPromoted)) {
+                    return false
+                }
+                operandType = unaryPromoted
+            }
             if columnarSwitchValue3 == "-" {
                 // negate — Neg works on i4/i8/r8/r4; result is the operand's numeric type. N# forbids ulong.
                 // IEEE double/float negation preserves signed zero; decimal uses op_UnaryNegation.
@@ -14867,7 +15065,7 @@ sealed class ColumnarIlEmitter {
                 // carried as its underlying integral value, so the SAME instruction answers for it
                 // and the result stays that enum — which is what the analyzer's `~Flags.A` rule
                 // already promised, and what the LIFTED `~` over a `Flags?` emits.
-                if (operandType != typeof(int) && operandType != typeof(long) && operandType != typeof(ulong) && !RuntimeTypeShapeFacts.IsEnumType(operandType)) {
+                if (operandType != typeof(int) && operandType != typeof(uint) && operandType != typeof(long) && operandType != typeof(ulong) && !RuntimeTypeShapeFacts.IsEnumType(operandType)) {
                     return false
                 }
                 _il.Emit(OpCodes.Not)
@@ -14906,8 +15104,14 @@ sealed class ColumnarIlEmitter {
                 shortBranchEmitter := _il
                 shortBranchOpcode := op == "&&" ? OpCodes.Brfalse : OpCodes.Brtrue
                 shortBranchEmitter.Emit(shortBranchOpcode, shortLabel)
+                // The right operand runs only where the left one decided the outcome is still open —
+                // TRUE for `&&`, FALSE for `||` — so it reads what that side of the left proved.
+                shortLeftSplit := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, Child(idx, 0))
+                shortRightNarrowed := PushNarrowedNames(op == "&&" ? shortLeftSplit.Then : shortLeftSplit.Else)
                 let shortRightType: System.Type? = null
-                if (!EmitExpression(Child(idx, 1), out shortRightType) || shortRightType != typeof(bool)) {
+                shortRightEmitted := EmitExpression(Child(idx, 1), out shortRightType)
+                PopNarrowedNames(shortRightNarrowed)
+                if (!shortRightEmitted || shortRightType != typeof(bool)) {
                     return false
                 }
                 _il.Emit(OpCodes.Br, endLabel)
@@ -15181,10 +15385,13 @@ sealed class ColumnarIlEmitter {
             if (TryEmitLiftedNullableBinary(idx, op, out columnarResolvedType)) {
                 return true
             }
-            if (TryEmitMixedNumericBinary(idx, op, out columnarResolvedType)) {
+            if (TryEmitPromotedNumericBinary(idx, op, out columnarResolvedType)) {
                 return true
             }
             if (TryEmitRuntimeUserDefinedBinary(idx, op, out columnarResolvedType)) {
+                return true
+            }
+            if (TryEmitStringValueConcat(idx, op, out columnarResolvedType)) {
                 return true
             }
 
@@ -15478,7 +15685,7 @@ sealed class ColumnarIlEmitter {
                     return EmitCapturedEnclosingThisCall(idx, enclosingMethod, out columnarResolvedType)
                 }
                 let ownStatic: NSharpLang.Compiler.Columnar.ColumnarStaticMethodDef = null
-                if (_enclosingType != null && TryFindStaticMethodOnChain(_enclosingType, name, _nodes.ChildCount(idx) - 1, out ownStatic)) {
+                if (_enclosingType != null && TrySelectStaticMethodOnChain(_enclosingType, name, idx, _nodes.ChildCount(idx) - 1, out ownStatic)) {
                     if (!legacyWholeSubtreePlanning && !ColumnarSourceDirectCallResolver.IsExcludedStaticDefinition(ownStatic)) {
                         return false
                     }
@@ -15887,6 +16094,10 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = typeof(JsonValueKind)
                 return true
             }
+            // #468: fixed on the tip (re-tested at cfa0e36a0, triage M-nameof-nested-bcl-type); this spelling
+            // waits only on the pinned seed and can be collapsed to
+            // `nameof(JsonElement.ArrayEnumerator.Current)` at the next reseed.
+            //
             // COMPILER: `nameof(JsonElement.ArrayEnumerator.Current)` is refused (NL303: the analyzer does not
             // resolve a member through a nested BCL type inside `nameof`), so the enumerators' member names
             // here and in the `MoveNext` arm are written as their literal names.
@@ -16042,6 +16253,17 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = anonymousPropertyType
                 return true
             }
+            // A UNION CASE'S PAYLOAD FIELD, read off a value typed as that case — the binding of
+            // `s is Shape.Circle c`, or a name narrowed to the case. The case type is no struct
+            // definition, so it is found through the union registry; a case of a generic union is
+            // read through its closed instantiation, the way a `match` arm's field binding reads it.
+            let payloadField: System.Reflection.FieldInfo? = null
+            let payloadFieldType: System.Type? = null
+            if (TryResolveUnionCasePayloadField(structReceiverType, member, out payloadField, out payloadFieldType)) {
+                _il.Emit(OpCodes.Ldfld, payloadField)
+                columnarResolvedType = payloadFieldType
+                return true
+            }
             fieldStruct := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, structReceiverType)
             if (fieldStruct == null) {
                 // A CLOSED user-generic receiver (`Box<int>`): resolve on the OPEN definition (own
@@ -16116,6 +16338,15 @@ sealed class ColumnarIlEmitter {
             }
             return false
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.IndexAccessExpression {
+            sourceIndexer := new ColumnarStorageTarget()
+            if (TryResolveSourceIndexer(idx, sourceIndexer)) {
+                if (!EmitStoragePrefix(sourceIndexer, true)) {
+                    return false
+                }
+                EmitStorageLoad(sourceIndexer)
+                columnarResolvedType = sourceIndexer.ValueType
+                return true
+            }
             // IndexAccess [object, index] — ordinary Int32 element READ over arrays, strings, and
             // collections. Every Index (`^`) and Range (`..`) read is owned by
             // ColumnarRangeIndexPlanner ahead of this switch.
@@ -16123,110 +16354,8 @@ sealed class ColumnarIlEmitter {
             if (!EmitExpression(Child(idx, 0), out indexedType)) {
                 return false
             }
-            indexNode := Child(idx, 1)
-            if (indexedType == typeof(string)) {
-                let stringIndexType: System.Type? = null
-                if (!EmitExpression(indexNode, out stringIndexType) || stringIndexType != typeof(int)) {
-                    return false
-                }
-                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, typeof(string).GetMethod("get_Chars", [typeof(int)]), "CLR method get_Chars")
-                columnarResolvedType = typeof(char)
-                return true
-            }
-            // A closed List<T>/Dictionary<K,V>/SortedDictionary<K,V> indexer READ — callvirt get_Item(int|K) -> T|V (the
-            // runtime throws ArgumentOutOfRangeException / KeyNotFoundException exactly as the
-            // pipeline's emit does — probe-pinned exception parity). The result type comes from the
-            // CLOSED arguments: a REBOUND get_Item reports the OPEN T/TValue as ReturnType
-            // (spike-proven) — propagating that would leak an open parameter into downstream typing.
-            if (IsSupportedReadableIndexedCollectionType(indexedType)) {
-                indexedDef := indexedType.GetGenericTypeDefinition()
-                idxParamType := indexedDef == typeof(List<int>).GetGenericTypeDefinition() ? typeof(int) : indexedType.GetGenericArguments()[0]
-                if (!EmitArg(idx, 1, idxParamType)) {
-                    return false
-                }
-                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(indexedType, indexedDef.GetMethod("get_Item"), "open member lookup: indexedDef.GetMethod(\"get_Item\")"), "CLR method get_Item")
-                columnarResolvedType = indexedDef == typeof(List<int>).GetGenericTypeDefinition() ? indexedType.GetGenericArguments()[0] : indexedType.GetGenericArguments()[1]
-                return true
-            }
-            if (indexedType.IsGenericType && !indexedType.IsGenericTypeDefinition && indexedType.GetGenericTypeDefinition() == typeof(IReadOnlyList<int>).GetGenericTypeDefinition()) {
-                if (!EmitArg(idx, 1, typeof(int))) {
-                    return false
-                }
-                itemGetter := ColumnarEmitReflectionFacts.RequiredGetter(typeof(IReadOnlyList<int>).GetGenericTypeDefinition().GetProperty("Item"), "IReadOnlyList<T>.Item")
-                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(indexedType, itemGetter), "closed generic CLR method")
-                columnarResolvedType = indexedType.GetGenericArguments()[0]
-                return true
-            }
-            if (indexedType == typeof(IList)) {
-                if (!EmitArg(idx, 1, typeof(int))) {
-                    return false
-                }
-                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ColumnarEmitReflectionFacts.RequiredGetter(typeof(IList).GetProperty("Item"), "IList.Item"), "CLR property getter Item")
-                columnarResolvedType = typeof(object)
-                return true
-            }
-            readOnlySpanRead := ColumnarReadOnlySpanElementRead.Resolve(indexedType)
-            if (readOnlySpanRead != null) {
-                spanTemp := _il.DeclareLocal(indexedType)
-                _il.Emit(OpCodes.Stloc, spanTemp)
-                _il.Emit(OpCodes.Ldloca, spanTemp)
-                let spanIndexType: System.Type? = null
-                if (!EmitExpression(Child(idx, 1), out spanIndexType) || spanIndexType != typeof(int)) {
-                    return false
-                }
-                _il.Emit(OpCodes.Ldc_I4_1)
-                _il.Emit(OpCodes.Call, readOnlySpanRead.SliceMethod)
-                _il.Emit(OpCodes.Call, readOnlySpanRead.AsBytesMethod)
-                _il.Emit(OpCodes.Call, readOnlySpanRead.ReadMethod)
-                columnarResolvedType = readOnlySpanRead.ElementType
-                return true
-            }
-            if (ColumnarTypeOfPlanner.IsSupportedSpanType(indexedType)) {
-                spanElementType := indexedType.GetGenericArguments()[0]
-                itemGetter := ResolveSpanLikeItemGetter(indexedType)
-                if (itemGetter == null || !ColumnarTypeOfPlanner.IsSupportedElementType(spanElementType)) {
-                    return false
-                }
-                spanTemp := _il.DeclareLocal(indexedType)
-                _il.Emit(OpCodes.Stloc, spanTemp)
-                let spanIndexType: System.Type? = null
-                if (!EmitExpression(Child(idx, 1), out spanIndexType) || spanIndexType != typeof(int)) {
-                    return false
-                }
-                spanIndexTemp := _il.DeclareLocal(typeof(int))
-                _il.Emit(OpCodes.Stloc, spanIndexTemp)
-                _il.Emit(OpCodes.Ldloca, spanTemp)
-                _il.Emit(OpCodes.Ldloc, spanIndexTemp)
-                _il.Emit(OpCodes.Call, itemGetter)
-                EmitLoadByRefElement(spanElementType)
-                columnarResolvedType = spanElementType
-                return true
-            }
-            if (TryEmitRuntimeIndexerRead(idx, indexedType, out columnarResolvedType)) {
-                return true
-            }
-            if (!ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(indexedType)) {
-                return false
-            }
-            let arrayIndexType: System.Type? = null
-            if (!EmitExpression(indexNode, out arrayIndexType)) {
-                return false
-            }
-            elementType := ColumnarEmitReflectionFacts.RequiredElementType(indexedType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
-            if (arrayIndexType != typeof(int)) {
-                return false
-            }
-            if (!elementType.IsGenericParameter) {
-                elementTypeBuilder := elementType as TypeBuilder
-                if (elementTypeBuilder == null && elementType.IsValueType && !ColumnarTypeOfPlanner.IsSupportedType(elementType)) {
-                    return false
-                }
-            }
-            // other element types arrive with their type slices.
-
-            EmitArrayElementLoad(elementType)
-            columnarResolvedType = elementType
-            return true
+            let elementIsAddress: bool = false
+            return EmitIndexedElement(idx, indexedType, false, out columnarResolvedType, out elementIsAddress)
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.NewExpression {
             // New [type, args...] — `new T[](size)` array allocation, OR `new string(char[], int, int)`
             // (the String(char[],int,int) constructor). child[0] is a TYPE subtree (2 = Array, 0 = Simple).
@@ -16663,6 +16792,25 @@ sealed class ColumnarIlEmitter {
             let targetType: System.Type? = null
             if (!WellKnownTypeCatalog.TryResolveBuiltinType(castTargetName, out targetType) && !TryResolveBodyType(castTargetName, out targetType)) {
                 return false
+            }
+            // `(T?)null` / `(T)default`: the operand has no type of its own, so the cast IS its target
+            // type, exactly as C# reads it. It is the typeless literal written AS that type.
+            castOperandNode := UnwrapParenthesizedNode(Child(idx, 1))
+            castOperandKind := _nodes.Kind(castOperandNode)
+            if (castOperandKind == ColumnarExpressionNodeKind.NullLiteralExpression || castOperandKind == ColumnarExpressionNodeKind.DefaultExpression) {
+                if (castOperandKind == ColumnarExpressionNodeKind.NullLiteralExpression && targetType.IsGenericParameter && !IsNullAdoptingReferenceType(targetType)) {
+                    return false
+                }
+                let typelessCastType: System.Type? = null
+                if (ColumnarTypeOfPlanner.IsSupportedNullable(targetType)) {
+                    if (!TryEmitValueAsNullable(castOperandNode, targetType, out typelessCastType)) {
+                        return false
+                    }
+                } else if (!TryEmitZeroLiteralAsType(castOperandNode, targetType, out typelessCastType)) {
+                    return false
+                }
+                columnarResolvedType = targetType
+                return true
             }
             let sourceType: System.Type? = null
             if (!EmitExpression(Child(idx, 1), out sourceType)) {
@@ -17198,14 +17346,13 @@ sealed class ColumnarIlEmitter {
             columnarResolvedType = withPlan.ResultType
             return true
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.PostfixUnary {
-            // PostfixUnary [target] — `n++` / `n--` in EXPRESSION position: N# post-semantics, the
-            // value is the PRE-step value. Supported int/long/ulong locals, parameters, and captured
-            // StrongBox values share the same step logic; double/float `++` silently no-ops in the
-            // pipeline (known defect), so columnar declines those rather than diverging.
-            if (!TryEmitPostfixUnary(idx, true, out columnarResolvedType)) {
-                return false
-            }
-            return true
+            // PostfixUnary [target] — `n++` / `n--` in EXPRESSION position: the value is the PRE-step
+            // value, on any assignable storage the step resolver reaches.
+            return TryEmitStorageStep(idx, true, out columnarResolvedType)
+        } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.AssignmentExpression {
+            // An assignment USED AS A VALUE (`return cache ??= Load()`, `total += x` as an argument):
+            // the stored value — or for `??=`, the value the storage ends up holding — is the result.
+            return TryEmitStorageAssignment(idx, true, out columnarResolvedType)
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.NullGuardExpression {
             return TryEmitNullGuard(idx, out columnarResolvedType)
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.IsExpression || columnarSwitchValue2 == ColumnarExpressionNodeKind.AsExpression {
@@ -17397,6 +17544,10 @@ sealed class ColumnarIlEmitter {
                 }
             }
 
+            // Each arm reads the TYPE its side of the condition proved, as an `if`'s branches do. The
+            // presence facts stay out: unwrapping one arm's `Nullable<T>` and not the other's would
+            // change the type the two arms join at.
+            ternarySplit := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, Child(idx, 0))
             if (!EmitCondition(Child(idx, 0))) {
                 return false
             }
@@ -17408,7 +17559,10 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Ldnull)
                 ternaryThenType = ternaryNullArmType
             } else {
-                if (!EmitExpression(ternaryThenNode, out ternaryThenType)) {
+                ternaryThenNarrowed := PushNarrowedNames(TypeFactsOnly(ternarySplit.Then))
+                ternaryThenEmitted := EmitExpression(ternaryThenNode, out ternaryThenType)
+                PopNarrowedNames(ternaryThenNarrowed)
+                if (!ternaryThenEmitted) {
                     return false
                 }
             }
@@ -17424,7 +17578,10 @@ sealed class ColumnarIlEmitter {
                 return true
             }
             let ternaryElseType: System.Type? = null
-            if (!EmitExpression(ternaryElseNode, out ternaryElseType) || !TypesEquivalent(ternaryThenType, ternaryElseType)) {
+            ternaryElseNarrowed := PushNarrowedNames(TypeFactsOnly(ternarySplit.Else))
+            ternaryElseEmitted := EmitExpression(ternaryElseNode, out ternaryElseType)
+            PopNarrowedNames(ternaryElseNarrowed)
+            if (!ternaryElseEmitted || !TypesEquivalent(ternaryThenType, ternaryElseType)) {
                 return false
             }
             _il.MarkLabel(ternaryEnd)
@@ -17443,6 +17600,14 @@ sealed class ColumnarIlEmitter {
                 return false
             }
             caseCount := (childCount - 1) / 2
+            // The storage type an assignment-shaped position offered THIS match (see
+            // EmitMatchForStorage). It is taken here so no nested expression sees it.
+            let matchStorageType: System.Type? = null
+            if (_matchStorageNode == idx) {
+                matchStorageType = _matchStorageType
+            }
+            _matchStorageType = null
+            _matchStorageNode = -1
 
             let matchValueType: System.Type? = null
             if (!EmitExpression(Child(idx, 0), out matchValueType) || !IsSupportedMatchValueType(matchValueType)) {
@@ -17491,7 +17656,7 @@ sealed class ColumnarIlEmitter {
                         // a `when`-guarded arm does not contribute to coverage.
                         continue
                     }
-                    if (_nodes.Kind(rawP) == ColumnarExpressionNodeKind.IdentifierExpression) {
+                    if (IsCatchAllPatternName(rawP)) {
                         // `_` discard or an unguarded binding -> a catch-all.
                         hasCatchAll = true
                     } else {
@@ -17530,7 +17695,7 @@ sealed class ColumnarIlEmitter {
                         // a `when`-guarded arm does not contribute to coverage.
                         continue
                     }
-                    if (_nodes.Kind(rawP) == ColumnarExpressionNodeKind.IdentifierExpression) {
+                    if (IsCatchAllPatternName(rawP)) {
                         // `_` discard or an unguarded binding -> a catch-all.
                         hasCatchAll = true
                     } else {
@@ -17582,7 +17747,7 @@ sealed class ColumnarIlEmitter {
                         // a `when`-guarded arm does not contribute to coverage.
                         continue
                     }
-                    if (_nodes.Kind(rawP) == ColumnarExpressionNodeKind.IdentifierExpression) {
+                    if (IsCatchAllPatternName(rawP)) {
                         // `_` discard or an unguarded binding -> a catch-all.
                         hasCatchAll = true
                         continue
@@ -17609,6 +17774,7 @@ sealed class ColumnarIlEmitter {
 
             matchEnd := _il.DefineLabel()
             matchResultType: Type? = null
+            matchHasNullArm := false
             for c := 0; c < caseCount; c++ {
                 rawPattern := Child(idx, 1 + (2 * c))
                 resultNode := Child(idx, 2 + (2 * c))
@@ -17632,18 +17798,32 @@ sealed class ColumnarIlEmitter {
                     guardNode = -1
                 }
 
-                if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.IdentifierExpression) {
-                    // top-level identifier: `_` discard or a binding -> always matches.
+                if (IsCatchAllPatternName(patternNode)) {
+                    // top-level identifier: `_` discard or a binding -> always matches, except that a
+                    // binding over a `Nullable<T>` holds the VALUE: it binds a `T` (the analyzer's
+                    // nullable-scrutinee rule), so it matches only a present one.
                     patName := ColumnarNodeTextFacts.Text(_nodes, _source, patternNode)
                     if (patName != "_") {
                         if (ColumnarClosureBindingPlanner.IsVisibleBindingName(patName, _locals, _paramOrdinals, _liftedLocals, _boxedCaptures, _enclosingBindingNames)) {
                             return false
                         }
                         // a binding that shadows (own OR enclosing, NL316) is not modelled.
-                        bindLocal := _il.DeclareLocal(matchValueType)
-                        _il.Emit(OpCodes.Ldloc, matchLocal)
-                        _il.Emit(OpCodes.Stloc, bindLocal)
-                        _locals[patName] = bindLocal
+                        if (ColumnarTypeOfPlanner.IsSupportedNullable(matchValueType)) {
+                            presentValueType := matchValueType.GetGenericArguments()[0]
+                            _il.Emit(OpCodes.Ldloca, matchLocal)
+                            _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "HasValue"))
+                            _il.Emit(OpCodes.Brfalse, nextCase)
+                            presentLocal := _il.DeclareLocal(presentValueType)
+                            _il.Emit(OpCodes.Ldloca, matchLocal)
+                            _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "Value"))
+                            _il.Emit(OpCodes.Stloc, presentLocal)
+                            _locals[patName] = presentLocal
+                        } else {
+                            bindLocal := _il.DeclareLocal(matchValueType)
+                            _il.Emit(OpCodes.Ldloc, matchLocal)
+                            _il.Emit(OpCodes.Stloc, bindLocal)
+                            _locals[patName] = bindLocal
+                        }
                     }
                 } else {
                     // Always matches -> fall through to the guard / result.
@@ -17676,10 +17856,11 @@ sealed class ColumnarIlEmitter {
                                 }
                                 _il.MarkLabel(armBody)
                             } else {
-                                if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.ObjectPattern) {
-                                    // object/property pattern `{ Field, Field: pat }`.
+                                if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.ObjectPattern || _nodes.Kind(patternNode) == ColumnarExpressionNodeKind.TupleExpression) {
+                                    // object/property pattern `{ Field, Field: pat }`, or a positional
+                                    // pattern `(p0, p1, ...)` over a tuple.
                                     armBody := _il.DefineLabel()
-                                    if (!EmitObjectPattern(patternNode, matchValueType, matchLocal, armBody, nextCase)) {
+                                    if (!EmitNestedPattern(patternNode, matchValueType, matchLocal, armBody, nextCase)) {
                                         return false
                                     }
                                     _il.MarkLabel(armBody)
@@ -17710,16 +17891,24 @@ sealed class ColumnarIlEmitter {
                     _il.Emit(OpCodes.Brfalse, nextCase)
                 }
 
-                let armResultType: System.Type? = null
-                if (!EmitExpression(resultNode, out armResultType)) {
-                    return false
-                }
-                if (matchResultType == null) {
-                    matchResultType = armResultType
+                // A `null` RESULT HAS NO TYPE OF ITS OWN: it takes the type the other arms agree on, as
+                // a C# switch expression's null arm does. It loads as the null reference and the arms
+                // are checked once all are emitted: the agreed type must be a reference type.
+                if (_nodes.Kind(UnwrapParenthesizedNode(resultNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+                    _il.Emit(OpCodes.Ldnull)
+                    matchHasNullArm = true
                 } else {
-                    if (!TypesEquivalent(armResultType, matchResultType)) {
-                        // every arm's result must share the match's type.
+                    let armResultType: System.Type? = null
+                    if (!EmitExpression(resultNode, out armResultType)) {
                         return false
+                    }
+                    if (matchResultType == null) {
+                        matchResultType = armResultType
+                    } else {
+                        if (!TypesEquivalent(armResultType, matchResultType)) {
+                            // every arm's result must share the match's type.
+                            return false
+                        }
                     }
                 }
                 _il.Emit(OpCodes.Br, matchEnd)
@@ -17739,6 +17928,15 @@ sealed class ColumnarIlEmitter {
             ColumnarEmitReflectionFacts.EmitConstructor(_il, OpCodes.Newobj, typeof(InvalidOperationException).GetConstructor([typeof(string)]), "required CLR constructor with the emitted signature")
             _il.Emit(OpCodes.Throw)
             _il.MarkLabel(matchEnd)
+            if (matchHasNullArm && matchResultType == null) {
+                // Every arm is `null`: the match has no type of its own, so it takes the storage type
+                // the position offered it, exactly as a lone `null` does.
+                matchResultType = matchStorageType
+            }
+            if (matchHasNullArm && (matchResultType == null || !IsNullAdoptingReferenceType(matchResultType))) {
+                // no storage type was offered, or `null` is not known to be a value of the agreed type.
+                return false
+            }
             columnarResolvedType = matchResultType
             return true
         } else if columnarSwitchValue2 == ColumnarExpressionNodeKind.AnonymousObjectInitializer {
@@ -17861,8 +18059,14 @@ sealed class ColumnarIlEmitter {
     // an arm, so an identifier inside a combinator declines (returns false) and required columnar emission rejects
     // the program. A `false` return discards the entire emitted assembly, so a partially-emitted test is harmless.
     private func EmitNestedPattern(patternNode: int, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
-        if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.IdentifierExpression) {
+        if (IsCatchAllPatternName(patternNode)) {
             return EmitPatternBinding(ColumnarNodeTextFacts.Text(_nodes, _source, patternNode), matchValueType, matchLocal, successLabel)
+        }
+        if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.TupleExpression) {
+            return EmitPositionalPattern(patternNode, matchValueType, matchLocal, successLabel, failLabel)
+        }
+        if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.TypeBindingPattern) {
+            return EmitTypeBindingPattern(patternNode, matchValueType, matchLocal, successLabel, failLabel)
         }
         if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.SlicePattern) {
             return false
@@ -18332,18 +18536,54 @@ sealed class ColumnarIlEmitter {
         } else {
             // not a registered enum constant or union case -> decline.
 
-            // literal pattern (kinds 0-4) -> equality test; any other primary (null/paren/call/index/…) declines.
+            // `null` -> the absence test: a null reference, or a `Nullable<T>` with no value.
+            if (_nodes.Kind(patternNode) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+                if (ColumnarTypeOfPlanner.IsSupportedNullable(matchValueType)) {
+                    _il.Emit(OpCodes.Ldloca, matchLocal)
+                    _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "HasValue"))
+                    _il.Emit(OpCodes.Brfalse, successLabel)
+                    _il.Emit(OpCodes.Br, failLabel)
+                    return true
+                }
+                if (matchValueType.IsValueType || matchValueType.IsGenericParameter) {
+                    return false
+                }
+                _il.Emit(OpCodes.Ldloc, matchLocal)
+                _il.Emit(OpCodes.Brfalse, successLabel)
+                _il.Emit(OpCodes.Br, failLabel)
+                return true
+            }
+
+            // A bare TYPE name -> a type test that binds nothing, safe under `and`/`or`/`not`.
+            let namedType: System.Type? = null
+            if (TryResolveTypeNamePattern(patternNode, out namedType)) {
+                return EmitTypeTestPattern(namedType, "_", matchValueType, matchLocal, successLabel, failLabel)
+            }
+
             if (!ColumnarPatternFacts.IsLiteralPatternKind(_nodes.Kind(patternNode))) {
                 return false
             }
-            _il.Emit(OpCodes.Ldloc, matchLocal)
+            literalTargetType := matchValueType
+            if (ColumnarTypeOfPlanner.IsSupportedNullable(matchValueType)) {
+                literalTargetType = matchValueType.GetGenericArguments()[0]
+                _il.Emit(OpCodes.Ldloca, matchLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "HasValue"))
+                _il.Emit(OpCodes.Brfalse, failLabel)
+                _il.Emit(OpCodes.Ldloca, matchLocal)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "Value"))
+            } else {
+                _il.Emit(OpCodes.Ldloc, matchLocal)
+            }
             let patType: System.Type? = null
-            if (!EmitExpression(patternNode, out patType) || patType != matchValueType) {
+            if (!EmitExpression(patternNode, out patType) || !TypesEquivalent(patType, literalTargetType)) {
                 return false
             }
-            if (matchValueType == typeof(string)) {
+            if (literalTargetType == typeof(string)) {
                 ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(string).GetMethod("op_Equality", [typeof(string), typeof(string)]), "CLR method op_Equality")
             } else {
+                if (!literalTargetType.IsPrimitive && !RuntimeTypeShapeFacts.IsEnumType(literalTargetType)) {
+                    return false
+                }
                 _il.Emit(OpCodes.Ceq)
             }
             _il.Emit(OpCodes.Brtrue, successLabel)
@@ -18628,7 +18868,17 @@ sealed class ColumnarIlEmitter {
         if (!TryResolveTypeBindingPattern(patternNode, out targetType, out bindName)) {
             return false
         }
+        return EmitTypeTestPattern(targetType, bindName, matchValueType, matchLocal, successLabel, failLabel)
+    }
 
+    // A TYPE PATTERN — `T name`, `T _`, or a bare `T` (bindName "_") — over any scrutinee, in the
+    // one lowering C# uses for `is T`: the value (boxed first when it is a value type, which is what
+    // makes `int` testable on an `object` and `object` testable on an `int`) is `isinst`-tested, and
+    // on a match converted with `unbox.any`, which unwraps a boxed value type and is `castclass` for a
+    // reference one. A scrutinee already of the tested type only needs its null check, and a
+    // `Nullable<T>` tested for its own `T` is its `HasValue`. A `Nullable<T>` TARGET is not a type
+    // test C# allows, and a value-struct union's tag has no reference identity, so both decline.
+    private func EmitTypeTestPattern(targetType: Type, bindName: string, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
         if (TypesEquivalent(matchValueType, targetType)) {
             if (!targetType.IsValueType) {
                 _il.Emit(OpCodes.Ldloc, matchLocal)
@@ -18637,21 +18887,111 @@ sealed class ColumnarIlEmitter {
             return EmitPatternBinding(bindName, targetType, matchLocal, successLabel)
         }
 
-        if (!targetType.IsValueType && !matchValueType.IsValueType) {
-            typedLocal := _il.DeclareLocal(targetType)
-            typeOk := _il.DefineLabel()
-            _il.Emit(OpCodes.Ldloc, matchLocal)
-            _il.Emit(OpCodes.Isinst, targetType)
-            _il.Emit(OpCodes.Dup)
-            _il.Emit(OpCodes.Brtrue, typeOk)
-            _il.Emit(OpCodes.Pop)
-            _il.Emit(OpCodes.Br, failLabel)
-            _il.MarkLabel(typeOk)
-            _il.Emit(OpCodes.Stloc, typedLocal)
-            return EmitPatternBinding(bindName, targetType, typedLocal, successLabel)
+        if (ColumnarTypeOfPlanner.IsSupportedNullable(targetType) || IsValueStructUnionType(matchValueType) || IsValueStructUnionType(targetType) || !IsSupportedTypeTestTarget(targetType, true)) {
+            return false
         }
 
-        return false
+        if (ColumnarTypeOfPlanner.IsSupportedNullable(matchValueType) && TypesEquivalent(matchValueType.GetGenericArguments()[0], targetType)) {
+            presentLocal := _il.DeclareLocal(targetType)
+            _il.Emit(OpCodes.Ldloca, matchLocal)
+            _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "HasValue"))
+            _il.Emit(OpCodes.Brfalse, failLabel)
+            _il.Emit(OpCodes.Ldloca, matchLocal)
+            _il.Emit(OpCodes.Call, ResolveNullableGetter(matchValueType, "Value"))
+            _il.Emit(OpCodes.Stloc, presentLocal)
+            return EmitPatternBinding(bindName, targetType, presentLocal, successLabel)
+        }
+
+        typedLocal := _il.DeclareLocal(targetType)
+        typeOk := _il.DefineLabel()
+        _il.Emit(OpCodes.Ldloc, matchLocal)
+        if (matchValueType.IsValueType || matchValueType.IsGenericParameter) {
+            _il.Emit(OpCodes.Box, matchValueType)
+        }
+        _il.Emit(OpCodes.Isinst, targetType)
+        _il.Emit(OpCodes.Dup)
+        _il.Emit(OpCodes.Brtrue, typeOk)
+        _il.Emit(OpCodes.Pop)
+        _il.Emit(OpCodes.Br, failLabel)
+        _il.MarkLabel(typeOk)
+        _il.Emit(OpCodes.Unbox_Any, targetType)
+        _il.Emit(OpCodes.Stloc, typedLocal)
+        return EmitPatternBinding(bindName, targetType, typedLocal, successLabel)
+    }
+
+    // A positional pattern `(p0, p1, ...)` over a `ValueTuple` of the same arity: each element is
+    // read into a temporary and tested against its own pattern, left to right, so the first element
+    // that fails sends the arm to `failLabel` and every element binding is live on success.
+    private func EmitPositionalPattern(patternNode: int, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
+        if (!ColumnarTypeOfPlanner.IsSupportedValueTuple(matchValueType)) {
+            return false
+        }
+        elementTypes := matchValueType.GetGenericArguments()
+        arity := _nodes.ChildCount(patternNode)
+        if (arity != elementTypes.Length || arity < 2 || arity > 7) {
+            return false
+        }
+        openTuple := matchValueType.GetGenericTypeDefinition()
+        for i := 0; i < arity; i++ {
+            elementPattern := Child(patternNode, i)
+            if (_nodes.Kind(elementPattern) == ColumnarExpressionNodeKind.NamedTupleElement) {
+                return false
+            }
+            itemName := "Item" + (i + 1).ToString()
+            let itemField: System.Reflection.FieldInfo? = null
+            if (RuntimeTypeShapeFacts.ContainsBuilderBoundType(matchValueType)) {
+                openItem := openTuple.GetField(itemName)
+                if (openItem == null) {
+                    return false
+                }
+                itemField = TypeBuilder.GetField(matchValueType, openItem)
+            } else {
+                itemField = matchValueType.GetField(itemName)
+            }
+            if (itemField == null) {
+                return false
+            }
+            elementLocal := _il.DeclareLocal(elementTypes[i])
+            _il.Emit(OpCodes.Ldloc, matchLocal)
+            _il.Emit(OpCodes.Ldfld, itemField)
+            _il.Emit(OpCodes.Stloc, elementLocal)
+            nextElement := _il.DefineLabel()
+            if (!EmitNestedPattern(elementPattern, elementTypes[i], elementLocal, nextElement, failLabel)) {
+                return false
+            }
+            _il.MarkLabel(nextElement)
+        }
+        _il.Emit(OpCodes.Br, successLabel)
+        return true
+    }
+
+    // A PATTERN NAME THAT MATCHES EVERYTHING: `_`, or a plain name that binds the value. A name that
+    // names a TYPE is a type pattern instead (`int => ...`, `Square => ...`) — the analyzer reads it
+    // the same way — so it is neither a binding nor a catch-all.
+    private func IsCatchAllPatternName(patternNode: int): bool {
+        if (_nodes.Kind(patternNode) != ColumnarExpressionNodeKind.IdentifierExpression || _nodes.ChildCount(patternNode) != 0) {
+            return false
+        }
+        let namedType: System.Type? = null
+        return !TryResolveTypeNamePattern(patternNode, out namedType)
+    }
+
+    // The type a bare pattern name names, when it names one.
+    private func TryResolveTypeNamePattern(patternNode: int, out namedType: Type?): bool {
+        namedType = null
+        if (_nodes.Kind(patternNode) != ColumnarExpressionNodeKind.IdentifierExpression || _nodes.ChildCount(patternNode) != 0) {
+            return false
+        }
+        name := ColumnarNodeTextFacts.Text(_nodes, _source, patternNode)
+        if (name.Length == 0 || name == "_") {
+            return false
+        }
+        let resolved: System.Type? = null
+        if (!TryResolveBodyType(name, out resolved) || resolved == null) {
+            return false
+        }
+        namedType = resolved
+        return true
     }
 
     private func EmitAnonymousUnionTypeBindingPattern(patternNode: int, matchValueType: Type, matchLocal: LocalBuilder, successLabel: Label, failLabel: Label): bool {
@@ -18712,12 +19052,13 @@ sealed class ColumnarIlEmitter {
 
     // Types a `match` value may be tested against in the modelled pattern set: the scalars (Ceq equality), string
     // (op_Equality), a user-defined enum (its underlying-int Ceq, via the MemberAccess pattern case), and a
-    // user-defined UNION base (isinst per union-case pattern). Records/etc. are not modelled, so a match over them
-    // declines to the N# backend path. (Instance — the union base is identified by the union registry.)
+    // user-defined UNION base (isinst per union-case pattern), any supported reference type such as `object`
+    // (type, null and property patterns), a supported Nullable<T> (null and type-binding arms), and a ValueTuple
+    // (positional patterns). (Instance — the union base is identified by the union registry.)
     private func IsSupportedMatchValueType(t: Type): bool {
         let columnarDiscard69: NSharpLang.Compiler.Columnar.ColumnarUnionDef = null
         let columnarDiscard70: System.Type[] = null
-        return t == typeof(int) || t == typeof(long) || t == typeof(ulong) || t == typeof(char) || t == typeof(bool) || t == typeof(double) || t == typeof(float) || t == typeof(string) || (ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(t) && ColumnarTypeOfPlanner.IsSupportedElementType(ColumnarEmitReflectionFacts.RequiredElementType(t.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape"))) || RuntimeTypeShapeFacts.IsEnumType(t) || t is TypeBuilder || ColumnarTypeOfPlanner.IsClosedSourceGeneric(t) || ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(t) || TryGetUnionDefForMatchValue(t, out columnarDiscard69, out columnarDiscard70)
+        return t == typeof(int) || t == typeof(long) || t == typeof(ulong) || t == typeof(char) || t == typeof(bool) || t == typeof(double) || t == typeof(float) || t == typeof(string) || (ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(t) && ColumnarTypeOfPlanner.IsSupportedElementType(ColumnarEmitReflectionFacts.RequiredElementType(t.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape"))) || RuntimeTypeShapeFacts.IsEnumType(t) || t is TypeBuilder || ColumnarTypeOfPlanner.IsClosedSourceGeneric(t) || ColumnarTypeOfPlanner.IsSupportedAnonymousUnionType(t) || TryGetUnionDefForMatchValue(t, out columnarDiscard69, out columnarDiscard70) || (!t.IsValueType && !t.IsGenericParameter && ColumnarTypeOfPlanner.IsSupportedType(t)) || ColumnarTypeOfPlanner.IsSupportedNullable(t) || ColumnarTypeOfPlanner.IsSupportedValueTuple(t)
     }
 
     // True when `type` is the struct of a value-struct (payload-free tag) union. Used to decline `is`/`as` whose
@@ -18818,6 +19159,41 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
+    // The payload field `member` of the union case `caseType` names (open, or closed over a generic
+    // union's arguments), and the field's type at that instantiation.
+    private func TryResolveUnionCasePayloadField(caseType: Type, member: string, out field: FieldInfo, out fieldType: Type): bool {
+        field = null
+        fieldType = null
+        if (caseType == null || caseType.IsValueType) {
+            return false
+        }
+        closed := ColumnarTypeOfPlanner.IsClosedSourceGeneric(caseType)
+        definition := closed ? caseType.GetGenericTypeDefinition() : caseType
+        for unionDef in _unionRegistry.Values {
+            for caseEntry in unionDef.Cases {
+                caseDef := caseEntry.Value
+                caseDefinitionType: Type = caseDef.CaseType
+                if (!Object.ReferenceEquals(caseDefinitionType, definition)) {
+                    continue
+                }
+                let openField: System.Reflection.Emit.FieldBuilder? = null
+                if (caseDef.IsValueStruct || !caseDef.Fields.TryGetValue(member, out openField)) {
+                    return false
+                }
+                if (!closed) {
+                    field = openField
+                    fieldType = openField.FieldType
+                    return true
+                }
+                caseArguments := caseType.GetGenericArguments()
+                field = TypeBuilder.GetField(caseType, openField)
+                fieldType = ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(openField.FieldType, caseArguments)
+                return true
+            }
+        }
+        return false
+    }
+
     // Resolves a match VALUE type to its union def: the OPEN base TypeBuilder (a non-generic union's
     // scrutinee) or a CLOSED instantiation of a generic union's base (`Opt<int>`), yielding the
     // instantiation's type arguments (empty when non-generic) for closing case types and field bindings.
@@ -18910,6 +19286,125 @@ sealed class ColumnarIlEmitter {
         }
     }
     // !(a < b)
+
+    // THE ELEMENT OF AN INDEXED VALUE whose object is already on the stack: the indexer read every
+    // `obj[index]` takes, for strings, admitted collections, spans, runtime indexers and sz-arrays.
+    // With `elementAddress`, a value-type sz-array element is not loaded but ADDRESSED (`ldelema`),
+    // which is the element's own storage -- what a struct method called on it takes as `this`
+    // (#295) -- and `isAddress` says which was left. Every other shape leaves its value.
+    private func EmitIndexedElement(idx: int, indexedType: Type, elementAddress: bool, out resolvedType: Type, out isAddress: bool): bool {
+        resolvedType = null
+        isAddress = false
+        indexNode := Child(idx, 1)
+        if (indexedType == typeof(string)) {
+            let stringIndexType: System.Type? = null
+            if (!EmitExpression(indexNode, out stringIndexType) || stringIndexType != typeof(int)) {
+                return false
+            }
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, typeof(string).GetMethod("get_Chars", [typeof(int)]), "CLR method get_Chars")
+            resolvedType = typeof(char)
+            return true
+        }
+        // A closed List<T>/Dictionary<K,V>/SortedDictionary<K,V> indexer READ — callvirt get_Item(int|K) -> T|V (the
+        // runtime throws ArgumentOutOfRangeException / KeyNotFoundException exactly as the
+        // pipeline's emit does — probe-pinned exception parity). The result type comes from the
+        // CLOSED arguments: a REBOUND get_Item reports the OPEN T/TValue as ReturnType
+        // (spike-proven) — propagating that would leak an open parameter into downstream typing.
+        if (IsSupportedReadableIndexedCollectionType(indexedType)) {
+            indexedDef := indexedType.GetGenericTypeDefinition()
+            idxParamType := indexedDef == typeof(List<int>).GetGenericTypeDefinition() ? typeof(int) : indexedType.GetGenericArguments()[0]
+            if (!EmitArg(idx, 1, idxParamType)) {
+                return false
+            }
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(indexedType, indexedDef.GetMethod("get_Item"), "open member lookup: indexedDef.GetMethod(\"get_Item\")"), "CLR method get_Item")
+            resolvedType = indexedDef == typeof(List<int>).GetGenericTypeDefinition() ? indexedType.GetGenericArguments()[0] : indexedType.GetGenericArguments()[1]
+            return true
+        }
+        if (indexedType.IsGenericType && !indexedType.IsGenericTypeDefinition && indexedType.GetGenericTypeDefinition() == typeof(IReadOnlyList<int>).GetGenericTypeDefinition()) {
+            if (!EmitArg(idx, 1, typeof(int))) {
+                return false
+            }
+            itemGetter := ColumnarEmitReflectionFacts.RequiredGetter(typeof(IReadOnlyList<int>).GetGenericTypeDefinition().GetProperty("Item"), "IReadOnlyList<T>.Item")
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ResolveClosedGenericMethod(indexedType, itemGetter), "closed generic CLR method")
+            resolvedType = indexedType.GetGenericArguments()[0]
+            return true
+        }
+        if (indexedType == typeof(IList)) {
+            if (!EmitArg(idx, 1, typeof(int))) {
+                return false
+            }
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Callvirt, ColumnarEmitReflectionFacts.RequiredGetter(typeof(IList).GetProperty("Item"), "IList.Item"), "CLR property getter Item")
+            resolvedType = typeof(object)
+            return true
+        }
+        readOnlySpanRead := ColumnarReadOnlySpanElementRead.Resolve(indexedType)
+        if (readOnlySpanRead != null) {
+            spanTemp := _il.DeclareLocal(indexedType)
+            _il.Emit(OpCodes.Stloc, spanTemp)
+            _il.Emit(OpCodes.Ldloca, spanTemp)
+            let spanIndexType: System.Type? = null
+            if (!EmitExpression(Child(idx, 1), out spanIndexType) || spanIndexType != typeof(int)) {
+                return false
+            }
+            _il.Emit(OpCodes.Ldc_I4_1)
+            _il.Emit(OpCodes.Call, readOnlySpanRead.SliceMethod)
+            _il.Emit(OpCodes.Call, readOnlySpanRead.AsBytesMethod)
+            _il.Emit(OpCodes.Call, readOnlySpanRead.ReadMethod)
+            resolvedType = readOnlySpanRead.ElementType
+            return true
+        }
+        if (ColumnarTypeOfPlanner.IsSupportedSpanType(indexedType)) {
+            spanElementType := indexedType.GetGenericArguments()[0]
+            itemGetter := ResolveSpanLikeItemGetter(indexedType)
+            if (itemGetter == null || !ColumnarTypeOfPlanner.IsSupportedElementType(spanElementType)) {
+                return false
+            }
+            spanTemp := _il.DeclareLocal(indexedType)
+            _il.Emit(OpCodes.Stloc, spanTemp)
+            let spanIndexType: System.Type? = null
+            if (!EmitExpression(Child(idx, 1), out spanIndexType) || spanIndexType != typeof(int)) {
+                return false
+            }
+            spanIndexTemp := _il.DeclareLocal(typeof(int))
+            _il.Emit(OpCodes.Stloc, spanIndexTemp)
+            _il.Emit(OpCodes.Ldloca, spanTemp)
+            _il.Emit(OpCodes.Ldloc, spanIndexTemp)
+            _il.Emit(OpCodes.Call, itemGetter)
+            EmitLoadByRefElement(spanElementType)
+            resolvedType = spanElementType
+            return true
+        }
+        if (TryEmitRuntimeIndexerRead(idx, indexedType, out resolvedType)) {
+            return true
+        }
+        if (!ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(indexedType)) {
+            return false
+        }
+        let arrayIndexType: System.Type? = null
+        if (!EmitExpression(indexNode, out arrayIndexType)) {
+            return false
+        }
+        elementType := ColumnarEmitReflectionFacts.RequiredElementType(indexedType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
+        if (arrayIndexType != typeof(int)) {
+            return false
+        }
+        if (!elementType.IsGenericParameter) {
+            elementTypeBuilder := elementType as TypeBuilder
+            if (elementTypeBuilder == null && elementType.IsValueType && !ColumnarTypeOfPlanner.IsSupportedType(elementType)) {
+                return false
+            }
+        }
+        // other element types arrive with their type slices.
+
+        if (elementAddress && !elementType.IsGenericParameter && !IsReferenceWriteLink(elementType)) {
+            _il.Emit(OpCodes.Ldelema, elementType)
+            isAddress = true
+        } else {
+            EmitArrayElementLoad(elementType)
+        }
+        resolvedType = elementType
+        return true
+    }
 
     private func EmitArrayElementLoad(elementType: Type): void {
         if (elementType == typeof(bool)) {
@@ -19072,27 +19567,46 @@ sealed class ColumnarIlEmitter {
         // its own — a call result, a literal, a property read — is not addressable, keeps the spill
         // below, and therefore mutates a copy, which is also what C# does with it.
         addressableStructReceiverType: System.Type? = null
-        if (TryGetAddressableTargetType(receiver, out addressableStructReceiverType) && addressableStructReceiverType != null) {
-            addressableStructBuilder := addressableStructReceiverType as TypeBuilder
-            if (addressableStructBuilder != null) {
-                addressableStructDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, addressableStructBuilder)
-                if (addressableStructDef != null && !addressableStructDef.IsReference) {
-                    let addressableStructMethod: NSharpLang.Compiler.Columnar.ColumnarInstanceMethodDef? = null
-                    if (TrySelectInstanceMethodOnChain(addressableStructDef, memberName, callIdx, out addressableStructMethod) && addressableStructMethod != null && addressableStructMethod.Generics == null) {
-                        if (!EmitAddressOfByRefTarget(receiver, addressableStructReceiverType)) {
-                            return false
-                        }
-                        for addressableArgument := 0; addressableArgument < argCount; addressableArgument++ {
-                            if (!EmitDeclaredCallArgument(Child(callIdx, 1 + addressableArgument), addressableStructMethod.ParamTypes[addressableArgument], true, addressableStructMethod.ParamModifierKinds[addressableArgument])) {
-                                return false
-                            }
-                        }
-                        _il.Emit(OpCodes.Call, addressableStructMethod.Builder)
-                        resolvedClrType = addressableStructMethod.ReturnType
-                        return true
-                    }
-                }
+        let addressableStructMethod: NSharpLang.Compiler.Columnar.ColumnarInstanceMethodDef? = null
+        if (TryGetAddressableTargetType(receiver, out addressableStructReceiverType) && addressableStructReceiverType != null && TrySelectSourceStructMethodByAddress(addressableStructReceiverType, memberName, callIdx, out addressableStructMethod)) {
+            if (!EmitAddressOfByRefTarget(receiver, addressableStructReceiverType)) {
+                return false
             }
+            return EmitSourceStructCallOnAddress(callIdx, addressableStructMethod, argCount, out resolvedClrType)
+        }
+
+        // AN ARRAY ELEMENT IS A VARIABLE WHATEVER SPELLS ITS ARRAY OR ITS INDEX. The arm above decides
+        // addressability BEFORE emitting, from preflight types, and preflight cannot type every
+        // expression the emitter can emit -- `arr[i++]`, `arr[match m { ... }]`, `(t ? a : b)[0]`. Such
+        // a receiver used to fall through to the copy below, so the call ran on a copy of the element.
+        // Here the decision is made by EMITTING: the indexed value first, then -- if it is an sz-array
+        // of a value type -- its index and `ldelema`, the element's own storage, exactly as C# does.
+        // Any other indexed value (a list, a dictionary, a string) leaves the element VALUE, which is a
+        // copy in C# too, and continues as the ordinary instance call.
+        elementReceiver := UnwrapParenthesizedNode(receiver)
+        if (IsElementReceiverAddressedByEmission(elementReceiver)) {
+            let elementIndexedType: System.Type? = null
+            if (!EmitExpression(Child(elementReceiver, 0), out elementIndexedType) || elementIndexedType == null) {
+                return Decline("emit.call.receiver", "call receiver could not be emitted for '" + memberName + "'", receiver)
+            }
+            let elementReceiverType: System.Type? = null
+            let elementIsAddress: bool = false
+            if (!EmitIndexedElement(elementReceiver, elementIndexedType, true, out elementReceiverType, out elementIsAddress) || elementReceiverType == null) {
+                return Decline("emit.call.receiver", "call receiver could not be emitted for '" + memberName + "'", receiver)
+            }
+            if (elementIsAddress) {
+                let elementStructMethod: NSharpLang.Compiler.Columnar.ColumnarInstanceMethodDef? = null
+                if (TrySelectSourceStructMethodByAddress(elementReceiverType, memberName, callIdx, out elementStructMethod)) {
+                    return EmitSourceStructCallOnAddress(callIdx, elementStructMethod, argCount, out resolvedClrType)
+                }
+                // A member this emitter calls on a VALUE (a CLR struct's, an interface's, a generic
+                // method) keeps the copy it took before; the element is loaded from its address.
+                _il.Emit(OpCodes.Ldobj, elementReceiverType)
+            }
+            if (!TryEmitInstanceCall(callIdx, elementReceiverType, memberName, argCount, legacyWholeSubtreePlanning, -1, out resolvedClrType)) {
+                return Decline("emit.call.instance-member", "instance call '" + memberName + "' with " + argCount.ToString() + " argument(s) on '" + (elementReceiverType.Name ?? "?") + "' could not be emitted", callIdx)
+            }
+            return true
         }
 
         let ownedStorage: bool = false
@@ -19116,6 +19630,63 @@ sealed class ColumnarIlEmitter {
             return Decline("emit.call.instance-member", "instance call '" + memberName + "' with " + argCount.ToString() + " argument(s) on '" + (receiverType.Name ?? "?") + "' could not be emitted", callIdx)
         }
         return true
+    }
+
+    // The non-generic instance method of a SOURCE STRUCT that a call through the receiver's own
+    // address dispatches to: `call`, with the address as `this`.
+    private func TrySelectSourceStructMethodByAddress(receiverType: Type, memberName: string, callIdx: int, out method: ColumnarInstanceMethodDef): bool {
+        method = null
+        receiverBuilder := receiverType as TypeBuilder
+        if (receiverBuilder == null) {
+            return false
+        }
+        receiverDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, receiverBuilder)
+        if (receiverDef == null || receiverDef.IsReference) {
+            return false
+        }
+        let selected: NSharpLang.Compiler.Columnar.ColumnarInstanceMethodDef? = null
+        if (!TrySelectInstanceMethodOnChain(receiverDef, memberName, callIdx, out selected) || selected == null || selected.Generics != null) {
+            return false
+        }
+        method = selected
+        return true
+    }
+
+    // The arguments and the call, with the receiver's ADDRESS already on the stack.
+    private func EmitSourceStructCallOnAddress(callIdx: int, method: ColumnarInstanceMethodDef, argCount: int, out resolvedClrType: Type): bool {
+        resolvedClrType = null
+        for argument := 0; argument < argCount; argument++ {
+            if (!EmitDeclaredCallArgument(Child(callIdx, 1 + argument), method.ParamTypes[argument], true, method.ParamModifierKinds[argument])) {
+                return false
+            }
+        }
+        _il.Emit(OpCodes.Call, method.Builder)
+        resolvedClrType = method.ReturnType
+        return true
+    }
+
+    // Whether a call receiver is an element access whose addressability only EMITTING can settle: an
+    // `obj[index]` that the preflight-typed arm did not address, because preflight could not type its
+    // indexed value or its index, and that may still be a value-type sz-array element. A receiver
+    // preflight types as something else -- a reference element, a non-array, an Index or Range
+    // selector -- keeps its ordinary owner. A `?.` spine skips stores and stays with its own owner.
+    private func IsElementReceiverAddressedByEmission(node: int): bool {
+        if (_nodes.Kind(node) != ColumnarExpressionNodeKind.IndexAccessExpression || _nodes.ChildCount(node) != 2 || NodeSpineReachesNullGuard(node)) {
+            return false
+        }
+        let indexType: System.Type? = null
+        if (TryGetPreflightExpressionType(Child(node, 1), out indexType) && indexType != typeof(int)) {
+            return false
+        }
+        let indexedType: System.Type? = null
+        if (!TryGetPreflightExpressionType(Child(node, 0), out indexedType) || indexedType == null) {
+            return true
+        }
+        if (!ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(indexedType)) {
+            return false
+        }
+        elementType := indexedType.GetElementType()
+        return elementType != null && !elementType.IsGenericParameter && !IsReferenceWriteLink(elementType)
     }
 
     private func TryEmitBoundQualifiedSiblingCall(callIdx: int, target: NSharpLang.Compiler.Columnar.ColumnarSiblingMethodDefinition, out resolvedClrType: Type): bool {
@@ -21173,7 +21744,7 @@ sealed class ColumnarIlEmitter {
         if (!receiverType.IsGenericType) {
             return false
         }
-        position := IndexerResultArgumentPosition(receiverType.GetGenericTypeDefinition())
+        position := ColumnarInstanceMemberPlanner.IndexerResultArgumentPosition(receiverType.GetGenericTypeDefinition())
         if (position < 0) {
             return false
         }
@@ -21183,28 +21754,6 @@ sealed class ColumnarIlEmitter {
         }
         elementLabeled = arguments[position]
         return true
-    }
-
-    // Which of a generic type DEFINITION's type-argument positions its indexer answers, or -1 when it
-    // declares no indexer whose result is one of its own type parameters.
-    private static func IndexerResultArgumentPosition(definition: Type): int {
-        parameters := definition.GetGenericArguments()
-        for property in definition.GetProperties(BindingFlags.Public | BindingFlags.Instance) {
-            if (property.GetIndexParameters().Length == 0) {
-                continue
-            }
-            resultType := property.PropertyType
-            // The POSITION is the question, not the handle: two reflection worlds can answer the same
-            // type parameter with two different `Type` objects, and the position is the same in both.
-            if (!resultType.IsGenericParameter || resultType.DeclaringMethod != null) {
-                continue
-            }
-            position := resultType.GenericParameterPosition
-            if (position >= 0 && position < parameters.Length) {
-                return position
-            }
-        }
-        return -1
     }
 
     // The CLR type a BINDING was declared with, without emitting anything. A local, a parameter and a
@@ -21471,11 +22020,82 @@ sealed class ColumnarIlEmitter {
         if (fallbackType == null || leftType != typeof(object)) {
             return false
         }
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-void); this spelling waits only on
+        // the pinned seed and can be collapsed to `typeof(void)`, `typeof(IDisposable)`
+        // (S-typeof-IDisposable) at the next reseed.
+        //
         // `System.Void` is spelled by name because `typeof(void)` is not a backend type shape.
         if (fallbackType.FullName == "System.Void") {
             return false
         }
         return !fallbackType.IsByRef && !fallbackType.IsPointer
+    }
+
+    // STRING CONCATENATION WITH A NON-STRING OPERAND: `"n=" + n`, `n + "=n"`, `"p=" + point`. C#'s
+    // predefined `string + object` / `object + string` operators (ECMA-334 §12.10.5), and the analyzer
+    // already types the expression `string` whenever either side is one. The non-string operand is
+    // boxed when it is a value (or an open type parameter) and both go to `String.Concat(object,
+    // object)`, which reads a null operand as the empty string and calls `ToString()` on everything
+    // else — the exact semantics of the operator. A `char` keeps the dedicated `string + char` arm,
+    // and an operand type that declares its own `+` keeps that operator.
+    private func TryEmitStringValueConcat(idx: int, op: string, out resolvedClrType: Type): bool {
+        resolvedClrType = null
+        if (op != "+" || !IsStringValueConcat(Child(idx, 0), Child(idx, 1))) {
+            return false
+        }
+        if (!EmitStringConcatOperandAsObject(Child(idx, 0)) || !EmitStringConcatOperandAsObject(Child(idx, 1))) {
+            return false
+        }
+        ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(string).GetMethod(nameof(string.Concat), [typeof(object), typeof(object)]), "CLR method Concat")
+        resolvedClrType = typeof(string)
+        return true
+    }
+
+    // Exactly one side is a `string` (two strings and `string + char` have their own arms), and the
+    // other side is a value this operator takes: anything with a type except `void`, unless that
+    // type declares a `+` of its own over this pair.
+    private func IsStringValueConcat(leftNode: int, rightNode: int): bool {
+        if (_nodes.Kind(UnwrapParenthesizedNode(leftNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+            let rightStringType: System.Type? = null
+            return TryGetPreflightExpressionType(rightNode, out rightStringType) && rightStringType == typeof(string)
+        }
+        if (_nodes.Kind(UnwrapParenthesizedNode(rightNode)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+            let leftStringType: System.Type? = null
+            return TryGetPreflightExpressionType(leftNode, out leftStringType) && leftStringType == typeof(string)
+        }
+        let leftType: System.Type? = null
+        let rightType: System.Type? = null
+        if (!TryGetPreflightExpressionType(leftNode, out leftType) || !TryGetPreflightExpressionType(rightNode, out rightType) || leftType == null || rightType == null) {
+            return false
+        }
+        if ((leftType == typeof(string)) == (rightType == typeof(string))) {
+            return false
+        }
+        other := leftType == typeof(string) ? rightType : leftType
+        if (other == typeof(char) || other == ColumnarTypeOfPlanner.RequiredVoidType() || other.IsByRef || other.IsPointer) {
+            return false
+        }
+        sourceSelection := ColumnarSourceOperatorResolver.ResolveBinary("+", leftType, rightType, _typeResolutionStructs.Values)
+        if (sourceSelection.IsSelected) {
+            return false
+        }
+        runtimeSelection := ColumnarRuntimeOperatorResolver.ResolveBinary("+", leftType, rightType)
+        return !runtimeSelection.IsSelected
+    }
+
+    private func EmitStringConcatOperandAsObject(node: int): bool {
+        if (_nodes.Kind(UnwrapParenthesizedNode(node)) == ColumnarExpressionNodeKind.NullLiteralExpression) {
+            _il.Emit(OpCodes.Ldnull)
+            return true
+        }
+        let operandType: System.Type? = null
+        if (!EmitExpression(node, out operandType) || operandType == null) {
+            return false
+        }
+        if (operandType.IsValueType || operandType.IsGenericParameter) {
+            _il.Emit(OpCodes.Box, operandType)
+        }
+        return true
     }
 
     private func TryEmitStringCharConcat(leftType: Type, rightType: Type, out resolvedClrType: Type): bool {
@@ -21514,59 +22134,42 @@ sealed class ColumnarIlEmitter {
     // subtler — those mixes decline, pinned for a later rung).
     private func TryEmitImplicitWidening(source: Type, target: Type): bool => TryEmitNumericWidening(source, target) || TryEmitLiftedImplicitConversion(source, target)
 
+    // ONE IMPLICIT NUMERIC CONVERSION (ECMA-334 §10.2.3), with the value already on the stack. The
+    // table is `ColumnarNumericFacts.IsImplicitNumericConversion`, the one the analyzer's admission
+    // mirrors; this only chooses the instruction. Everything narrower than `long` already lives in
+    // an i4 slot extended the right way, so a widening into another i4 type is no instruction at
+    // all; a widening into 64 bits sign- or zero-extends by the SOURCE's signedness; a conversion to
+    // floating point from an unsigned source goes through `conv.r.un` first, so `uint.MaxValue`
+    // becomes 4294967295.0 rather than -1.0; and `decimal` is its own `op_Implicit` overload for the
+    // exact source type.
     private func TryEmitNumericWidening(source: Type, target: Type): bool {
-        if (ColumnarNumericFacts.IsIntPromotable(source)) {
-            if (target == typeof(int)) {
-                return true
-            }
-            // already an extended i4.
-            if (target == typeof(long)) {
-                _il.Emit(OpCodes.Conv_I8)
-                return true
-            }
-            if (target == typeof(double)) {
-                _il.Emit(OpCodes.Conv_R8)
-                return true
-            }
-            if (target == typeof(float)) {
-                _il.Emit(OpCodes.Conv_R4)
-                return true
-            }
-            if (target == typeof(decimal)) {
-                fromType := source == typeof(char) ? typeof(char) : typeof(int)
-                conversion := typeof(decimal).GetMethod("op_Implicit", BindingFlags.Public | BindingFlags.Static, null, [fromType], null)
-                if (conversion == null) {
-                    return false
-                }
-                _il.Emit(OpCodes.Call, conversion)
-                return true
-            }
-            return false
-        }
-        if (source == typeof(long)) {
-            if (target == typeof(double)) {
-                _il.Emit(OpCodes.Conv_R8)
-                return true
-            }
-            if (target == typeof(float)) {
-                _il.Emit(OpCodes.Conv_R4)
-                return true
-            }
-            if (target == typeof(decimal)) {
-                conversion := typeof(decimal).GetMethod("op_Implicit", BindingFlags.Public | BindingFlags.Static, null, [typeof(long)], null)
-                if (conversion == null) {
-                    return false
-                }
-                _il.Emit(OpCodes.Call, conversion)
-                return true
-            }
-            return false
-        }
-        if (source == typeof(float) && target == typeof(double)) {
-            _il.Emit(OpCodes.Conv_R8)
+        if (source == target && ColumnarNumericFacts.IsPrimitiveNumeric(source)) {
             return true
         }
-        return false
+        if (!ColumnarNumericFacts.IsImplicitNumericConversion(source, target)) {
+            return false
+        }
+        unsignedSource := ColumnarNumericFacts.IsUnsignedIntegral(source)
+        if (target == typeof(decimal)) {
+            conversion := typeof(decimal).GetMethod("op_Implicit", BindingFlags.Public | BindingFlags.Static, null, [source], null)
+            if (conversion == null) {
+                return false
+            }
+            _il.Emit(OpCodes.Call, conversion)
+            return true
+        }
+        if (target == typeof(double) || target == typeof(float)) {
+            if (unsignedSource) {
+                _il.Emit(OpCodes.Conv_R_Un)
+            }
+            _il.Emit(target == typeof(double) ? OpCodes.Conv_R8 : OpCodes.Conv_R4)
+            return true
+        }
+        if (target == typeof(long) || target == typeof(ulong)) {
+            _il.Emit(unsignedSource ? OpCodes.Conv_U8 : OpCodes.Conv_I8)
+            return true
+        }
+        return true
     }
 
     // THE IMPLICIT CONVERSIONS THAT REBUILD A VALUE, asked after the numeric widenings. C# calls the
@@ -21856,56 +22459,6 @@ sealed class ColumnarIlEmitter {
     // reaches that lookup rather than a spelled-out `op_Addition`, and so does
     // `Vector<int> += Vector<int>`. The result must be exactly the target's type: a compound assignment
     // stores back into the target, and N# has no implicit narrowing to hide there.
-    private func TryEmitCompoundOperation(assignOp: string, targetType: Type, valueType: Type): bool {
-        op := CompoundBinaryOperatorText(assignOp)
-        if (op == "") {
-            return false
-        }
-
-        // A LIFTED COMPOUND IS THE LIFTED BINARY, STORED BACK. `total += 5` on an `int?` is
-        // `total = total + 5`, so an absent target stays absent and a present one is written back as
-        // a `T?`; the two values are already on the stack, which is exactly the shape the lifted
-        // lowering wants once they are parked.
-        if (ColumnarTypeOfPlanner.IsSupportedNullable(targetType) || ColumnarTypeOfPlanner.IsSupportedNullable(valueType)) {
-            return TryEmitLiftedCompoundOperation(op, targetType, valueType)
-        }
-
-        if (targetType == typeof(string)) {
-            if (op != "+" || !TypesEquivalent(valueType, targetType)) {
-                return false
-            }
-            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(string).GetMethod(nameof(string.Concat), [typeof(string), typeof(string)]), "CLR method Concat")
-            return true
-        }
-
-        // The IL-primitive arm. `uint` belongs here for exactly the reason `ulong` does: it is an ordinary
-        // stack-primitive whose add/sub/mul opcodes are shared with the signed forms and whose DIVISION is
-        // unsigned (`div.un`). Leaving it out declined every `sum += array[i]` over a `uint` accumulator
-        // while the spelled-out `sum = sum + array[i]` emitted fine through the general binary path -- the
-        // two spellings must agree, so the unsigned predicate is written once and read by both operands.
-        if (TypesEquivalent(valueType, targetType) && (targetType == typeof(int) || targetType == typeof(long) || targetType == typeof(uint) || targetType == typeof(ulong) || targetType == typeof(double) || targetType == typeof(float))) {
-            scalarIl := _il
-            scalarUnsigned := targetType == typeof(uint) || targetType == typeof(ulong)
-            scalarOpCode := op == "+" ? OpCodes.Add : op == "-" ? OpCodes.Sub : op == "*" ? OpCodes.Mul : scalarUnsigned ? OpCodes.Div_Un : OpCodes.Div
-            scalarIl.Emit(scalarOpCode)
-            return true
-        }
-
-        selection := ColumnarRuntimeOperatorResolver.ResolveBinary(op, targetType, valueType)
-        if (!selection.IsSelected || selection.Method == null) {
-            return false
-        }
-        if (!TypesEquivalent(targetType, selection.ParameterTypes[0]) || !TypesEquivalent(valueType, selection.ParameterTypes[1])) {
-            return false
-        }
-        if (!TypesEquivalent(selection.ReturnType, targetType)) {
-            return false
-        }
-
-        _il.Emit(OpCodes.Call, selection.Method)
-        return true
-    }
-
     // THE LIFTED COMPOUND OPERATION, WITH BOTH OPERANDS ALREADY ON THE STACK. They are parked in
     // locals in the order they were pushed -- the value is on top, so it is stored first -- and the
     // rest is the lifted binary lowering: every lifted side's presence is tested, the unlifted
@@ -21972,6 +22525,22 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
+    // `x++`, `x--`, `++x` or `--x`: a postfix node, or a one-operand unary node spelled `++`/`--`.
+    private func IsStorageStepNode(node: int): bool {
+        nodeKind := _nodes.Kind(node)
+        if (_nodes.ChildCount(node) != 1) {
+            return false
+        }
+        if (nodeKind == ColumnarExpressionNodeKind.PostfixUnary) {
+            return true
+        }
+        if (nodeKind != ColumnarExpressionNodeKind.UnaryExpression || _nodes.ValueStart(node) < 0) {
+            return false
+        }
+        stepText := ColumnarNodeTextFacts.Text(_nodes, _source, node)
+        return stepText == "++" || stepText == "--"
+    }
+
     private static func CompoundBinaryOperatorText(assignOp: string): string {
         if (assignOp == "+=") {
             return "+"
@@ -21984,6 +22553,24 @@ sealed class ColumnarIlEmitter {
         }
         if (assignOp == "/=") {
             return "/"
+        }
+        if (assignOp == "%=") {
+            return "%"
+        }
+        if (assignOp == "&=") {
+            return "&"
+        }
+        if (assignOp == "|=") {
+            return "|"
+        }
+        if (assignOp == "^=") {
+            return "^"
+        }
+        if (assignOp == "<<=") {
+            return "<<"
+        }
+        if (assignOp == ">>=") {
+            return ">>"
         }
         return ""
     }
@@ -22845,17 +23432,72 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
-    private static func IsMixedNumericComparisonOperator(op: string): bool {
+    // THE TYPE A PREFIX `-` OR `~` RUNS IN, or null when the operand is not one promotion applies
+    // to. Narrow integral operands become `int`; `-` over a `uint` becomes `long` (the analyzer's
+    // `UnaryNegationType`); every other operand answers itself.
+    private static func UnaryPromotedOperandType(op: string, operandType: Type): Type? {
+        if ((op != "-" && op != "~") || operandType == null || !ColumnarNumericFacts.IsPrimitiveNumeric(operandType)) {
+            return null
+        }
+        if (ColumnarNumericFacts.IsIntPromotable(operandType)) {
+            return typeof(int)
+        }
+        if (op == "-" && operandType == typeof(uint)) {
+            return typeof(long)
+        }
+        return operandType
+    }
+
+    private static func IsPromotedNumericComparisonOperator(op: string): bool {
         return op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!="
     }
 
-    private static func IsMixedNumericBinaryOperator(op: string): bool {
-        return op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || IsMixedNumericComparisonOperator(op)
+    private static func IsPromotedNumericBinaryOperator(op: string): bool {
+        return op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>" || IsPromotedNumericComparisonOperator(op)
     }
 
-    private func TryEmitMixedNumericBinary(idx: int, op: string, out resolvedClrType: Type): bool {
+    // WHETHER A PRIMITIVE NUMERIC PAIR NEEDS PROMOTION BEFORE ITS INSTRUCTION. A pair that already
+    // shares one 32/64-bit or floating type runs on the instruction directly and is the planner's
+    // (and the residual arm's) business; a shift whose value is already one of the four shiftable
+    // types and whose count is an `int` likewise. Everything else — two different widths, or a
+    // value narrower than `int` — has to be widened first, and that is what this owner does.
+    private static func NeedsPromotedNumericBinary(op: string, leftType: Type, rightType: Type): bool {
+        if (!ColumnarNumericFacts.IsPrimitiveNumeric(leftType) || !ColumnarNumericFacts.IsPrimitiveNumeric(rightType)) {
+            return false
+        }
+        leftRunsDirectly := leftType == typeof(int) || leftType == typeof(uint) || leftType == typeof(long) || leftType == typeof(ulong)
+        if (op == "<<" || op == ">>") {
+            return !leftRunsDirectly || rightType != typeof(int)
+        }
+        return !TypesEquivalent(leftType, rightType) || !(leftRunsDirectly || leftType == typeof(double) || leftType == typeof(float))
+    }
+
+    // THE PREDEFINED OPERATOR FOR A PRIMITIVE NUMERIC PAIR, selected by binary numeric promotion
+    // (ECMA-334 §12.4.7) — the same selection the lifted lowering uses, so `uint + int` runs in
+    // `long` whether or not either side is nullable. Equality answers `bool` here; the lifted
+    // selector is never asked for it, because lifted equality has its own lowering.
+    private static func TrySelectPromotedNumericBinary(op: string, leftType: Type, rightType: Type, out leftParameter: Type, out rightParameter: Type, out resultType: Type): bool {
+        leftParameter = null
+        rightParameter = null
+        resultType = null
+        if (!IsPromotedNumericBinaryOperator(op) || !TrySelectPredefinedElementBinary(op, leftType, rightType, out leftParameter, out rightParameter, out resultType)) {
+            return false
+        }
+        if (IsPromotedNumericComparisonOperator(op)) {
+            resultType = typeof(bool)
+        }
+        return true
+    }
+
+    // A BINARY OVER TWO PRIMITIVE NUMERIC OPERANDS OF DIFFERENT WIDTHS, OR OVER A NARROW ONE:
+    // `uint + int`, `long & int`, `ulong + byte`, `b << 1` on a `byte`, `d > i`. Each operand is
+    // emitted and widened to the promoted type, and the promoted type's own instruction runs —
+    // unsigned forms for `uint`/`ulong`, the overflow forms in a checked body. An integer CONSTANT
+    // against a `uint`/`long`/`ulong` adopts that type first (ECMA-334 §10.2.11, the planner's own
+    // rule), so `u / 2` stays a `uint` division instead of being promoted to `long`.
+    private func TryEmitPromotedNumericBinary(idx: int, op: string, out resolvedClrType: Type): bool {
         resolvedClrType = null
-        if (!IsMixedNumericBinaryOperator(op)) {
+        if (!IsPromotedNumericBinaryOperator(op)) {
             return false
         }
 
@@ -22863,92 +23505,50 @@ sealed class ColumnarIlEmitter {
         rightNode := Child(idx, 1)
         leftType: System.Type? = null
         rightType: System.Type? = null
-        opType: System.Type? = null
-        if (!TryGetPreflightExpressionType(leftNode, out leftType) || !TryGetPreflightExpressionType(rightNode, out rightType) || TypesEquivalent(leftType, rightType) || !TrySelectMixedNumericCommonType(leftType, rightType, out opType)) {
+        if (!TryGetPreflightExpressionType(leftNode, out leftType) || !TryGetPreflightExpressionType(rightNode, out rightType) || leftType == null || rightType == null || !NeedsPromotedNumericBinary(op, leftType, rightType)) {
+            return false
+        }
+        leftAdopts := false
+        rightAdopts := false
+        if (op != "<<" && op != ">>") {
+            rightAdopts = IsConstantAdoptionTarget(leftType) && CanAdoptIntLiteralAsType(rightNode, leftType)
+            leftAdopts = !rightAdopts && IsConstantAdoptionTarget(rightType) && CanAdoptIntLiteralAsType(leftNode, rightType)
+        }
+        operandLeft := leftAdopts ? rightType : leftType
+        operandRight := rightAdopts ? leftType : rightType
+        leftParameter: System.Type? = null
+        rightParameter: System.Type? = null
+        operationResult: System.Type? = null
+        if (!TrySelectPromotedNumericBinary(op, operandLeft, operandRight, out leftParameter, out rightParameter, out operationResult)) {
             return false
         }
 
-        emittedLeft: System.Type? = null
-        if (!EmitExpression(leftNode, out emittedLeft) || (!TypesEquivalent(emittedLeft, opType) && !TryEmitImplicitWidening(emittedLeft, opType))) {
+        if (!EmitPromotedNumericOperand(leftNode, leftAdopts, leftParameter) || !EmitPromotedNumericOperand(rightNode, rightAdopts, rightParameter)) {
             return false
         }
-        emittedRight: System.Type? = null
-        if (!EmitExpression(rightNode, out emittedRight) || (!TypesEquivalent(emittedRight, opType) && !TryEmitImplicitWidening(emittedRight, opType))) {
+        if (!EmitPrimitiveElementBinary(op, leftParameter, IsPromotedNumericComparisonOperator(op))) {
             return false
         }
-
-        if (op == "+") {
-            _il.Emit(OpCodes.Add)
-            resolvedClrType = opType
-            return true
-        }
-        if (op == "-") {
-            _il.Emit(OpCodes.Sub)
-            resolvedClrType = opType
-            return true
-        }
-        if (op == "*") {
-            _il.Emit(OpCodes.Mul)
-            resolvedClrType = opType
-            return true
-        }
-        if (op == "/") {
-            _il.Emit(OpCodes.Div)
-            resolvedClrType = opType
-            return true
-        }
-        if (op == "%") {
-            _il.Emit(OpCodes.Rem)
-            resolvedClrType = opType
-            return true
-        }
-        if (op == "<" || op == ">" || op == "<=" || op == ">=") {
-            EmitComparison(op, false, opType == typeof(double) || opType == typeof(float))
-            resolvedClrType = typeof(bool)
-            return true
-        }
-        if (op == "==" || op == "!=") {
-            EmitComparison(op, false, false)
-            resolvedClrType = typeof(bool)
-            return true
-        }
-        return false
+        resolvedClrType = operationResult
+        return true
     }
 
-    private static func TrySelectMixedNumericCommonType(left: Type, right: Type, out common: Type): bool {
-        common = null
-        if (left == typeof(double) || right == typeof(double)) {
-            common = typeof(double)
-        } else {
-            if (left == typeof(float) || right == typeof(float)) {
-                common = typeof(float)
-            } else {
-                if (left == typeof(long) || right == typeof(long)) {
-                    common = typeof(long)
-                } else {
-                    return false
-                }
-            }
-        }
+    // The three types an unsuffixed integer constant adopts on the other side of a binary operator;
+    // every narrower type already shares `int` with it.
+    private static func IsConstantAdoptionTarget(t: Type): bool => t == typeof(uint) || t == typeof(long) || t == typeof(ulong)
 
-        return CanUseImplicitNumericWidening(left, common) && CanUseImplicitNumericWidening(right, common)
+    private func EmitPromotedNumericOperand(node: int, adoptsConstant: bool, parameterType: Type): bool {
+        if (adoptsConstant) {
+            let adoptedType: System.Type? = null
+            return TryEmitIntLiteralAsType(node, parameterType, out adoptedType)
+        }
+        let operandType: System.Type? = null
+        return EmitExpression(node, out operandType) && TryEmitNumericWidening(operandType, parameterType)
     }
 
-    private static func CanUseImplicitNumericWidening(source: Type, target: Type): bool {
-        if (TypesEquivalent(source, target)) {
-            return true
-        }
-        if (ColumnarNumericFacts.IsIntPromotable(source)) {
-            return target == typeof(int) || target == typeof(long) || target == typeof(double) || target == typeof(float) || target == typeof(decimal)
-        }
-        if (source == typeof(long)) {
-            return target == typeof(double) || target == typeof(float) || target == typeof(decimal)
-        }
-        if (source == typeof(float)) {
-            return target == typeof(double)
-        }
-        return false
-    }
+    private static func TrySelectMixedNumericCommonType(left: Type, right: Type, out common: Type): bool => ColumnarNumericFacts.TrySelectBinaryPromotion(left, right, out common)
+
+    private static func CanUseImplicitNumericWidening(source: Type, target: Type): bool => TypesEquivalent(source, target) || ColumnarNumericFacts.IsImplicitNumericConversion(source, target)
 
     private func TryEmitAnonymousUnionConversion(source: Type, target: Type): bool {
         if (!CanUseAnonymousUnionConversion(source, target)) {
@@ -23352,6 +23952,40 @@ sealed class ColumnarIlEmitter {
     // function, `s = null`, a null argument) — N#'s null-assignability for the modelled set; a value-typed
     // target declines, because `null` is not a value of one. `default` (kind 74) adopts EVERY target,
     // including a value type and an unconstrained type PARAMETER, because that is what the keyword means.
+    // Whether the null reference is a value of `type`: any reference type, and a type parameter the
+    // constraints guarantee is one (`where T: class`, or a class base constraint).
+    private static func IsNullAdoptingReferenceType(candidate: Type): bool {
+        if (candidate == null || candidate.IsByRef || candidate.IsPointer) {
+            return false
+        }
+        if (candidate.IsGenericParameter) {
+            try {
+                return ColumnarRuntimeGenericMethodResolver.HasReferenceTypeGuarantee(candidate)
+            } catch ex: NotSupportedException {
+                return false
+            }
+        }
+        return !candidate.IsValueType
+    }
+
+    // A value written where a storage type is already chosen. A `match` there is offered that type, so a
+    // match whose every arm is `null` adopts it the way a lone `null` does; anything else is emitted as
+    // itself.
+    private func EmitExpressionForStorage(node: int, storageType: Type, out valueType: Type): bool {
+        matchNode := UnwrapParenthesizedNode(node)
+        if (_nodes.Kind(matchNode) == ColumnarExpressionNodeKind.MatchExpression && IsNullAdoptingReferenceType(storageType)) {
+            _matchStorageType = storageType
+            _matchStorageNode = matchNode
+            try {
+                return EmitExpression(node, out valueType)
+            } finally {
+                _matchStorageType = null
+                _matchStorageNode = -1
+            }
+        }
+        return EmitExpression(node, out valueType)
+    }
+
     private func TryEmitZeroLiteralAsType(node: int, target: Type, out resolvedClrType: Type): bool {
         resolvedClrType = null
         nodeKind := _nodes.Kind(node)
@@ -23796,369 +24430,889 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
-    // Postfix `++`/`--` (kind 44) on supported int/long/ulong locals, parameters, captured StrongBox values,
-    // fields or current-instance properties: load, step by one, store — keeping the PRE-step value on the
-    // stack when `keepValue` (N# post-semantics; `m := n++` reads the old n). double/float decline (the
-    // pipeline's `++` on them silently no-ops — known defect bundle); unsupported receivers decline.
-    private func TryEmitPostfixUnary(idx: int, keepValue: bool, out resolvedClrType: Type): bool {
-        resolvedClrType = null
-        if (_nodes.ChildCount(idx) != 1) {
-            return false
-        }
-        target := UnwrapParenthesizedNode(Child(idx, 0))
-        if (_nodes.Kind(target) == ColumnarExpressionNodeKind.MemberAccessExpression) {
-            return TryEmitMemberPostfixUnary(idx, target, keepValue, out resolvedClrType)
-        }
-        if (_nodes.Kind(target) != ColumnarExpressionNodeKind.IdentifierExpression || _nodes.ValueStart(target) < 0) {
-            return false
-        }
-        name := ColumnarNodeTextFacts.Text(_nodes, _source, target)
-        // A LIFTED LOCAL, OR A CAPTURE BOXED INTO THE CLOSURE THIS BODY RUNS ON, steps THROUGH ITS
-        // SHARED `StrongBox<T>`: the box stays under the value for the store, exactly as the by-reference
-        // arm below keeps its address. This is the classic `for i := 0; ...; i++` whose variable a closure
-        // captures: one variable for the whole loop, which every closure and the loop itself must see.
-        let steppedBoxField: System.Reflection.FieldInfo? = null
-        let steppedBoxValueType: System.Type? = null
-        let steppedBoxed: (BoxField: System.Reflection.FieldInfo, ValueType: System.Type) = (steppedBoxField, steppedBoxValueType)
-        let steppedLiftedBox: System.Reflection.Emit.LocalBuilder? = null
-        let steppedLiftedValueType: System.Type? = null
-        let steppedLifted: (Box: System.Reflection.Emit.LocalBuilder, ValueType: System.Type) = (steppedLiftedBox, steppedLiftedValueType)
-        boxedStep := _boxedCaptures != null && _boxedCaptures.TryGetValue(name, out steppedBoxed)
-        liftedStep := !boxedStep && _liftedLocals.TryGetValue(name, out steppedLifted)
-        if (boxedStep || liftedStep) {
-            boxValueType := boxedStep ? steppedBoxed.ValueType : steppedLifted.ValueType
-            if (!IsSteppableTargetType(boxValueType)) {
+    // ---------------------------------------------------------------------------------------------
+    // STORAGE READ-MODIFY-WRITE. Every form that reads a storage location and writes it back — a
+    // compound assignment (`x += v`, `x |= v`), a step (`x++`, `--x`), a null-coalescing assignment
+    // (`x ??= v`) and an assignment used as a value — is routed through ONE storage resolver, so the
+    // set of targets an operator works on is the set of assignable locations, not a list each operator
+    // keeps for itself. The resolver is emission-free; `EmitStoragePrefix` then evaluates the
+    // location's receiver and index ONCE into temps, and `EmitStorageLoad` / `EmitStorageStore` read
+    // and write through them.
+    // ---------------------------------------------------------------------------------------------
+
+    // RESOLVE THE STORAGE `targetNode` NAMES, emitting nothing. A name resolves in the order a plain
+    // read of it does (a boxed or lifted capture, a local, a parameter, a member of the current
+    // instance, a static of the enclosing type); `this.X`, `Type.X` and `receiver.X` resolve as
+    // members; `a[i]` as an array element or a collection indexer.
+    private func TryResolveStorageTarget(targetNode: int, out target: ColumnarStorageTarget): bool {
+        target = new ColumnarStorageTarget()
+        node := UnwrapParenthesizedNode(targetNode)
+        nodeKind := _nodes.Kind(node)
+        if (nodeKind == ColumnarExpressionNodeKind.IdentifierExpression) {
+            if (_nodes.ValueStart(node) < 0) {
                 return false
             }
-            boxValueField := ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(boxValueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage")
-            if (boxedStep) {
-                _il.Emit(OpCodes.Ldarg_0)
-                _il.Emit(OpCodes.Ldfld, steppedBoxed.BoxField)
-            } else {
-                _il.Emit(OpCodes.Ldloc, steppedLifted.Box)
+            name := ColumnarNodeTextFacts.Text(_nodes, _source, node)
+            if (ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, node)) {
+                return TryResolveCurrentInstanceStorage(name, target)
             }
-            _il.Emit(OpCodes.Dup)
-            _il.Emit(OpCodes.Ldfld, boxValueField)
-            boxOldValue: LocalBuilder? = null
-            if (keepValue) {
-                boxOldValue = _il.DeclareLocal(boxValueType)
-                _il.Emit(OpCodes.Dup)
-                _il.Emit(OpCodes.Stloc, boxOldValue)
-            }
-            EmitPostfixStep(boxValueType, ColumnarNodeTextFacts.Text(_nodes, _source, idx))
-            _il.Emit(OpCodes.Stfld, boxValueField)
-            if (boxOldValue != null) {
-                _il.Emit(OpCodes.Ldloc, boxOldValue)
-            }
-            resolvedClrType = boxValueType
-            return true
+            return TryResolveNamedStorage(name, target)
         }
-        local: LocalBuilder? = null
-        paramOrdinal := -1
-        targetType: Type = null
-        found: System.Reflection.Emit.LocalBuilder? = null
-        if (_locals.TryGetValue(name, out found)) {
-            local = found
-            targetType = found.LocalType
-        } else {
-            ordinal: int = 0
-            if (_paramOrdinals.TryGetValue(name, out ordinal)) {
-                paramOrdinal = ordinal
-                targetType = _paramTypes[name]
-            } else {
-                thisField: System.Reflection.Emit.FieldBuilder = null
-                if (_currentStruct != null && (_currentStruct.IsReference || _isConstructorBody) && ColumnarSourceMemberChainResolver.TryFindFieldOnChain(_currentStruct, name, out thisField) && thisField != null) {
-                    targetType = thisField.FieldType
-                    if (!IsSteppableTargetType(targetType)) {
-                        return false
-                    }
-
-                    _il.Emit(OpCodes.Ldarg_0)
-                    _il.Emit(OpCodes.Dup)
-                    _il.Emit(OpCodes.Ldfld, thisField)
-                    oldValue: LocalBuilder? = null
-                    if (keepValue) {
-                        oldValue = _il.DeclareLocal(targetType)
-                        _il.Emit(OpCodes.Dup)
-                        _il.Emit(OpCodes.Stloc, oldValue)
-                    }
-                    EmitPostfixStep(targetType, ColumnarNodeTextFacts.Text(_nodes, _source, idx))
-                    _il.Emit(OpCodes.Stfld, thisField)
-                    if (oldValue != null) {
-                        _il.Emit(OpCodes.Ldloc, oldValue)
-                    }
-
-                    resolvedClrType = targetType
-                    return true
-                }
-                // A PROPERTY OF THE CURRENT INSTANCE steps through its accessors — a written
-                // `{ get; set }` property, or a `virtual`/`override` auto-property whose storage no
-                // body may touch because an override replaces it. `this` is loaded once and `dup`ed,
-                // as `Count += 1` loads it in `TryEmitCurrentInstanceCompound`.
-                if (_currentStruct != null && _currentStruct.IsReference) {
-                    return TryEmitCurrentInstancePropertyStep(idx, name, keepValue, out resolvedClrType)
-                } else {
-                    return false
-                }
-            }
+        if (nodeKind == ColumnarExpressionNodeKind.MemberAccessExpression) {
+            return TryResolveMemberStorage(node, target)
         }
-        // A BY-REFERENCE PARAMETER (`ref v: int` or `v: &int`, both `int&`) is stepped THROUGH the
-        // reference: the address is loaded once and kept under the value for the store, exactly as
-        // the `this` field arm above keeps its receiver.
-        if (paramOrdinal >= 0 && targetType.IsByRef) {
-            elementType := ColumnarEmitReflectionFacts.RequiredElementType(targetType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
-            if (!IsSteppableTargetType(elementType)) {
-                return false
-            }
-
-            ColumnarArgumentInstructionEmitter.EmitLoad(_il, paramOrdinal)
-            _il.Emit(OpCodes.Dup)
-            EmitLoadByRefElement(elementType)
-            byRefOldValue: LocalBuilder? = null
-            if (keepValue) {
-                byRefOldValue = _il.DeclareLocal(elementType)
-                _il.Emit(OpCodes.Dup)
-                _il.Emit(OpCodes.Stloc, byRefOldValue)
-            }
-            EmitPostfixStep(elementType, ColumnarNodeTextFacts.Text(_nodes, _source, idx))
-            EmitStoreByRefElement(elementType)
-            if (byRefOldValue != null) {
-                _il.Emit(OpCodes.Ldloc, byRefOldValue)
-            }
-
-            resolvedClrType = elementType
-            return true
+        if (nodeKind == ColumnarExpressionNodeKind.IndexAccessExpression) {
+            return TryResolveElementStorage(node, target)
         }
-        if (!IsSteppableTargetType(targetType)) {
+        return false
+    }
+
+    private func TryResolveNamedStorage(name: string, target: ColumnarStorageTarget): bool {
+        if (name == "_") {
             return false
         }
+        let boxedField: System.Reflection.FieldInfo? = null
+        let boxedValueType: System.Type? = null
+        let boxed: (BoxField: System.Reflection.FieldInfo, ValueType: System.Type) = (boxedField, boxedValueType)
+        let liftedBox: System.Reflection.Emit.LocalBuilder? = null
+        let liftedValueType: System.Type? = null
+        let lifted: (Box: System.Reflection.Emit.LocalBuilder, ValueType: System.Type) = (liftedBox, liftedValueType)
+        isBoxed := _boxedCaptures != null && _boxedCaptures.TryGetValue(name, out boxed)
+        if (isBoxed || _liftedLocals.TryGetValue(name, out lifted)) {
+            valueType := isBoxed ? boxed.ValueType : lifted.ValueType
+            target.Kind = ColumnarStorageTarget.BoxValueKind()
+            target.ValueType = valueType
+            if (isBoxed) {
+                target.BoxCaptureField = boxed.BoxField
+            } else {
+                target.BoxLocal = lifted.Box
+            }
+            target.Field = ColumnarEmitReflectionFacts.RequiredField(ColumnarClosureBindingPlanner.StrongBoxValueField(ColumnarEmitReflectionFacts.RequiredType(valueType, "closure capture value type")), "StrongBox<T>.Value field for closure storage")
+            return true
+        }
+        let local: System.Reflection.Emit.LocalBuilder? = null
+        if (_locals.TryGetValue(name, out local)) {
+            target.Kind = ColumnarStorageTarget.LocalKind()
+            target.Local = local
+            target.ValueType = local.LocalType
+            return true
+        }
+        ordinal: int = 0
+        if (_paramOrdinals.TryGetValue(name, out ordinal)) {
+            parameterType := _paramTypes[name]
+            target.ParamOrdinal = ordinal
+            if (parameterType.IsByRef) {
+                // A BY-REFERENCE PARAMETER (`ref v: int` or `v: &int`) is read and written THROUGH
+                // the reference, on its element type.
+                target.Kind = ColumnarStorageTarget.IndirectKind()
+                target.ValueType = ColumnarEmitReflectionFacts.RequiredElementType(parameterType.GetElementType(), "System.Type.GetElementType() on an established by-ref CLR shape")
+            } else {
+                target.Kind = ColumnarStorageTarget.ArgumentKind()
+                target.ValueType = parameterType
+            }
+            return true
+        }
+        if (TryResolveCurrentInstanceStorage(name, target)) {
+            return true
+        }
+        // A STATIC OF THE ENCLOSING TYPE, from any member body it owns: `Calls++` inside a static func.
+        if (_enclosingType != null) {
+            let staticOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
+            let staticField: System.Reflection.FieldInfo? = null
+            let staticFieldType: System.Type = null
+            if (ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(_enclosingType, name, out staticOwner, out staticField, out staticFieldType) && staticField != null) {
+                return ResolveStaticFieldStorage(staticField, staticFieldType, target)
+            }
+            let staticGetter: System.Reflection.MethodInfo? = null
+            let staticSetter: System.Reflection.MethodInfo? = null
+            let staticPropertyType: System.Type = null
+            if (ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticProperty(_enclosingType, name, out staticGetter, out staticSetter, out staticPropertyType) && staticGetter != null && staticSetter != null) {
+                return ResolveStaticPropertyStorage(staticGetter, staticSetter, staticPropertyType, target)
+            }
+        }
+        return false
+    }
 
-        if (local != null) {
-            _il.Emit(OpCodes.Ldloc, local)
-        } else {
-            ColumnarArgumentInstructionEmitter.EmitLoad(_il, paramOrdinal)
+    // A MEMBER OF THE CURRENT INSTANCE, reached through `this` (arg 0: an object reference in a
+    // class, a managed pointer in a struct — `ldfld`/`stfld` take either). A field, or a written
+    // `{ get; set }` / `virtual` property of a reference type. A member a GENERIC BASE declares would
+    // have to be rebound to the base instantiation this type derives from, which is not modelled, so it
+    // declines; the type's own generic members rebind to the current instantiation.
+    private func TryResolveCurrentInstanceStorage(name: string, target: ColumnarStorageTarget): bool {
+        currentStruct := _currentStruct
+        if (currentStruct == null) {
+            return false
         }
-        if (keepValue) {
-            _il.Emit(OpCodes.Dup)
+        let ownField: System.Reflection.Emit.FieldBuilder = null
+        if (ColumnarSourceMemberChainResolver.TryFindFieldOnChain(currentStruct, name, out ownField) && ownField != null) {
+            if (ownField.IsStatic || ownField.IsLiteral || (ownField.IsInitOnly && !_isConstructorBody)) {
+                return false
+            }
+            fieldOwner := ownField.DeclaringType
+            if (fieldOwner != null && fieldOwner.IsGenericTypeDefinition && !Object.ReferenceEquals(fieldOwner, currentStruct.Builder)) {
+                return false
+            }
+            target.Kind = ColumnarStorageTarget.InstanceFieldKind()
+            target.ReceiverIsThis = true
+            target.Field = ColumnarSourceSelfInstantiation.BindField(ownField)
+            target.ValueType = ownField.FieldType
+            return true
         }
-        EmitPostfixStep(targetType, ColumnarNodeTextFacts.Text(_nodes, _source, idx))
-        if (local != null) {
-            _il.Emit(OpCodes.Stloc, local)
-        } else {
-            ColumnarArgumentInstructionEmitter.EmitStore(_il, paramOrdinal)
+        let ownProperty: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
+        let propertyOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef = null
+        if (!currentStruct.IsReference || !TryFindPropertyOnChain(currentStruct, name, out propertyOwner, out ownProperty) || propertyOwner == null || ownProperty == null || ownProperty.Setter == null || ownProperty.IsInitOnly) {
+            return false
         }
-        resolvedClrType = targetType
+        if (propertyOwner.Builder.IsGenericTypeDefinition && !Object.ReferenceEquals(propertyOwner, currentStruct)) {
+            return false
+        }
+        target.Kind = ColumnarStorageTarget.InstancePropertyKind()
+        target.ReceiverIsThis = true
+        target.Getter = ColumnarSourceSelfInstantiation.Bind(ownProperty.Getter)
+        target.Setter = ColumnarSourceSelfInstantiation.BindSetter(ownProperty)
+        target.VirtualAccessors = true
+        target.ValueType = ownProperty.PropertyType
         return true
     }
 
-    private func TryEmitMemberPostfixUnary(idx: int, target: int, keepValue: bool, out resolvedClrType: Type): bool {
-        resolvedClrType = null
-        chain := new NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain(null, -1, null, null, null, -1, false)
-        field: System.Reflection.Emit.FieldBuilder = null
-        if (!TryResolveMemberWriteChain(Child(target, 0), out chain)) {
+    private func ResolveStaticFieldStorage(field: FieldInfo, fieldType: Type, target: ColumnarStorageTarget): bool {
+        if (field.IsLiteral || field.IsInitOnly) {
             return false
         }
-        memberName := ColumnarNodeTextFacts.Text(_nodes, _source, target)
-        stepOperator := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
-        ownerBuilder := chain.ReceiverType as TypeBuilder
-        if (ownerBuilder == null) {
-            // A REFLECTED OWNER'S PROPERTY steps through its accessors: `counter.Value++` on a type a
-            // referenced assembly declared — a C# `{ get; set; }` or an N# bare member.
-            let reflectedGetter: System.Reflection.MethodInfo? = null
-            let reflectedSetter: System.Reflection.MethodInfo? = null
-            let reflectedType: System.Type? = null
-            if (chain.ReceiverType == null || chain.ReceiverType.IsGenericParameter || RuntimeTypeShapeFacts.ContainsBuilderBoundType(chain.ReceiverType) || chain.ReceiverType.GetField(memberName) != null || !TryFindReflectedPropertyAccessors(chain.ReceiverType, memberName, out reflectedGetter, out reflectedSetter, out reflectedType)) {
+        target.Kind = ColumnarStorageTarget.StaticFieldKind()
+        target.Field = field
+        target.ValueType = fieldType
+        return true
+    }
+
+    private func ResolveStaticPropertyStorage(getter: MethodInfo, setter: MethodInfo, propertyType: Type, target: ColumnarStorageTarget): bool {
+        target.Kind = ColumnarStorageTarget.StaticPropertyKind()
+        target.Getter = getter
+        target.Setter = setter
+        target.ValueType = propertyType
+        return true
+    }
+
+    // `receiver.Member`: the current instance (`this.X`), a static of a source type, of a constructed
+    // generic source type or of a referenced type (`Environment.ExitCode`), or an instance member
+    // reached through a member-write chain (`p.X`, `o.i.X`, `items[0].X`), source or reflected.
+    private func TryResolveMemberStorage(node: int, target: ColumnarStorageTarget): bool {
+        receiver := UnwrapParenthesizedNode(Child(node, 0))
+        memberName := ColumnarNodeTextFacts.Text(_nodes, _source, node)
+        if (ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, receiver)) {
+            return TryResolveCurrentInstanceStorage(memberName, target)
+        }
+        if (_nodes.Kind(receiver) == ColumnarExpressionNodeKind.IdentifierExpression) {
+            receiverName := ColumnarNodeTextFacts.Text(_nodes, _source, receiver)
+            let sourceOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
+            if (!_locals.ContainsKey(receiverName) && !_liftedLocals.ContainsKey(receiverName) && !_paramOrdinals.ContainsKey(receiverName) && !_siblings.ContainsKey(receiverName) && _typeResolutionStructs.TryGetValue(receiverName, out sourceOwner)) {
+                let staticOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
+                let staticField: System.Reflection.FieldInfo? = null
+                let staticFieldType: System.Type = null
+                if (ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(sourceOwner, memberName, out staticOwner, out staticField, out staticFieldType) && staticField != null) {
+                    return ResolveStaticFieldStorage(staticField, staticFieldType, target)
+                }
+                let staticGetter: System.Reflection.MethodInfo? = null
+                let staticSetter: System.Reflection.MethodInfo? = null
+                let staticPropertyType: System.Type = null
+                if (ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticProperty(sourceOwner, memberName, out staticGetter, out staticSetter, out staticPropertyType) && staticGetter != null && staticSetter != null) {
+                    return ResolveStaticPropertyStorage(staticGetter, staticSetter, staticPropertyType, target)
+                }
                 return false
             }
-            return TryEmitPropertyReadModifyWrite(chain, reflectedGetter, reflectedSetter, reflectedType, -1, stepOperator, true, keepValue, out resolvedClrType)
         }
-        ownerDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, ownerBuilder)
-        if (ownerDef == null) {
+        if (ColumnarGenericTypeReceiverFacts.IsReceiver(_nodes, receiver)) {
+            let constructedType: System.Type? = null
+            let constructedDef: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
+            let constructedArgs: System.Type[]? = null
+            if (!TryResolveConstructedSourceGenericReceiver(receiver, out constructedType) || !TryGetClosedReceiverDef(constructedType, out constructedDef, out constructedArgs)) {
+                return false
+            }
+            let constructedField: System.Reflection.FieldInfo? = null
+            let constructedFieldType: System.Type? = null
+            if (ColumnarSourceGenericStaticMemberFacts.TryFindStaticField(constructedType, constructedDef, memberName, out constructedField, out constructedFieldType)) {
+                return ResolveStaticFieldStorage(constructedField, constructedFieldType, target)
+            }
+            let constructedGetter: System.Reflection.MethodInfo? = null
+            let constructedSetter: System.Reflection.MethodInfo? = null
+            let constructedPropertyType: System.Type? = null
+            if (ColumnarSourceGenericStaticMemberFacts.TryFindStaticProperty(constructedType, constructedDef, memberName, out constructedGetter, out constructedSetter, out constructedPropertyType) && constructedSetter != null) {
+                return ResolveStaticPropertyStorage(constructedGetter, constructedSetter, constructedPropertyType, target)
+            }
             return false
         }
-        if (!ColumnarSourceMemberChainResolver.TryFindFieldOnChain(ownerDef, memberName, out field) || field == null) {
+        let chain: NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain = new NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain(null, -1, null, null, null, -1, false)
+        if (TryResolveMemberWriteChain(receiver, out chain)) {
+            return TryResolveChainMemberStorage(chain, memberName, target)
+        }
+        // A STATIC MEMBER OF A REFERENCED TYPE: `Environment.ExitCode`, `Console.ForegroundColor`. The
+        // receiver names a type (a value binding of the same spelling shadows it), and the member is a
+        // public static field or a public static property with both accessors.
+        let staticOwnerType: System.Type? = null
+        if (!TryResolveStaticOwnerType(receiver, out staticOwnerType) || staticOwnerType == null || staticOwnerType is TypeBuilder || staticOwnerType.IsGenericParameter || RuntimeTypeShapeFacts.ContainsBuilderBoundType(staticOwnerType)) {
+            return false
+        }
+        reflectedField := staticOwnerType.GetField(memberName, BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+        if (reflectedField != null) {
+            return ResolveStaticFieldStorage(reflectedField, reflectedField.FieldType, target)
+        }
+        let reflectedProperty: System.Reflection.PropertyInfo? = null
+        try {
+            reflectedProperty = ReflectedMemberLookup.FindProperty(staticOwnerType, memberName, BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+        } catch {
+            return false
+        }
+        if (reflectedProperty == null || reflectedProperty.GetIndexParameters().Length != 0) {
+            return false
+        }
+        reflectedGetter := reflectedProperty.GetGetMethod()
+        reflectedSetter := reflectedProperty.GetSetMethod()
+        if (reflectedGetter == null || reflectedSetter == null || !SetterSignatureSurvivesAMemberRef(reflectedSetter)) {
+            return false
+        }
+        return ResolveStaticPropertyStorage(reflectedGetter, reflectedSetter, reflectedProperty.PropertyType, target)
+    }
+
+    // AN INSTANCE MEMBER BEHIND A RESOLVED WRITE CHAIN. The chain's locator is the receiver — an
+    // object reference for a reference owner, an ADDRESS for a value owner — so a write to a struct
+    // local's field lands in the local, exactly as the plain `p.X = v` write does.
+    private func TryResolveChainMemberStorage(chain: ColumnarMemberWriteChain, memberName: string, target: ColumnarStorageTarget): bool {
+        receiverType := chain.ReceiverType
+        if (receiverType == null || receiverType.IsGenericParameter) {
+            return false
+        }
+        target.Chain = chain
+        target.ReceiverIsAddress = !IsReferenceWriteLink(receiverType)
+        ownerBuilder := receiverType as TypeBuilder
+        if (ownerBuilder != null) {
+            ownerDef := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, ownerBuilder)
+            if (ownerDef == null) {
+                return false
+            }
+            let sourceField: System.Reflection.Emit.FieldBuilder = null
+            if (ColumnarSourceMemberChainResolver.TryFindFieldOnChain(ownerDef, memberName, out sourceField) && sourceField != null) {
+                if (sourceField.IsStatic || sourceField.IsLiteral) {
+                    return false
+                }
+                target.Kind = ColumnarStorageTarget.InstanceFieldKind()
+                target.Field = sourceField
+                target.ValueType = sourceField.FieldType
+                return true
+            }
             let sourceGetter: System.Reflection.MethodInfo? = null
             let sourceSetter: System.Reflection.MethodInfo? = null
             let sourcePropertyType: System.Type? = null
             if (!TryFindSourcePropertyAccessors(ownerDef, memberName, out sourceGetter, out sourceSetter, out sourcePropertyType)) {
                 return false
             }
-            return TryEmitPropertyReadModifyWrite(chain, sourceGetter, sourceSetter, sourcePropertyType, -1, stepOperator, true, keepValue, out resolvedClrType)
-        }
-
-        targetType := field.FieldType
-        if (!IsSteppableTargetType(targetType)) {
-            return false
-        }
-
-        if (!EmitMemberWriteLocator(chain)) {
-            return false
-        }
-        _il.Emit(OpCodes.Dup)
-        _il.Emit(OpCodes.Ldfld, field)
-        oldValue: LocalBuilder? = null
-        if (keepValue) {
-            oldValue = _il.DeclareLocal(targetType)
-            _il.Emit(OpCodes.Stloc, oldValue)
-            _il.Emit(OpCodes.Ldloc, oldValue)
-        }
-        EmitPostfixStep(targetType, ColumnarNodeTextFacts.Text(_nodes, _source, idx))
-        _il.Emit(OpCodes.Stfld, field)
-        if (oldValue != null) {
-            _il.Emit(OpCodes.Ldloc, oldValue)
-        }
-
-        resolvedClrType = targetType
-        return true
-    }
-
-    private func TryEmitCurrentInstancePropertyStep(idx: int, memberName: string, keepValue: bool, out resolvedClrType: Type): bool {
-        resolvedClrType = null
-        currentStruct := _currentStruct
-        if (currentStruct == null) {
-            return false
-        }
-        let ownProperty: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
-        let propertyOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef = null
-        if (!TryFindPropertyOnChain(currentStruct, memberName, out propertyOwner, out ownProperty) || propertyOwner == null || ownProperty == null || ownProperty.Setter == null || ownProperty.IsInitOnly) {
-            return false
-        }
-        // A property of a GENERIC BASE would have to be rebound to the base instantiation this type
-        // derives from, which this arm does not model; the type's own accessors rebind to the current
-        // instantiation.
-        if (propertyOwner.Builder.IsGenericTypeDefinition && !Object.ReferenceEquals(propertyOwner, currentStruct)) {
-            return false
-        }
-        propertyType := ownProperty.PropertyType
-        if (!IsSteppableTargetType(propertyType)) {
-            return false
-        }
-        _il.Emit(OpCodes.Ldarg_0)
-        _il.Emit(OpCodes.Dup)
-        _il.Emit(OpCodes.Callvirt, ColumnarSourceSelfInstantiation.Bind(ownProperty.Getter))
-        oldValue: LocalBuilder? = null
-        if (keepValue) {
-            oldValue = _il.DeclareLocal(propertyType)
-            _il.Emit(OpCodes.Dup)
-            _il.Emit(OpCodes.Stloc, oldValue)
-        }
-        EmitPostfixStep(propertyType, ColumnarNodeTextFacts.Text(_nodes, _source, idx))
-        _il.Emit(OpCodes.Callvirt, ColumnarSourceSelfInstantiation.BindSetter(ownProperty))
-        if (oldValue != null) {
-            _il.Emit(OpCodes.Ldloc, oldValue)
-        }
-        resolvedClrType = propertyType
-        return true
-    }
-
-    // A COMPOUND ASSIGNMENT TO A MEMBER OF THE CURRENT INSTANCE: `Count += 2` inside the type that
-    // declares `Count` (or inherits it). The receiver is `this` — loaded once and `dup`ed — and the
-    // member is its storage when the chain declares a field of that name (a field, or a get/set
-    // auto-property, whose storage this assembly reaches directly), else its accessors. The receiver
-    // condition is the one the `Count++` arm uses: a reference type's `this`, or a constructor's.
-    private func TryEmitCurrentInstanceCompound(memberName: string, valueNode: int, assignOp: string): bool {
-        if (_currentStruct == null || !(_currentStruct.IsReference || _isConstructorBody)) {
-            return false
-        }
-        let ownField: System.Reflection.Emit.FieldBuilder = null
-        if (ColumnarSourceMemberChainResolver.TryFindFieldOnChain(_currentStruct, memberName, out ownField) && ownField != null) {
-            if (ownField.IsInitOnly || ownField.IsLiteral) {
-                return false
-            }
-            // A field of a GENERIC BASE would have to be rebound to the base instantiation this type
-            // derives from, which this arm does not model; the type's own generic fields rebind to
-            // the current instantiation.
-            fieldOwner := ownField.DeclaringType
-            if (fieldOwner != null && fieldOwner.IsGenericTypeDefinition && !Object.ReferenceEquals(fieldOwner, _currentStruct.Builder)) {
-                return false
-            }
-            boundField := ColumnarSourceSelfInstantiation.BindField(ownField)
-            fieldType := ownField.FieldType
-            _il.Emit(OpCodes.Ldarg_0)
-            _il.Emit(OpCodes.Dup)
-            _il.Emit(OpCodes.Ldfld, boundField)
-            let fieldValueType: System.Type? = null
-            if (!TryEmitIntLiteralAsType(valueNode, fieldType, out fieldValueType) && !EmitExpression(valueNode, out fieldValueType)) {
-                return false
-            }
-            if (!TryEmitCompoundOperation(assignOp, fieldType, fieldValueType)) {
-                return false
-            }
-            _il.Emit(OpCodes.Stfld, boundField)
+            target.Kind = ColumnarStorageTarget.InstancePropertyKind()
+            target.Getter = sourceGetter
+            target.Setter = sourceSetter
+            target.VirtualAccessors = !target.ReceiverIsAddress
+            target.ValueType = sourcePropertyType
             return true
         }
-        let ownProperty: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
-        if (!_currentStruct.IsReference || !TryFindPropertyOnChain(_currentStruct, memberName, out ownProperty) || ownProperty == null || ownProperty.Setter == null || ownProperty.IsInitOnly) {
+        if (RuntimeTypeShapeFacts.ContainsBuilderBoundType(receiverType)) {
             return false
         }
-        propertyType := ownProperty.PropertyType
-        _il.Emit(OpCodes.Ldarg_0)
-        _il.Emit(OpCodes.Dup)
-        _il.Emit(OpCodes.Callvirt, ColumnarSourceSelfInstantiation.Bind(ownProperty.Getter))
-        let propertyValueType: System.Type? = null
-        if (!TryEmitIntLiteralAsType(valueNode, propertyType, out propertyValueType) && !EmitExpression(valueNode, out propertyValueType)) {
+        reflectedField := receiverType.GetField(memberName)
+        if (reflectedField != null) {
+            if (reflectedField.IsStatic || reflectedField.IsInitOnly || reflectedField.IsLiteral) {
+                return false
+            }
+            target.Kind = ColumnarStorageTarget.InstanceFieldKind()
+            target.Field = reflectedField
+            target.ValueType = reflectedField.FieldType
+            return true
+        }
+        let reflectedGetter: System.Reflection.MethodInfo? = null
+        let reflectedSetter: System.Reflection.MethodInfo? = null
+        let reflectedType: System.Type? = null
+        if (!TryFindReflectedPropertyAccessors(receiverType, memberName, out reflectedGetter, out reflectedSetter, out reflectedType)) {
             return false
         }
-        if (!TryEmitCompoundOperation(assignOp, propertyType, propertyValueType)) {
-            return false
-        }
-        _il.Emit(OpCodes.Callvirt, ColumnarSourceSelfInstantiation.BindSetter(ownProperty))
+        target.Kind = ColumnarStorageTarget.InstancePropertyKind()
+        target.Getter = reflectedGetter
+        target.Setter = reflectedSetter
+        target.VirtualAccessors = !target.ReceiverIsAddress && (reflectedGetter.IsVirtual || reflectedSetter.IsVirtual)
+        target.ValueType = reflectedType
         return true
     }
 
-    // A PROPERTY'S READ-MODIFY-WRITE: `p.Count += 2`, `p.Count++`. The receiver is evaluated ONCE —
-    // the chain's locator, `dup`ed — then the getter reads, the operation combines, and the setter
-    // stores, exactly as C# lowers the same statement. A value-typed owner is reached by address and
-    // its accessors are `call`ed; a reference owner's are `callvirt`ed. `valueNode` is the right-hand
-    // side of a compound assignment (`isStep` false, `op` its operator) or -1 for a step (`isStep`
-    // true, `op` the `++`/`--` text); `keepValue` leaves the PRE-step value on the stack, N#'s postfix
-    // semantics.
-    private func TryEmitPropertyReadModifyWrite(chain: ColumnarMemberWriteChain, getter: MethodInfo, setter: MethodInfo, propertyType: Type, valueNode: int, op: string, isStep: bool, keepValue: bool, out resolvedClrType: Type): bool {
-        resolvedClrType = null
-        if (getter == null || setter == null || propertyType == null || getter.IsStatic || setter.IsStatic) {
+    // Source indexers have signature facts before their TypeBuilder can be reflected.
+    private func TryResolveSourceIndexer(node: int, target: ColumnarStorageTarget): bool {
+        if (_nodes.ChildCount(node) != 2) {
             return false
         }
-        if (isStep && !IsSteppableTargetType(propertyType)) {
+        receiver := UnwrapParenthesizedNode(Child(node, 0))
+        let receiverType: System.Type? = null
+        isThis := _nodes.Kind(receiver) == ColumnarExpressionNodeKind.ThisExpression && _currentStruct != null
+        if (isThis) {
+            receiverType = _currentStruct.Builder
+        } else if (!TryGetPreflightExpressionType(receiver, out receiverType) || receiverType == null) {
             return false
         }
-        if (!EmitMemberWriteLocator(chain)) {
+        def := FindDefByType(receiverType)
+        let closedDef: ColumnarStructDef = null
+        let arguments: System.Type[] = Type.EmptyTypes
+        if (def == null && TryGetClosedReceiverDef(receiverType, out closedDef, out arguments)) {
+            def = closedDef
+        }
+        if (def == null || def.Indexer == null) {
             return false
         }
-        ownerIsValue := chain.ReceiverType != null && !IsReferenceWriteLink(chain.ReceiverType)
-        getterOpcode := OpCodes.Call
-        if (getter.IsVirtual && !ownerIsValue) {
-            getterOpcode = OpCodes.Callvirt
+
+        indexer := def.Indexer
+        target.Kind = ColumnarStorageTarget.IndexerKind()
+        target.ReceiverIsThis = isThis
+        target.ReceiverNode = receiver
+        target.IndexNode = Child(node, 1)
+        target.ReceiverType = receiverType
+        target.ReceiverIsAddress = !def.IsReference
+        target.VirtualAccessors = def.IsReference
+        if (arguments.Length == 0) {
+            target.IndexType = indexer.IndexParameterTypes[0]
+            target.ValueType = indexer.PropertyType
+            target.Getter = ColumnarSourceSelfInstantiation.Bind(indexer.Getter)
+            if (indexer.Setter != null) {
+                target.Setter = ColumnarSourceSelfInstantiation.BindSetter(indexer)
+            }
+        } else {
+            target.IndexType = ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(indexer.IndexParameterTypes[0], arguments)
+            target.ValueType = ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(indexer.PropertyType, arguments)
+            target.Getter = TypeBuilder.GetMethod(receiverType, indexer.Getter)
+            if (indexer.Setter != null) {
+                target.Setter = TypeBuilder.GetMethod(receiverType, indexer.Setter)
+            }
         }
-        setterOpcode := OpCodes.Call
-        if (setter.IsVirtual && !ownerIsValue) {
-            setterOpcode = OpCodes.Callvirt
+        return true
+    }
+
+    // `a[i]`: an element of a single-dimension array, or a `List<T>` / dictionary indexer. The receiver
+    // and index are evaluated once by the prefix; the element is then read and written through them.
+    private func TryResolveElementStorage(node: int, target: ColumnarStorageTarget): bool {
+        if (TryResolveSourceIndexer(node, target)) {
+            return target.Setter != null
         }
+        if (_nodes.ChildCount(node) != 2) {
+            return false
+        }
+        receiverNode := Child(node, 0)
+        let receiverType: System.Type? = null
+        if (!TryGetPreflightExpressionType(receiverNode, out receiverType) || receiverType == null) {
+            return false
+        }
+        target.ReceiverNode = receiverNode
+        target.IndexNode = Child(node, 1)
+        target.ReceiverType = receiverType
+        if (ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(receiverType)) {
+            target.Kind = ColumnarStorageTarget.ArrayElementKind()
+            target.IndexType = typeof(int)
+            target.ValueType = ColumnarEmitReflectionFacts.RequiredElementType(receiverType.GetElementType(), "System.Type.GetElementType() on an established array CLR shape")
+            return true
+        }
+        if (!IsSupportedIndexableCollectionType(receiverType)) {
+            return false
+        }
+        definition := receiverType.GetGenericTypeDefinition()
+        isList := definition == typeof(List<int>).GetGenericTypeDefinition()
+        target.Kind = ColumnarStorageTarget.IndexerKind()
+        target.IndexType = isList ? typeof(int) : receiverType.GetGenericArguments()[0]
+        target.ValueType = isList ? receiverType.GetGenericArguments()[0] : receiverType.GetGenericArguments()[1]
+        target.Getter = ResolveClosedGenericMethod(receiverType, definition.GetMethod("get_Item"), "open member lookup: GetMethod(\"get_Item\")")
+        target.Setter = ResolveClosedGenericMethod(receiverType, definition.GetMethod("set_Item"), "open member lookup: GetMethod(\"set_Item\")")
+        target.VirtualAccessors = true
+        return true
+    }
+
+    // EVALUATE THE LOCATION'S RECEIVER AND INDEX ONCE, into temps, before anything reads the storage.
+    private func EmitStoragePrefix(target: ColumnarStorageTarget): bool {
+        return EmitStoragePrefix(target, false)
+    }
+
+    private func EmitStoragePrefix(target: ColumnarStorageTarget, allowValueReceiverCopy: bool): bool {
+        kind := target.Kind
+        if ((kind == ColumnarStorageTarget.InstanceFieldKind() || kind == ColumnarStorageTarget.InstancePropertyKind()) && !target.ReceiverIsThis) {
+            receiverType := must target.Chain.ReceiverType
+            if (!EmitMemberWriteLocator(target.Chain)) {
+                return false
+            }
+            receiverTempType := target.ReceiverIsAddress ? receiverType.MakeByRefType() : receiverType
+            target.ReceiverTemp = _il.DeclareLocal(receiverTempType)
+            _il.Emit(OpCodes.Stloc, target.ReceiverTemp)
+            return true
+        }
+        if (kind == ColumnarStorageTarget.ArrayElementKind() || kind == ColumnarStorageTarget.IndexerKind()) {
+            receiverType := must target.ReceiverType
+            if (target.ReceiverIsThis) {
+                _il.Emit(OpCodes.Ldarg_0)
+                thisTempType := target.ReceiverIsAddress ? receiverType.MakeByRefType() : receiverType
+                target.ReceiverTemp = _il.DeclareLocal(thisTempType)
+            } else if (target.ReceiverIsAddress) {
+                let addressType: System.Type? = null
+                if (TryGetAddressableTargetType(target.ReceiverNode, out addressType) && TypesEquivalent(addressType, receiverType)) {
+                    if (!EmitAddressOfByRefTarget(target.ReceiverNode, receiverType)) {
+                        return false
+                    }
+                } else {
+                    let receiverValueType: System.Type? = null
+                    if (!allowValueReceiverCopy || !EmitExpression(target.ReceiverNode, out receiverValueType)) {
+                        return false
+                    }
+                    copy := _il.DeclareLocal(receiverType)
+                    _il.Emit(OpCodes.Stloc, copy)
+                    _il.Emit(OpCodes.Ldloca, copy)
+                }
+                target.ReceiverTemp = _il.DeclareLocal(receiverType.MakeByRefType())
+            } else {
+                let emittedReceiverType: System.Type? = null
+                if (!EmitExpression(target.ReceiverNode, out emittedReceiverType) || !TypesEquivalent(emittedReceiverType, receiverType)) {
+                    return false
+                }
+                target.ReceiverTemp = _il.DeclareLocal(receiverType)
+            }
+            _il.Emit(OpCodes.Stloc, target.ReceiverTemp)
+            indexType := must target.IndexType
+            if (kind == ColumnarStorageTarget.ArrayElementKind()) {
+                let emittedIndexType: System.Type? = null
+                if (!EmitExpression(target.IndexNode, out emittedIndexType) || emittedIndexType != typeof(int)) {
+                    return false
+                }
+            } else {
+                let indexValueType: System.Type? = null
+                if (!TryEmitAssignableValue(target.IndexNode, indexType, out indexValueType)) {
+                    return false
+                }
+            }
+            target.IndexTemp = _il.DeclareLocal(indexType)
+            _il.Emit(OpCodes.Stloc, target.IndexTemp)
+        }
+        return true
+    }
+
+    // Push what a load or a store needs UNDER the value: the receiver (and index), or nothing.
+    private func EmitStorageOperands(target: ColumnarStorageTarget): void {
+        kind := target.Kind
+        if (kind == ColumnarStorageTarget.IndirectKind()) {
+            ColumnarArgumentInstructionEmitter.EmitLoad(_il, target.ParamOrdinal)
+        } else if (kind == ColumnarStorageTarget.BoxValueKind()) {
+            if (target.BoxCaptureField != null) {
+                _il.Emit(OpCodes.Ldarg_0)
+                _il.Emit(OpCodes.Ldfld, must target.BoxCaptureField)
+            } else {
+                _il.Emit(OpCodes.Ldloc, must target.BoxLocal)
+            }
+        } else if (kind == ColumnarStorageTarget.InstanceFieldKind() || kind == ColumnarStorageTarget.InstancePropertyKind()) {
+            if (target.ReceiverIsThis) {
+                _il.Emit(OpCodes.Ldarg_0)
+            } else {
+                _il.Emit(OpCodes.Ldloc, must target.ReceiverTemp)
+            }
+        } else if (kind == ColumnarStorageTarget.ArrayElementKind() || kind == ColumnarStorageTarget.IndexerKind()) {
+            _il.Emit(OpCodes.Ldloc, must target.ReceiverTemp)
+            _il.Emit(OpCodes.Ldloc, must target.IndexTemp)
+        }
+    }
+
+    private func EmitStorageLoad(target: ColumnarStorageTarget): void {
+        EmitStorageOperands(target)
+        kind := target.Kind
+        valueType := must target.ValueType
+        if (kind == ColumnarStorageTarget.LocalKind()) {
+            _il.Emit(OpCodes.Ldloc, must target.Local)
+        } else if (kind == ColumnarStorageTarget.ArgumentKind()) {
+            ColumnarArgumentInstructionEmitter.EmitLoad(_il, target.ParamOrdinal)
+        } else if (kind == ColumnarStorageTarget.IndirectKind()) {
+            EmitLoadByRefElement(valueType)
+        } else if (kind == ColumnarStorageTarget.BoxValueKind() || kind == ColumnarStorageTarget.InstanceFieldKind()) {
+            _il.Emit(OpCodes.Ldfld, must target.Field)
+        } else if (kind == ColumnarStorageTarget.StaticFieldKind()) {
+            _il.Emit(OpCodes.Ldsfld, must target.Field)
+        } else if (kind == ColumnarStorageTarget.ArrayElementKind()) {
+            EmitArrayElementLoad(valueType)
+        } else {
+            EmitStorageAccessorCall(target, must target.Getter)
+        }
+    }
+
+    // STORE THE VALUE ON TOP OF THE STACK. A kind whose store needs operands under the value parks it
+    // in a temp first; `StoresFromStack` kinds take it as it is.
+    private func EmitStorageStore(target: ColumnarStorageTarget): bool {
+        kind := target.Kind
+        valueType := must target.ValueType
+        if (kind == ColumnarStorageTarget.LocalKind()) {
+            _il.Emit(OpCodes.Stloc, must target.Local)
+            return true
+        }
+        if (kind == ColumnarStorageTarget.ArgumentKind()) {
+            ColumnarArgumentInstructionEmitter.EmitStore(_il, target.ParamOrdinal)
+            return true
+        }
+        if (kind == ColumnarStorageTarget.StaticFieldKind()) {
+            _il.Emit(OpCodes.Stsfld, must target.Field)
+            return true
+        }
+        if (kind == ColumnarStorageTarget.StaticPropertyKind()) {
+            _il.Emit(OpCodes.Call, must target.Setter)
+            return true
+        }
+        valueTemp := _il.DeclareLocal(valueType)
+        _il.Emit(OpCodes.Stloc, valueTemp)
+        EmitStorageOperands(target)
+        _il.Emit(OpCodes.Ldloc, valueTemp)
+        if (kind == ColumnarStorageTarget.IndirectKind()) {
+            EmitStoreByRefElement(valueType)
+            return true
+        }
+        if (kind == ColumnarStorageTarget.BoxValueKind() || kind == ColumnarStorageTarget.InstanceFieldKind()) {
+            _il.Emit(OpCodes.Stfld, must target.Field)
+            return true
+        }
+        if (kind == ColumnarStorageTarget.ArrayElementKind()) {
+            return EmitArrayElementStore(valueType)
+        }
+        EmitStorageAccessorCall(target, must target.Setter)
+        return true
+    }
+
+    private func EmitStorageAccessorCall(target: ColumnarStorageTarget, accessor: MethodInfo): void {
+        if (target.VirtualAccessors && !accessor.IsStatic) {
+            _il.Emit(OpCodes.Callvirt, accessor)
+        } else {
+            _il.Emit(OpCodes.Call, accessor)
+        }
+    }
+
+    // STORE THE NEW VALUE AND, WHEN THE FORM IS A VALUE, LEAVE IT ON THE STACK.
+    private func EmitStorageStoreKeeping(target: ColumnarStorageTarget, keepValue: bool): bool {
+        if (!keepValue) {
+            return EmitStorageStore(target)
+        }
+        kept := _il.DeclareLocal(must target.ValueType)
         _il.Emit(OpCodes.Dup)
-        _il.Emit(getterOpcode, getter)
-        if (isStep) {
-            oldValue: LocalBuilder? = null
+        _il.Emit(OpCodes.Stloc, kept)
+        if (!EmitStorageStore(target)) {
+            return false
+        }
+        _il.Emit(OpCodes.Ldloc, kept)
+        return true
+    }
+
+    // `x++`, `x--`, `++x`, `--x` on any assignable storage. A postfix form used as a value is the value
+    // BEFORE the step; a prefix form is the value after it.
+    private func TryEmitStorageStep(idx: int, keepValue: bool, out resolvedClrType: Type): bool {
+        resolvedClrType = null
+        if (_nodes.ChildCount(idx) != 1) {
+            return false
+        }
+        isPrefix := _nodes.Kind(idx) == ColumnarExpressionNodeKind.UnaryExpression
+        op := ColumnarNodeTextFacts.Text(_nodes, _source, idx)
+        let target: ColumnarStorageTarget = null
+        if (!TryResolveStorageTarget(Child(idx, 0), out target) || !IsSteppableTargetType(must target.ValueType) || !EmitStoragePrefix(target)) {
+            return false
+        }
+        valueType := must target.ValueType
+        EmitStorageLoad(target)
+        oldValue: LocalBuilder? = null
+        if (keepValue && !isPrefix) {
+            oldValue = _il.DeclareLocal(valueType)
+            _il.Emit(OpCodes.Dup)
+            _il.Emit(OpCodes.Stloc, oldValue)
+        }
+        if (!EmitPostfixStep(valueType, op)) {
+            return false
+        }
+        if (!EmitStorageStoreKeeping(target, keepValue && isPrefix)) {
+            return false
+        }
+        if (oldValue != null) {
+            _il.Emit(OpCodes.Ldloc, oldValue)
+        }
+        resolvedClrType = valueType
+        return true
+    }
+
+    // AN ASSIGNMENT, compound or not, on any assignable storage. `=` writes the converted value;
+    // `op=` reads, combines and writes back (C#'s two rules: the result converts implicitly, or the
+    // operator is predefined and the value converts to the target — `b += 1` on a `byte`); `??=`
+    // writes only when the storage holds no value. `keepValue` leaves the assignment's value.
+    private func TryEmitStorageAssignment(expr: int, keepValue: bool, out resolvedClrType: Type): bool {
+        resolvedClrType = null
+        if (_nodes.ChildCount(expr) != 2) {
+            return false
+        }
+        assignOp := ColumnarNodeTextFacts.Text(_nodes, _source, expr)
+        valueNode := Child(expr, 1)
+        let target: ColumnarStorageTarget = null
+        if (!TryResolveStorageTarget(Child(expr, 0), out target)) {
+            return false
+        }
+        valueType := must target.ValueType
+        if (assignOp == "??=") {
+            return TryEmitStorageCoalesce(target, valueNode, keepValue, out resolvedClrType)
+        }
+        op := ""
+        if (assignOp != "=") {
+            op = CompoundBinaryOperatorText(assignOp)
+            if (op == "") {
+                return false
+            }
+        }
+        if (!EmitStoragePrefix(target)) {
+            return false
+        }
+        if (op == "") {
+            let assignedType: System.Type? = null
+            if (!TryEmitAssignableValue(valueNode, valueType, out assignedType)) {
+                return false
+            }
+        } else {
+            EmitStorageLoad(target)
+            if (!TryEmitCompoundValue(op, valueType, valueNode)) {
+                return false
+            }
+        }
+        if (!EmitStorageStoreKeeping(target, keepValue)) {
+            return false
+        }
+        resolvedClrType = valueType
+        return true
+    }
+
+    // `x ??= v`: read the storage once; when it holds a value, that is the answer and nothing is
+    // written; otherwise `v` is converted to the storage type, stored, and is the answer. Over a `T?`
+    // storage with a `T` right-hand side the answer is the `T` (C#'s rule), so `(z ??= 9)` is an int.
+    private func TryEmitStorageCoalesce(target: ColumnarStorageTarget, valueNode: int, keepValue: bool, out resolvedClrType: Type): bool {
+        resolvedClrType = null
+        storageType := must target.ValueType
+        nullableStorage := ColumnarTypeOfPlanner.IsSupportedNullable(storageType)
+        if (!nullableStorage && (storageType.IsValueType || storageType.IsGenericParameter)) {
+            return false
+        }
+        resultType := storageType
+        if (nullableStorage) {
+            underlying := storageType.GetGenericArguments()[0]
+            let preflightValueType: System.Type? = null
+            if (TryGetPreflightExpressionType(valueNode, out preflightValueType) && preflightValueType != null && !ColumnarTypeOfPlanner.IsSupportedNullable(preflightValueType) && preflightValueType != typeof(object)) {
+                resultType = underlying
+            }
+        }
+        if (!EmitStoragePrefix(target)) {
+            return false
+        }
+        EmitStorageLoad(target)
+        current := _il.DeclareLocal(storageType)
+        _il.Emit(OpCodes.Stloc, current)
+        presentLabel := _il.DefineLabel()
+        endLabel := _il.DefineLabel()
+        if (nullableStorage) {
+            _il.Emit(OpCodes.Ldloca, current)
+            _il.Emit(OpCodes.Call, ResolveNullableGetter(storageType, "HasValue"))
+        } else {
+            _il.Emit(OpCodes.Ldloc, current)
+        }
+        _il.Emit(OpCodes.Brtrue, presentLabel)
+        let assignedType: System.Type? = null
+        if (!TypesEquivalent(resultType, storageType)) {
+            // The `T` is converted once, kept as the answer, and wrapped for the store.
+            if (!TryEmitAssignableValue(valueNode, resultType, out assignedType)) {
+                return false
+            }
+            answer := _il.DeclareLocal(resultType)
+            _il.Emit(OpCodes.Stloc, answer)
+            _il.Emit(OpCodes.Ldloc, answer)
+            _il.Emit(OpCodes.Newobj, ResolveNullableConstructor(storageType))
+            if (!EmitStorageStore(target)) {
+                return false
+            }
             if (keepValue) {
-                oldValue = _il.DeclareLocal(propertyType)
-                _il.Emit(OpCodes.Stloc, oldValue)
-                _il.Emit(OpCodes.Ldloc, oldValue)
+                _il.Emit(OpCodes.Ldloc, answer)
             }
-            EmitPostfixStep(propertyType, op)
-            _il.Emit(setterOpcode, setter)
-            if (oldValue != null) {
-                _il.Emit(OpCodes.Ldloc, oldValue)
+        } else {
+            if (!TryEmitAssignableValue(valueNode, storageType, out assignedType)) {
+                return false
             }
-            resolvedClrType = propertyType
+            if (!EmitStorageStoreKeeping(target, keepValue)) {
+                return false
+            }
+        }
+        _il.Emit(OpCodes.Br, endLabel)
+        _il.MarkLabel(presentLabel)
+        if (keepValue) {
+            if (TypesEquivalent(resultType, storageType)) {
+                _il.Emit(OpCodes.Ldloc, current)
+            } else {
+                _il.Emit(OpCodes.Ldloca, current)
+                _il.Emit(OpCodes.Call, ResolveNullableGetter(storageType, "Value"))
+            }
+        }
+        _il.MarkLabel(endLabel)
+        resolvedClrType = resultType
+        return true
+    }
+
+    // THE TYPE AN ASSIGNMENT OR STEP USED AS A VALUE HAS, without emitting: the storage's type, or for
+    // `??=` over a `T?` with a `T` right-hand side, the `T`.
+    private func TryGetStorageFormPreflightType(node: int, out resolvedType: Type): bool {
+        resolvedType = null
+        targetNode := Child(node, 0)
+        let target: ColumnarStorageTarget = null
+        if (!TryResolveStorageTarget(targetNode, out target) || target.ValueType == null) {
+            return false
+        }
+        storageType := must target.ValueType
+        resolvedType = storageType
+        if (_nodes.Kind(node) == ColumnarExpressionNodeKind.AssignmentExpression && ColumnarNodeTextFacts.Text(_nodes, _source, node) == "??=" && ColumnarTypeOfPlanner.IsSupportedNullable(storageType)) {
+            let valueType: System.Type? = null
+            if (TryGetPreflightExpressionType(Child(node, 1), out valueType) && valueType != null && !ColumnarTypeOfPlanner.IsSupportedNullable(valueType) && valueType != typeof(object)) {
+                resolvedType = storageType.GetGenericArguments()[0]
+            }
+        }
+        return true
+    }
+
+    // THE COMBINED VALUE OF `target op value`, with the target's current value already on the stack;
+    // leaves a value of exactly `targetType`.
+    private func TryEmitCompoundValue(op: string, targetType: Type, valueNode: int): bool {
+        // DELEGATE COMBINATION: `handler += h` is `Delegate.Combine`, `-=` `Delegate.Remove`. A lambda
+        // or method group on the right takes the target's delegate type.
+        if ((op == "+" || op == "-") && IsDelegateStorageType(targetType)) {
+            if (IsContextualDelegateValueNode(valueNode)) {
+                if (!EmitDeclaredCallArgument(valueNode, targetType, true)) {
+                    return false
+                }
+            } else {
+                let delegateValueType: System.Type? = null
+                if (!EmitExpression(valueNode, out delegateValueType) || !TryEmitStorageConversion(delegateValueType, targetType)) {
+                    return false
+                }
+            }
+            combineName := op == "+" ? "Combine" : "Remove"
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(Delegate).GetMethod(combineName, [typeof(Delegate), typeof(Delegate)]), "CLR method Delegate." + combineName)
+            _il.Emit(OpCodes.Castclass, targetType)
             return true
         }
+        // STRING APPEND: `s += v` is `s + v`, whatever `v` is — the same concatenation the binary `+`
+        // performs.
+        if (op == "+" && targetType == typeof(string)) {
+            let appendedType: System.Type? = null
+            if (TryGetPreflightExpressionType(valueNode, out appendedType) && appendedType == typeof(string)) {
+                if (!EmitExpression(valueNode, out appendedType)) {
+                    return false
+                }
+                ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(string).GetMethod(nameof(string.Concat), [typeof(string), typeof(string)]), "CLR method Concat")
+                return true
+            }
+            if (!EmitStringConcatOperandAsObject(valueNode)) {
+                return false
+            }
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(string).GetMethod(nameof(string.Concat), [typeof(object), typeof(object)]), "CLR method Concat")
+            return true
+        }
+        // A LIFTED TARGET combines through the lifted binary, absent in, absent out.
+        if (ColumnarTypeOfPlanner.IsSupportedNullable(targetType)) {
+            let liftedValueType: System.Type? = null
+            adopted := op != "<<" && op != ">>" && TryEmitIntLiteralAsType(valueNode, targetType.GetGenericArguments()[0], out liftedValueType)
+            if (!adopted && !EmitExpression(valueNode, out liftedValueType)) {
+                return false
+            }
+            return TryEmitLiftedCompoundOperation(op, targetType, liftedValueType)
+        }
+        // Everything else: park the target's value, evaluate the right-hand side (an integer literal
+        // adopts the target's type, as in any assignment — but never a shift COUNT, which is an `int`
+        // whatever the shifted type is), and combine the two under the binary operator's own selection.
+        targetTemp := _il.DeclareLocal(targetType)
+        _il.Emit(OpCodes.Stloc, targetTemp)
         let valueType: System.Type? = null
-        if (!TryEmitIntLiteralAsType(valueNode, propertyType, out valueType) && !EmitExpression(valueNode, out valueType)) {
+        adopted := op != "<<" && op != ">>" && TryEmitIntLiteralAsType(valueNode, targetType, out valueType)
+        if (!adopted && !EmitExpression(valueNode, out valueType)) {
             return false
         }
-        if (!TryEmitCompoundOperation(op, propertyType, valueType)) {
+        if (valueType == null || ColumnarTypeOfPlanner.IsSupportedNullable(valueType)) {
             return false
         }
-        _il.Emit(setterOpcode, setter)
-        resolvedClrType = propertyType
+        valueTemp := _il.DeclareLocal(valueType)
+        _il.Emit(OpCodes.Stloc, valueTemp)
+        return TryEmitParkedCompoundOperation(op, targetType, targetTemp, valueType, valueTemp)
+    }
+
+    private func IsDelegateStorageType(t: Type): bool {
+        if (t == null || t.IsGenericParameter) {
+            return false
+        }
+        if (t is TypeBuilder) {
+            return t.BaseType == typeof(MulticastDelegate)
+        }
+        return t != typeof(Delegate) && t != typeof(MulticastDelegate) && typeof(Delegate).IsAssignableFrom(t)
+    }
+
+    // THE BINARY OPERATION OF A COMPOUND ASSIGNMENT, both operands parked. The operator is selected
+    // exactly as `target op value` selects it — a source or runtime user-defined operator, then the
+    // predefined families over the promoted operand type — and the result is converted back to the
+    // target: implicitly when it converts, else (C#'s second rule) explicitly, when the operator is
+    // predefined and the right-hand side itself converts to the target or the operator is a shift.
+    private func TryEmitParkedCompoundOperation(op: string, targetType: Type, targetTemp: LocalBuilder, valueType: Type, valueTemp: LocalBuilder): bool {
+        leftParameter: System.Type? = null
+        rightParameter: System.Type? = null
+        operatorMethod: System.Reflection.MethodInfo? = null
+        resultType: System.Type? = null
+        if (!TrySelectLiftedElementBinary(op, targetType, valueType, out leftParameter, out rightParameter, out operatorMethod, out resultType)) {
+            return false
+        }
+        _il.Emit(OpCodes.Ldloc, targetTemp)
+        if (!TypesEquivalent(targetType, leftParameter) && !TryEmitImplicitWidening(targetType, leftParameter)) {
+            return false
+        }
+        _il.Emit(OpCodes.Ldloc, valueTemp)
+        if (!TypesEquivalent(valueType, rightParameter) && !TryEmitImplicitWidening(valueType, rightParameter)) {
+            return false
+        }
+        if (operatorMethod != null) {
+            _il.Emit(OpCodes.Call, operatorMethod)
+        } else {
+            if (!EmitPrimitiveElementBinary(op, must leftParameter, false)) {
+                return false
+            }
+        }
+        result := must resultType
+        if (TypesEquivalent(result, targetType)) {
+            return true
+        }
+        if (operatorMethod == null && ColumnarNumericFacts.IsPrimitiveNumeric(targetType) && ColumnarNumericFacts.IsPrimitiveNumeric(result)) {
+            isShift := op == "<<" || op == ">>"
+            if (!isShift && !TypesEquivalent(valueType, targetType) && !ColumnarNumericFacts.IsImplicitNumericConversion(valueType, targetType)) {
+                return false
+            }
+            return EmitCompoundNarrowing(result, targetType)
+        }
+        return TryEmitStorageConversion(result, targetType)
+    }
+
+    // THE EXPLICIT CONVERSION BACK TO A COMPOUND ASSIGNMENT'S TARGET (`b += 1` on a `byte` is
+    // `b = (byte)(b + 1)`), honouring the enclosing `checked` context as the arithmetic does.
+    private func EmitCompoundNarrowing(source: Type, target: Type): bool {
+        if (!_overflowCheckingEnabled || source == typeof(double) || source == typeof(float)) {
+            return TryEmitCastConversion(source, target)
+        }
+        unsignedSource := source == typeof(uint) || source == typeof(ulong)
+        narrowingOpcode := OpCodes.Nop
+        if (target == typeof(byte)) {
+            narrowingOpcode = unsignedSource ? OpCodes.Conv_Ovf_U1_Un : OpCodes.Conv_Ovf_U1
+        } else if (target == typeof(sbyte)) {
+            narrowingOpcode = unsignedSource ? OpCodes.Conv_Ovf_I1_Un : OpCodes.Conv_Ovf_I1
+        } else if (target == typeof(short)) {
+            narrowingOpcode = unsignedSource ? OpCodes.Conv_Ovf_I2_Un : OpCodes.Conv_Ovf_I2
+        } else if (target == typeof(ushort) || target == typeof(char)) {
+            narrowingOpcode = unsignedSource ? OpCodes.Conv_Ovf_U2_Un : OpCodes.Conv_Ovf_U2
+        } else if (target == typeof(int)) {
+            narrowingOpcode = unsignedSource ? OpCodes.Conv_Ovf_I4_Un : OpCodes.Conv_Ovf_I4
+        } else if (target == typeof(uint)) {
+            narrowingOpcode = unsignedSource ? OpCodes.Conv_Ovf_U4_Un : OpCodes.Conv_Ovf_U4
+        } else {
+            return TryEmitCastConversion(source, target)
+        }
+        narrowingEmitter := _il
+        narrowingEmitter.Emit(narrowingOpcode)
         return true
     }
 
@@ -24208,17 +25362,21 @@ sealed class ColumnarIlEmitter {
         return true
     }
 
-    // WHAT `++` AND `--` CAN STEP: the three integral slots the step instruction is written for, or
-    // a `T?` over one of them -- a lifted step is the same instruction under a presence test.
-    private static func IsSteppableTargetType(targetType: Type): bool {
+    // WHAT `++` AND `--` CAN STEP: every numeric type (the integral and floating scalars, `char` and
+    // `decimal`), an enum, or a `T?` over one of them -- a lifted step is the same step under a presence
+    // test. These are C#'s predefined increment operators.
+    private func IsSteppableTargetType(targetType: Type): bool {
         stepped := targetType
         if (ColumnarTypeOfPlanner.IsSupportedNullable(targetType)) {
             stepped = targetType.GetGenericArguments()[0]
         }
-        return stepped == typeof(int) || stepped == typeof(long) || stepped == typeof(ulong)
+        return ColumnarNumericFacts.IsPrimitiveNumeric(stepped) || stepped == typeof(decimal) || IsKnownEnumType(stepped)
     }
 
-    private func EmitPostfixStep(targetType: Type, op: string): void {
+    // ONE STEP OF THE VALUE ON TOP OF THE STACK, leaving a value of the same type. A type narrower than
+    // `int` steps as an `int` and converts back (`b++` on a `byte` wraps at 255 exactly as
+    // `b = (byte)(b + 1)` does), and the enclosing `checked` context is honoured throughout.
+    private func EmitPostfixStep(targetType: Type, op: string): bool {
         // A LIFTED STEP IS ABSENT IN, ABSENT OUT. `count++` on an absent `int?` leaves it absent --
         // it does not become 1 -- so the step runs only on the present path and the answer is
         // rebuilt as the target's own `T?`.
@@ -24231,21 +25389,54 @@ sealed class ColumnarIlEmitter {
             _il.Emit(OpCodes.Call, ResolveNullableGetter(targetType, "HasValue"))
             _il.Emit(OpCodes.Brfalse, absentLabel)
             EmitLiftedOperandValue(steppedLocal, targetType, true)
-            EmitPostfixStep(targetType.GetGenericArguments()[0], op)
+            if (!EmitPostfixStep(targetType.GetGenericArguments()[0], op)) {
+                return false
+            }
             _il.Emit(OpCodes.Newobj, ResolveNullableConstructor(targetType))
             _il.Emit(OpCodes.Br, endLabel)
             _il.MarkLabel(absentLabel)
             EmitAbsentNullableValue(targetType)
             _il.MarkLabel(endLabel)
-            return
+            return true
         }
+        if (targetType == typeof(decimal)) {
+            stepName := op == "++" ? "op_Increment" : "op_Decrement"
+            ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, typeof(decimal).GetMethod(stepName, [typeof(decimal)]), "CLR method decimal." + stepName)
+            return true
+        }
+        if (targetType == typeof(double) || targetType == typeof(float)) {
+            if (targetType == typeof(double)) {
+                _il.Emit(OpCodes.Ldc_R8, 1.0)
+            } else {
+                _il.Emit(OpCodes.Ldc_R4, 1.0f)
+            }
+            floatingOpcode := OpCodes.Sub
+            if (op == "++") {
+                floatingOpcode = OpCodes.Add
+            }
+            floatingEmitter := _il
+            floatingEmitter.Emit(floatingOpcode)
+            return true
+        }
+        // AN ENUM STEPS AS ITS UNDERLYING INTEGRAL VALUE, which is what the CLR carries for it.
+        stepType := targetType
+        if (IsKnownEnumType(targetType)) {
+            stepType = typeof(int)
+            if (targetType.IsEnum && !(targetType is TypeBuilder)) {
+                stepType = Enum.GetUnderlyingType(targetType)
+            }
+        }
+        if (!ColumnarNumericFacts.IsPrimitiveNumeric(stepType)) {
+            return false
+        }
+        wide := stepType == typeof(long) || stepType == typeof(ulong)
         _il.Emit(OpCodes.Ldc_I4_1)
-        if (targetType != typeof(int)) {
+        if (wide) {
             _il.Emit(OpCodes.Conv_I8)
         }
-        // long AND ulong step by an i8 one (u8 shares the slot).
+        // A narrow type steps in the `int` it promotes to; `uint`, `long` and `ulong` in their own slot.
+        isUnsigned := stepType == typeof(ulong) || stepType == typeof(uint)
         if (_overflowCheckingEnabled) {
-            isUnsigned := targetType == typeof(ulong)
             overflowOpcode := OpCodes.Sub_Ovf
             if (op == "++") {
                 overflowOpcode = isUnsigned ? OpCodes.Add_Ovf_Un : OpCodes.Add_Ovf
@@ -24262,6 +25453,10 @@ sealed class ColumnarIlEmitter {
             }
             _il.Emit(stepOpcode)
         }
+        if (ColumnarNumericFacts.IsIntPromotable(stepType) && stepType != typeof(int)) {
+            return EmitCompoundNarrowing(typeof(int), stepType)
+        }
+        return true
     }
 
     // DECONSTRUCTION THROUGH A `Deconstruct(out ...)` METHOD -- C#'s other deconstruction source, and
@@ -25090,6 +26285,11 @@ sealed class ColumnarIlEmitter {
         if (!TryGetPreflightExpressionTypeRaw(node, out columnarResolvedType)) {
             return false
         }
+        let typeNarrowedTarget: System.Type? = null
+        if (TryGetTypeNarrowedTarget(UnwrapParenthesizedNode(node), columnarResolvedType, out typeNarrowedTarget)) {
+            columnarResolvedType = typeNarrowedTarget
+            return true
+        }
         narrowedElement := NarrowedNullableElement(node, columnarResolvedType)
         if (narrowedElement == null) {
             return true
@@ -25212,6 +26412,10 @@ sealed class ColumnarIlEmitter {
         if (ColumnarNameOfPlanner.TryGetType(_nodes, _source, node, _codePlan, out columnarResolvedType)) {
             return true
         }
+        // A STEP OR AN ASSIGNMENT USED AS A VALUE has its storage's type.
+        if (_nodes.Kind(node) == ColumnarExpressionNodeKind.AssignmentExpression || IsStorageStepNode(node)) {
+            return TryGetStorageFormPreflightType(node, out columnarResolvedType)
+        }
         // A bare current-instance value may be flow-narrowed later in this walk. Answer its declared
         // member type first so a null comparison can preserve `T?` while the present conditional arm
         // still sees `T` through TryGetPreflightExpressionType.
@@ -25274,6 +26478,28 @@ sealed class ColumnarIlEmitter {
             return false
         }
         columnarSwitchValue11 := _nodes.Kind(node)
+        if (columnarSwitchValue11 == ColumnarExpressionNodeKind.TernaryExpression && _nodes.ChildCount(node) == 3) {
+            // The residual emitter can lower a condition whose operands need its conversion path.
+            // Read the two result types under the same branch facts it uses for that lowering.
+            let conditionType: System.Type? = null
+            if (!TryGetPreflightExpressionType(Child(node, 0), out conditionType) || conditionType != typeof(bool)) {
+                return false
+            }
+            split := ColumnarFlowNarrowingFacts.Extract(_nodes, _source, Child(node, 0))
+            let thenType: System.Type? = null
+            thenScope := PushNarrowedNames(TypeFactsOnly(split.Then))
+            foundThen := TryGetPreflightExpressionType(Child(node, 1), out thenType)
+            PopNarrowedNames(thenScope)
+            let elseType: System.Type? = null
+            elseScope := PushNarrowedNames(TypeFactsOnly(split.Else))
+            foundElse := TryGetPreflightExpressionType(Child(node, 2), out elseType)
+            PopNarrowedNames(elseScope)
+            if (!foundThen || !foundElse || !TypesEquivalent(thenType, elseType)) {
+                return false
+            }
+            columnarResolvedType = thenType
+            return true
+        }
         if columnarSwitchValue11 == ColumnarExpressionNodeKind.AnonymousObjectInitializer {
             return TryGetPreflightAnonymousObjectType(node, out columnarResolvedType)
         }
@@ -25396,6 +26622,10 @@ sealed class ColumnarIlEmitter {
                 return false
             }
             columnarSwitchValue12 := ColumnarNodeTextFacts.Text(_nodes, _source, node)
+            unaryPreflightPromoted := UnaryPromotedOperandType(columnarSwitchValue12, unaryOperandType)
+            if (unaryPreflightPromoted != null) {
+                unaryOperandType = unaryPreflightPromoted
+            }
             if columnarSwitchValue12 == "-" {
                 if (unaryOperandType != typeof(int) && unaryOperandType != typeof(long) && unaryOperandType != typeof(double) && unaryOperandType != typeof(float) && unaryOperandType != typeof(decimal)) {
                     return false
@@ -25403,7 +26633,7 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = unaryOperandType
                 return true
             } else if columnarSwitchValue12 == "~" {
-                if (unaryOperandType != typeof(int) && unaryOperandType != typeof(long) && unaryOperandType != typeof(ulong)) {
+                if (unaryOperandType != typeof(int) && unaryOperandType != typeof(uint) && unaryOperandType != typeof(long) && unaryOperandType != typeof(ulong)) {
                     return false
                 }
                 columnarResolvedType = unaryOperandType
@@ -25554,7 +26784,7 @@ sealed class ColumnarIlEmitter {
                 return true
             }
             let ownStatic: NSharpLang.Compiler.Columnar.ColumnarStaticMethodDef = null
-            if (_enclosingType != null && TryFindStaticMethodOnChain(_enclosingType, calleeName, _nodes.ChildCount(node) - 1, out ownStatic)) {
+            if (_enclosingType != null && TrySelectStaticMethodOnChain(_enclosingType, calleeName, node, _nodes.ChildCount(node) - 1, out ownStatic)) {
                 if (!legacyWholeSubtreePlanning && !ColumnarSourceDirectCallResolver.IsExcludedStaticDefinition(ownStatic)) {
                     return false
                 }
@@ -25563,6 +26793,11 @@ sealed class ColumnarIlEmitter {
             }
             return TryGetPreflightInheritedExternalBareCallType(node, calleeName, out columnarResolvedType)
         } else if columnarSwitchValue11 == ColumnarExpressionNodeKind.IndexAccessExpression {
+            sourceIndexer := new ColumnarStorageTarget()
+            if (TryResolveSourceIndexer(node, sourceIndexer)) {
+                columnarResolvedType = sourceIndexer.ValueType
+                return true
+            }
             let indexedType: System.Type? = null
             if (_nodes.ChildCount(node) != 2 || !TryGetPreflightExpressionType(Child(node, 0), out indexedType)) {
                 return false
@@ -25812,6 +27047,11 @@ sealed class ColumnarIlEmitter {
         // Short-circuit `&&`/`||` has NO preflight residual (task 007): N# types every plannable `&&`/`||` at
         // the front door, and a residual one is only ever EMITTED (case-12 arm), never preflight-typed, so the
         // old `&&`/`||` sub-arm here was dead and is deleted, not fenced.
+        if (op == "+" && IsStringValueConcat(Child(node, 0), Child(node, 1))) {
+            columnarResolvedType = typeof(string)
+            return true
+        }
+
         let leftType: System.Type? = null
         let rightType: System.Type? = null
         if (!TryGetPreflightExpressionType(Child(node, 0), out leftType) || !TryGetPreflightExpressionType(Child(node, 1), out rightType)) {
@@ -25822,20 +27062,31 @@ sealed class ColumnarIlEmitter {
         // front door; the retained preflight families mirror the fenced whole-subtree emit owner:
         // string-pair concat and matched-type non-numeric equality (string, System.Type, and the
         // interpolation-equality set covering enums and record types).
-        if (op == "+" && leftType == typeof(string) && rightType == typeof(string)) {
+        if (op == "+" && ((leftType == typeof(string) && (rightType == typeof(string) || rightType == typeof(char))) || (leftType == typeof(char) && rightType == typeof(string)))) {
             columnarResolvedType = typeof(string)
             return true
         }
-
-        // A MIXED-WIDTH NUMERIC BINARY IS TYPED BY THE RULE THAT EMITS IT. `x / 2` over a `double` runs
-        // as `double`, and `n * 1.5` over an `int` as `double`: `TryEmitMixedNumericBinary` widens the
-        // narrower operand to the common type and the answer is that type, or `bool` for a comparison.
-        // Without this arm the expression emitted fine as a local's initializer but had no type as an
-        // ARGUMENT, so `Math.Sin(x / 2)` could not have an overload chosen and declined as unmodeled.
-        let mixedOperationType: System.Type? = null
-        if (IsMixedNumericBinaryOperator(op) && !TypesEquivalent(leftType, rightType) && TrySelectMixedNumericCommonType(leftType, rightType, out mixedOperationType)) {
-            columnarResolvedType = IsMixedNumericComparisonOperator(op) ? typeof(bool) : mixedOperationType
-            return true
+        // A MIXED-WIDTH OR NARROW NUMERIC BINARY IS TYPED BY THE RULE THAT EMITS IT. `x / 2` over a
+        // `double` runs as `double`, `uint + int` as `long` and `b << 1` over a `byte` as `int`:
+        // `TryEmitPromotedNumericBinary` widens each operand to the promoted type and the answer is
+        // that type, or `bool` for a comparison. Without this arm the expression could emit as a
+        // local's initializer but had no type as an ARGUMENT, so `Math.Sin(x / 2)` could not have an
+        // overload chosen and declined as unmodeled.
+        if (NeedsPromotedNumericBinary(op, leftType, rightType)) {
+            promotedLeft := leftType
+            promotedRight := rightType
+            if (op != "<<" && op != ">>") {
+                if (IsConstantAdoptionTarget(leftType) && CanAdoptIntLiteralAsType(Child(node, 1), leftType)) {
+                    promotedRight = leftType
+                } else if (IsConstantAdoptionTarget(rightType) && CanAdoptIntLiteralAsType(Child(node, 0), rightType)) {
+                    promotedLeft = rightType
+                }
+            }
+            let promotedLeftParameter: System.Type? = null
+            let promotedRightParameter: System.Type? = null
+            if (TrySelectPromotedNumericBinary(op, promotedLeft, promotedRight, out promotedLeftParameter, out promotedRightParameter, out columnarResolvedType)) {
+                return true
+            }
         }
 
         // BITWISE AND/OR/XOR over one matched operand type, typed as the residual emit arm produces it.
@@ -26712,6 +27963,12 @@ sealed class ColumnarIlEmitter {
                 columnarResolvedType = anonymousPropertyType
                 return true
             }
+            let payloadField: System.Reflection.FieldInfo? = null
+            let payloadFieldType: System.Type? = null
+            if (TryResolveUnionCasePayloadField(sourceReceiverType, member, out payloadField, out payloadFieldType)) {
+                columnarResolvedType = payloadFieldType
+                return true
+            }
             sourceOwner := ColumnarSourceDefinitionResolver.FindByBuilderIdentity(_structRegistry.Values, sourceReceiverType)
             if (sourceOwner != null) {
                 let sourceField: System.Reflection.Emit.FieldBuilder? = null
@@ -27117,6 +28374,12 @@ sealed class ColumnarIlEmitter {
         // nothing to bind it and declined at emit after the analyzer had accepted the same program.
         if (_nodes.Kind(signature.BodyNode) == ColumnarStatementNodeKind.BlockStatement) {
             return subEmitter.TryPreflightBlockBodyReturnType(signature.BodyNode, out returnType)
+        }
+
+        // A BODY THAT IS ANOTHER LAMBDA gives that lambda's natural delegate, inferred in the frame
+        // that sees this lambda's parameters (`(a: int) => (b: int) => a + b` reads `a` inside).
+        if (ColumnarLambdaNodeFacts.IsLambda(_nodes.Kind(signature.BodyNode))) {
+            return subEmitter.TryInferLambdaDelegateType(signature.BodyNode, out returnType)
         }
 
         return subEmitter.TryGetPreflightExpressionType(signature.BodyNode, out returnType) && returnType != ColumnarTypeOfPlanner.RequiredVoidType() && ColumnarTypeOfPlanner.IsSupportedType(returnType)
@@ -28196,7 +29459,10 @@ sealed class ColumnarIlEmitter {
     // at `new T(...)`, none at an object initializer's `new T { ... }`, whose children are its members.
     private func TryEmitReferencedConstructionOf(callIdx: int, argCount: int, constructedType: Type, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
-        if (argCount < 0 || constructedType.IsGenericTypeDefinition || constructedType.IsGenericParameter || constructedType.IsAbstract || constructedType.IsInterface || constructedType.IsArray || constructedType.IsByRef || constructedType.IsPointer) {
+        if (constructedType.IsGenericParameter) {
+            return argCount == 0 && TryEmitTypeParameterConstruction(constructedType, out columnarResolvedType)
+        }
+        if (argCount < 0 || constructedType.IsGenericTypeDefinition || constructedType.IsAbstract || constructedType.IsInterface || constructedType.IsArray || constructedType.IsByRef || constructedType.IsPointer) {
             return false
         }
 
@@ -28273,6 +29539,27 @@ sealed class ColumnarIlEmitter {
 
         _il.Emit(OpCodes.Newobj, rebindOntoClosedType ? TypeBuilder.GetConstructor(constructedType, selected) : selected)
         columnarResolvedType = constructedType
+        return true
+    }
+
+    // `new T()` OVER A TYPE PARAMETER. The analyzer admits it only under a `new()` (or `struct`)
+    // constraint, which is the CLR's own guarantee that `T` has a public parameterless constructor;
+    // the instance is made the way C# makes it (ECMA-334 §12.8.17.2), through
+    // `Activator.CreateInstance<T>()` closed over the type parameter, so a value-type argument is its
+    // zeroed value and a class argument runs its constructor.
+    private func TryEmitTypeParameterConstruction(typeParameter: Type, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        let createInstance: System.Reflection.MethodInfo? = null
+        for candidate in typeof(Activator).GetMethods(BindingFlags.Public | BindingFlags.Static) {
+            if (candidate.Name == "CreateInstance" && candidate.IsGenericMethodDefinition && candidate.GetParameters().Length == 0) {
+                createInstance = candidate
+            }
+        }
+        if (createInstance == null) {
+            return false
+        }
+        _il.Emit(OpCodes.Call, createInstance.MakeGenericMethod([typeParameter]))
+        columnarResolvedType = typeParameter
         return true
     }
 
@@ -30092,13 +31379,15 @@ sealed class ColumnarIlEmitter {
             argumentTypes[a] = argumentType
         }
         selection := ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(receiverType, member, argumentTypes, false)
+        inheritedLookupType := ValueReceiverInheritedLookupType(receiverType)
+        if (!selection.IsSelected && inheritedLookupType != null) {
+            selection = ColumnarOrdinaryRuntimeDirectCallResolver.Resolve(inheritedLookupType, member, argumentTypes, false)
+        }
         if (!selection.IsSelected || selection.Method == null || !CanEmitOrdinaryRuntimeCallArguments(callIdx, selection)) {
             return false
         }
         if (receiverType.IsValueType) {
-            // A method the value type INHERITS would need a box or a `constrained.` prefix, which is a
-            // different dispatch; only the type's own declarations bind here.
-            if (!RuntimeTypeShapeFacts.ExactTypeShapeMatches(selection.DeclaringType, receiverType) || !EmitValueReceiverThis(receiverType, receiverNode)) {
+            if (!CanBindValueReceiver(receiverType, selection.DeclaringType) || !EmitValueReceiverFor(receiverType, selection.DeclaringType, receiverNode)) {
                 return false
             }
         }
@@ -30468,6 +31757,9 @@ sealed class ColumnarIlEmitter {
     private func TryEmitGenericParameterReceiverStorageCall(callIdx: int, receiverNode: int, member: string, argCount: int, out columnarResolvedType: Type): bool {
         columnarResolvedType = null
         receiverNode = UnwrapParenthesizedNode(receiverNode)
+        if (_nodes.Kind(receiverNode) == ColumnarExpressionNodeKind.IndexAccessExpression) {
+            return TryEmitGenericParameterElementStorageCall(callIdx, receiverNode, member, argCount, out columnarResolvedType)
+        }
         if (_nodes.Kind(receiverNode) != ColumnarExpressionNodeKind.IdentifierExpression) {
             return false
         }
@@ -30506,6 +31798,47 @@ sealed class ColumnarIlEmitter {
             return false
         }
         return EmitGenericParameterConstrainedCall(callIdx, receiverType, method, paramTypes, returnType, out columnarResolvedType)
+    }
+
+    // AN ELEMENT OF A `T[]` IS STORAGE TOO (#295): `xs[0].Bump()` with `T` a struct bumps the element.
+    // Roslyn's shape is `readonly. ldelema !!T` then `constrained. !!T callvirt`: the `readonly.`
+    // prefix skips the covariant-array store check a plain `ldelema` makes for a reference `T` (the
+    // array may really be a `Derived[]`), and the controlled-mutability pointer it yields is exactly
+    // what `constrained.` accepts. Only an exact single-dimension `T[]` with an `int` index is taken,
+    // and the member and both operand types are settled before anything is emitted.
+    private func TryEmitGenericParameterElementStorageCall(callIdx: int, receiverNode: int, member: string, argCount: int, out columnarResolvedType: Type): bool {
+        columnarResolvedType = null
+        if (_nodes.ChildCount(receiverNode) != 2) {
+            return false
+        }
+        let arrayType: System.Type? = null
+        let indexType: System.Type? = null
+        if (!TryGetPreflightExpressionType(Child(receiverNode, 0), out arrayType) || arrayType == null || !ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType)) {
+            return false
+        }
+        elementType := arrayType.GetElementType()
+        if (elementType == null || !elementType.IsGenericParameter) {
+            return false
+        }
+        if (!TryGetPreflightExpressionType(Child(receiverNode, 1), out indexType) || indexType != typeof(int)) {
+            return false
+        }
+
+        let method: System.Reflection.MethodInfo? = null
+        let paramTypes: System.Type[]? = null
+        let returnType: System.Type? = null
+        if (!TrySelectGenericParameterReceiverMember(callIdx, elementType, member, argCount, out method, out paramTypes, out returnType)) {
+            return false
+        }
+
+        let emittedArrayType: System.Type? = null
+        let emittedIndexType: System.Type? = null
+        if (!EmitExpression(Child(receiverNode, 0), out emittedArrayType) || !EmitExpression(Child(receiverNode, 1), out emittedIndexType)) {
+            return false
+        }
+        _il.Emit(OpCodes.Readonly)
+        _il.Emit(OpCodes.Ldelema, elementType)
+        return EmitGenericParameterConstrainedCall(callIdx, elementType, method, paramTypes, returnType, out columnarResolvedType)
     }
 
     private func GetGenericInterfaceConstraints(columnarResolvedType: Type): Type[] => ColumnarGenericConstraintPlanner.ResolveCallConstraints(_genericInterfaceConstraints, columnarResolvedType)
@@ -30745,6 +32078,12 @@ sealed class ColumnarIlEmitter {
             }
         } else if (IsTargetTypedConditionalNode(argumentNode)) {
             return false
+        } else if (CanUseTupleLiteralAsType(argumentNode, expected)) {
+            // a tuple literal whose element has no type of its own (`(File: null, Line: 1)`) takes
+            // the parameter's element types.
+            if (!TryEmitTupleLiteralAsType(argumentNode, expected, out argType)) {
+                return false
+            }
         } else if (!(TryEmitTargetTypedNewAsType(argumentNode, expected, out argType) || TryEmitCollectionLiteralAsType(argumentNode, expected, out argType) || TryEmitArrayLiteralAsType(argumentNode, expected, out argType) || TryEmitZeroLiteralAsType(argumentNode, expected, out argType) || TryEmitIntLiteralAsType(argumentNode, expected, out argType) || EmitExpression(argumentNode, out argType))) {
             return false
         }
@@ -30786,6 +32125,11 @@ sealed class ColumnarIlEmitter {
         let ignoredTargetTypedNewType: System.Type? = null
         if (TryEmitTargetTypedNewAsType(argNode, expectedParamType, out ignoredTargetTypedNewType)) {
             return true
+        }
+        // A tuple literal whose element has no type of its own takes the parameter's element types.
+        if (CanUseTupleLiteralAsType(argNode, expectedParamType)) {
+            let ignoredTupleType: System.Type? = null
+            return TryEmitTupleLiteralAsType(argNode, expectedParamType, out ignoredTupleType)
         }
         let ignoredCollectionType: System.Type? = null
         if (TryEmitCollectionLiteralAsType(argNode, expectedParamType, out ignoredCollectionType)) {
@@ -31834,12 +33178,26 @@ sealed class ColumnarIlEmitter {
                 targetType = bareField.FieldType
                 return true
             }
+            let bareStaticField: System.Reflection.FieldInfo? = null
+            let bareStaticFieldType: System.Type? = null
+            if (TryFindBareStaticStorageField(name, out bareStaticField, out bareStaticFieldType) && !bareStaticField.IsInitOnly) {
+                targetType = bareStaticFieldType
+                return true
+            }
             return false
         }
 
         let memberChain: NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain = new NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain(null, 0, null, null, null, -1, false)
         if (_nodes.Kind(targetNode) == ColumnarExpressionNodeKind.MemberAccessExpression && TryResolveMemberWriteChain(targetNode, out memberChain)) {
             targetType = memberChain.ReceiverType
+            return true
+        }
+
+        // A VALUE-TYPE ARRAY ELEMENT is a variable too: its storage is the array's own slot.
+        let elementType: System.Type? = null
+        let elementAddress: bool = false
+        if (_nodes.Kind(targetNode) == ColumnarExpressionNodeKind.IndexAccessExpression && TryResolveExpressionWriteRoot(targetNode, out elementType, out elementAddress) && elementAddress) {
+            targetType = elementType
             return true
         }
 
@@ -31857,11 +33215,7 @@ sealed class ColumnarIlEmitter {
     // address into the copy. A reference type shares its storage, and a constructor body has the real
     // thing.
     //
-    // A STATIC field is deliberately not answered here. Its address is `ldsflda`, and this compiler's
-    // own source cannot yet spell `OpCodes.Ldsflda`: the pinned stage-0 SDK that builds Compiler.Core
-    // does not model that member (`ColumnarExternalBindingPlans.tests.nl` pins the absence), so the
-    // instruction cannot be written until the SDK is repacked. `ref <static field>` therefore keeps
-    // its existing decline rather than being emitted wrongly.
+    // A STATIC field is answered by `TryFindBareStaticStorageField` below.
     private func TryFindBareByRefField(name: string, out field: System.Reflection.Emit.FieldBuilder): bool {
         field = null
         let instanceField: System.Reflection.Emit.FieldBuilder = null
@@ -31870,6 +33224,30 @@ sealed class ColumnarIlEmitter {
             return true
         }
         return false
+    }
+
+    // Find the backing storage of a bare static field. A readonly slot can be read to reach a
+    // referenced object, but callers must check IsInitOnly before taking the slot's address.
+    // Constants have no storage, and lexical bindings shadow the field.
+    private func TryFindBareStaticStorageField(name: string, out field: System.Reflection.FieldInfo, out fieldType: Type): bool {
+        field = null
+        fieldType = null
+        if (_enclosingType == null || _locals.ContainsKey(name) || _liftedLocals.ContainsKey(name) || _paramOrdinals.ContainsKey(name) || (_boxedCaptures != null && _boxedCaptures.ContainsKey(name))) {
+            return false
+        }
+        let staticOwner: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
+        let staticField: System.Reflection.FieldInfo? = null
+        let staticFieldType: System.Type? = null
+        if (!ColumnarSourceGenericStaticMemberFacts.TryBindChainStaticField(_enclosingType, name, out staticOwner, out staticField, out staticFieldType) || staticField == null || staticField.IsLiteral) {
+            return false
+        }
+        let literalValue: int = 0
+        if (staticOwner != null && staticOwner.StaticIntConstants.TryGetValue(name, out literalValue)) {
+            return false
+        }
+        field = staticField
+        fieldType = staticFieldType
+        return true
     }
 
     private func EmitAddressOfByRefTarget(targetNode: int, expectedElementType: Type): bool {
@@ -31935,6 +33313,15 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Ldflda, bareField)
                 return true
             }
+            let bareStaticField: System.Reflection.FieldInfo? = null
+            let bareStaticFieldType: System.Type? = null
+            if (TryFindBareStaticStorageField(name, out bareStaticField, out bareStaticFieldType) && !bareStaticField.IsInitOnly) {
+                if (!TypesEquivalent(bareStaticFieldType, expectedElementType)) {
+                    return false
+                }
+                _il.Emit(OpCodes.Ldsflda, bareStaticField)
+                return true
+            }
             return false
         }
 
@@ -31944,6 +33331,14 @@ sealed class ColumnarIlEmitter {
                 return false
             }
             return true
+        }
+
+        // A value-type array element: the array, the index, `ldelema` -- the same root a member
+        // write through the element uses.
+        let elementType: System.Type? = null
+        let elementAddress: bool = false
+        if (_nodes.Kind(targetNode) == ColumnarExpressionNodeKind.IndexAccessExpression && TryResolveExpressionWriteRoot(targetNode, out elementType, out elementAddress) && elementAddress && TypesEquivalent(elementType, expectedElementType)) {
+            return EmitMemberWriteExpressionRoot(new NSharpLang.Compiler.Columnar.ColumnarMemberWriteChain(null, -1, elementType, new List<System.Reflection.Emit.FieldBuilder>(), elementType, targetNode, true))
         }
 
         return false
@@ -32098,64 +33493,72 @@ sealed class ColumnarIlEmitter {
                 _il.Emit(OpCodes.Call, decimalConversion)
                 return true
             }
+            // A uint/ulong source is read as unsigned before it becomes a float or double.
+            if (ColumnarNumericFacts.NeedsUnsignedToFloating(sourceType, targetType)) {
+                _il.Emit(OpCodes.Conv_R_Un)
+            }
+            // Inside `checked(...)` a conversion that can lose the value throws instead.
+            if (_overflowCheckingEnabled && ColumnarNumericFacts.CheckedConversionCanOverflow(sourceType, targetType)) {
+                _il.Emit(CheckedIntegralConversionOpcode(targetType, ColumnarNumericFacts.IsUnsignedIntegral(sourceType)))
+                return true
+            }
             if (targetType == typeof(double)) {
                 _il.Emit(OpCodes.Conv_R8)
-            } else {
-                // any numeric -> double (widen)
-                if (targetType == typeof(float)) {
-                    _il.Emit(OpCodes.Conv_R4)
-                } else {
-                    // any numeric -> float
-                    if (targetType == typeof(long)) {
-                        _il.Emit(OpCodes.Conv_I8)
-                    } else {
-                        // i4-slot/double/float -> long (sign-extend)
-                        if (targetType == typeof(ulong)) {
-                            uncheckedUInt64Emitter := _il
-                            uncheckedUInt64Opcode := sourceType == typeof(uint) ? OpCodes.Conv_U8 : OpCodes.Conv_I8
-                            uncheckedUInt64Emitter.Emit(uncheckedUInt64Opcode)
-                        } else {
-                            // N# unchecked: int sign-extends, uint zero-extends
-                            if (targetType == typeof(char)) {
-                                _il.Emit(OpCodes.Conv_U2)
-                            } else {
-                                // -> char (truncate)
-                                if (targetType == typeof(byte)) {
-                                    _il.Emit(OpCodes.Conv_U1)
-                                } else {
-                                    // -> byte (truncate)
-                                    if (targetType == typeof(sbyte)) {
-                                        _il.Emit(OpCodes.Conv_I1)
-                                    } else {
-                                        // -> sbyte (truncate)
-                                        if (targetType == typeof(short)) {
-                                            _il.Emit(OpCodes.Conv_I2)
-                                        } else {
-                                            // -> short (truncate)
-                                            if (targetType == typeof(ushort)) {
-                                                _il.Emit(OpCodes.Conv_U2)
-                                            } else {
-                                                // -> ushort (truncate)
-                                                if (targetType == typeof(uint) || targetType == typeof(int)) {
-                                                    // -> int/uint: i8/r8/r4 sources truncate to the i4 slot; i4-slot sources are identity
-                                                    // (N# unchecked emits nothing for int<->uint<->small-int slot-mates).
-                                                    if (sourceType == typeof(long) || sourceType == typeof(ulong) || sourceType == typeof(double) || sourceType == typeof(float)) {
-                                                        uncheckedInt32Emitter := _il
-                                                        uncheckedInt32Opcode := targetType == typeof(uint) ? OpCodes.Conv_U4 : OpCodes.Conv_I4
-                                                        uncheckedInt32Emitter.Emit(uncheckedInt32Opcode)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            } else if (targetType == typeof(float)) {
+                _il.Emit(OpCodes.Conv_R4)
+            } else if (targetType == typeof(long) || targetType == typeof(ulong)) {
+                // N# unchecked: a signed source sign-extends, a uint zero-extends, and a floating
+                // source converts to ulong as an unsigned magnitude.
+                uncheckedInt64Emitter := _il
+                uncheckedInt64Opcode := ColumnarNumericFacts.ConvertsToInt64Unsigned(sourceType, targetType) ? OpCodes.Conv_U8 : OpCodes.Conv_I8
+                uncheckedInt64Emitter.Emit(uncheckedInt64Opcode)
+            } else if (targetType == typeof(char) || targetType == typeof(ushort)) {
+                _il.Emit(OpCodes.Conv_U2)
+            } else if (targetType == typeof(byte)) {
+                _il.Emit(OpCodes.Conv_U1)
+            } else if (targetType == typeof(sbyte)) {
+                _il.Emit(OpCodes.Conv_I1)
+            } else if (targetType == typeof(short)) {
+                _il.Emit(OpCodes.Conv_I2)
+            } else if (targetType == typeof(uint) || targetType == typeof(int)) {
+                // -> int/uint: i8/r8/r4 sources truncate to the i4 slot; i4-slot sources are identity
+                // (N# unchecked emits nothing for int<->uint<->small-int slot-mates).
+                if (sourceType == typeof(long) || sourceType == typeof(ulong) || sourceType == typeof(double) || sourceType == typeof(float)) {
+                    uncheckedInt32Emitter := _il
+                    uncheckedInt32Opcode := targetType == typeof(uint) ? OpCodes.Conv_U4 : OpCodes.Conv_I4
+                    uncheckedInt32Emitter.Emit(uncheckedInt32Opcode)
                 }
             }
         }
         return true
+    }
+
+    // The `conv.ovf.*` an integral target selects in a checked conversion: the `.un` form reads an
+    // unsigned source's slot as unsigned, so `checked((int)4000000000u)` throws rather than passing
+    // the bit pattern through as -294967296.
+    private static func CheckedIntegralConversionOpcode(targetType: Type, unsignedSource: bool): OpCode {
+        if (targetType == typeof(sbyte)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_I1_Un : OpCodes.Conv_Ovf_I1
+        }
+        if (targetType == typeof(byte)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_U1_Un : OpCodes.Conv_Ovf_U1
+        }
+        if (targetType == typeof(short)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_I2_Un : OpCodes.Conv_Ovf_I2
+        }
+        if (targetType == typeof(ushort) || targetType == typeof(char)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_U2_Un : OpCodes.Conv_Ovf_U2
+        }
+        if (targetType == typeof(int)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_I4_Un : OpCodes.Conv_Ovf_I4
+        }
+        if (targetType == typeof(uint)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_U4_Un : OpCodes.Conv_Ovf_U4
+        }
+        if (targetType == typeof(long)) {
+            return unsignedSource ? OpCodes.Conv_Ovf_I8_Un : OpCodes.Conv_Ovf_I8
+        }
+        return unsignedSource ? OpCodes.Conv_Ovf_U8_Un : OpCodes.Conv_Ovf_U8
     }
 
     // ---- the `foreach` lowerings -----------------------------------------------------------------
@@ -32180,7 +33583,7 @@ sealed class ColumnarIlEmitter {
     // its writes, while a later iteration gets a different variable and cannot change earlier ones.
     // The element value is already on the stack.
     private func StoreForeachIterationValue(varName: string, valueType: Type): void {
-        if (_liftedCandidates != null && _liftedCandidates.Contains(varName) && IsLiftableCaptureStorageType(valueType)) {
+        if (ShouldLiftCapture(varName, valueType)) {
             boxType := typeof(System.Runtime.CompilerServices.StrongBox<int>).GetGenericTypeDefinition().MakeGenericType([valueType])
             boxLocal := _il.DeclareLocal(boxType)
             _il.Emit(OpCodes.Newobj, ColumnarClosureBindingPlanner.StrongBoxConstructor(valueType))
@@ -32576,6 +33979,30 @@ sealed class ColumnarIlEmitter {
             hopNodes.Add(cursor)
             cursor = UnwrapParenthesizedNode(Child(cursor, 0))
         }
+        // `this.f…` OR A BARE INSTANCE FIELD `f…`: the root is `this` itself (argument 0) and the field
+        // is the chain's first hop, so a VALUE-typed field is written in place through its address
+        // (`ldarg.0; ldflda pos; …; stfld X`), exactly as a field hop below a local is.
+        if (TryResolveThisRootedWriteChain(cursor, hopNodes, out chain)) {
+            return true
+        }
+        // A BARE NAME THAT IS A MEMBER OF THE CURRENT INSTANCE — `state.Depth = v` where `state` is a
+        // field or property of `this` — is not a variable root, but it is an EXPRESSION root like any
+        // other: `this.state` of reference type yields the object that IS the storage, so it is
+        // evaluated once and written through, exactly as `this.state.Depth = v` is.
+        if (_nodes.Kind(cursor) == ColumnarExpressionNodeKind.IdentifierExpression && IsImplicitInstanceMemberRoot(ColumnarNodeTextFacts.Text(_nodes, _source, cursor))) {
+            let memberRootType: System.Type? = null
+            let memberRootIsElement: bool = false
+            if (!TryResolveExpressionWriteRoot(cursor, out memberRootType, out memberRootIsElement)) {
+                return false
+            }
+            let memberRootHops: List<System.Reflection.Emit.FieldBuilder>? = null
+            let memberRootReceiverType: System.Type? = null
+            if (!TryResolveMemberWriteHops(hopNodes, memberRootType, out memberRootHops, out memberRootReceiverType)) {
+                return false
+            }
+            chain = new ColumnarMemberWriteChain(null, -1, memberRootType, memberRootHops, memberRootReceiverType, cursor, memberRootIsElement)
+            return true
+        }
         if (_nodes.Kind(cursor) != ColumnarExpressionNodeKind.IdentifierExpression) {
             let expressionRootType: System.Type? = null
             let expressionRootIsElement: bool = false
@@ -32591,10 +34018,37 @@ sealed class ColumnarIlEmitter {
             return true
         }
         rootName := ColumnarNodeTextFacts.Text(_nodes, _source, cursor)
-        if (_liftedLocals.ContainsKey(rootName) || (_boxedCaptures != null && _boxedCaptures.ContainsKey(rootName))) {
-            return false
+        if (ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, cursor)) {
+            // `this.name` is never the variable `name`.
+            return TryResolveWholeReceiverWriteRoot(node, out chain)
         }
-        // lifted/captured roots stay declined — the capture-mutation family is conservative.
+        // A CAPTURED root lives in a shared `StrongBox<T>` (#296): a struct one is addressed through
+        // the box's `Value` field, so `p.X = 5` on either side of the lambda writes the one variable;
+        // a class one is loaded, its object being the storage.
+        let capturedRootType: System.Type? = null
+        let liftedRootBox: System.Reflection.Emit.LocalBuilder? = null
+        let liftedRootValueType: System.Type? = null
+        let liftedRoot: (Box: System.Reflection.Emit.LocalBuilder, ValueType: System.Type) = (liftedRootBox, liftedRootValueType)
+        let boxedRootField: System.Reflection.FieldInfo? = null
+        let boxedRootValueType: System.Type? = null
+        let boxedRoot: (BoxField: System.Reflection.FieldInfo, ValueType: System.Type) = (boxedRootField, boxedRootValueType)
+        if (_boxedCaptures != null && _boxedCaptures.TryGetValue(rootName, out boxedRoot)) {
+            capturedRootType = boxedRoot.ValueType
+        } else if (_liftedLocals.TryGetValue(rootName, out liftedRoot)) {
+            capturedRootType = liftedRoot.ValueType
+        }
+        if (capturedRootType != null) {
+            if (capturedRootType.IsGenericParameter) {
+                return false
+            }
+            let capturedHops: List<System.Reflection.Emit.FieldBuilder>? = null
+            let capturedReceiverType: System.Type? = null
+            if (!TryResolveMemberWriteHops(hopNodes, capturedRootType, out capturedHops, out capturedReceiverType)) {
+                return TryResolveWholeReceiverWriteRoot(node, out chain)
+            }
+            chain = new ColumnarMemberWriteChain(null, -1, capturedRootType, capturedHops, capturedReceiverType, cursor, !IsReferenceWriteLink(capturedRootType))
+            return true
+        }
         rootLocal: LocalBuilder? = null
         rootParamOrdinal := -1
         let rootType: System.Type = null
@@ -32608,17 +34062,69 @@ sealed class ColumnarIlEmitter {
                 rootParamOrdinal = ordinal
                 rootType = _paramTypes[rootName]
             } else {
-                return false
+                // A BARE STATIC FIELD of the type being compiled is a variable root too: a value-type
+                // one is addressed in place (`ldsflda`), so `so.c.Inc()` and `so.c.n = 1` reach the
+                // field itself rather than a copy; a reference-type one is loaded (`ldsfld`).
+                // Otherwise (a static property, a qualified static chain like `Reg.cur.N = v`, or a
+                // non-field hop), fall back to the whole receiver as an expression root.
+                let staticRootField: System.Reflection.FieldInfo? = null
+                let staticRootType: System.Type? = null
+                if (!TryFindBareStaticStorageField(rootName, out staticRootField, out staticRootType) || staticRootType == null || staticRootType.IsGenericParameter) {
+                    return TryResolveWholeReceiverWriteRoot(node, out chain)
+                }
+                let staticHops: List<System.Reflection.Emit.FieldBuilder>? = null
+                let staticReceiverType: System.Type? = null
+                if (!TryResolveMemberWriteHops(hopNodes, staticRootType, out staticHops, out staticReceiverType)) {
+                    return TryResolveWholeReceiverWriteRoot(node, out chain)
+                }
+                if (staticRootField.IsInitOnly && !IsReferenceWriteLink(staticRootType)) {
+                    // A readonly struct can yield an object reference. Read up to that hop normally,
+                    // then locate the remaining fields on the object. Without a reference hop the
+                    // caller must use a defensive copy.
+                    for h := 0; h < staticHops.Count; h++ {
+                        referenceType := staticHops[h].FieldType
+                        if (IsReferenceWriteLink(referenceType)) {
+                            referenceRoot := hopNodes[hopNodes.Count - 1 - h]
+                            remainingHops := staticHops.GetRange(h + 1, staticHops.Count - h - 1)
+                            chain = new ColumnarMemberWriteChain(null, -1, referenceType, remainingHops, staticReceiverType, referenceRoot, false)
+                            return true
+                        }
+                    }
+                    return false
+                }
+                chain = new ColumnarMemberWriteChain(null, -1, staticRootType, staticHops, staticReceiverType, cursor, !IsReferenceWriteLink(staticRootType))
+                return true
             }
         }
-        // a sibling/type/unknown name is not a variable root.
 
         let hops: List<System.Reflection.Emit.FieldBuilder>? = null
         let receiverType: System.Type? = null
         if (!TryResolveMemberWriteHops(hopNodes, rootType.IsByRef ? ColumnarEmitReflectionFacts.RequiredElementType(rootType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape") : rootType, out hops, out receiverType)) {
-            return false
+            // A hop that is not a source instance field — a PROPERTY (`o.Inner.Value = v`) or a member
+            // of a closed generic (`outer.Value.Value = v`) — cannot be addressed, but a receiver of
+            // reference type does not need to be.
+            return TryResolveWholeReceiverWriteRoot(node, out chain)
         }
         chain = new ColumnarMemberWriteChain(rootLocal, rootParamOrdinal, rootType, hops, receiverType, -1, false)
+        return true
+    }
+
+    // The whole receiver as the chain's root, with no hops: a receiver expression of REFERENCE type
+    // yields the object that IS the storage, so it is evaluated once and written through. A value-typed
+    // receiver reached this way has no address to write through, and declines.
+    private func TryResolveWholeReceiverWriteRoot(node: int, out chain: ColumnarMemberWriteChain): bool {
+        chain = new ColumnarMemberWriteChain(null, -1, null, null, null, -1, false)
+        let wholeReceiverType: System.Type? = null
+        let wholeReceiverIsElement: bool = false
+        wholeReceiver := UnwrapParenthesizedNode(node)
+        if (_nodes.Kind(wholeReceiver) == ColumnarExpressionNodeKind.IdentifierExpression && !ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, wholeReceiver) && (_locals.ContainsKey(ColumnarNodeTextFacts.Text(_nodes, _source, wholeReceiver)) || _paramOrdinals.ContainsKey(ColumnarNodeTextFacts.Text(_nodes, _source, wholeReceiver)))) {
+            // a bare variable is a variable root, never an expression root.
+            return false
+        }
+        if (!TryResolveExpressionWriteRoot(wholeReceiver, out wholeReceiverType, out wholeReceiverIsElement) || wholeReceiverIsElement) {
+            return false
+        }
+        chain = new ColumnarMemberWriteChain(null, -1, wholeReceiverType, new List<FieldBuilder>(), wholeReceiverType, wholeReceiver, false)
         return true
     }
 
@@ -32655,11 +34161,13 @@ sealed class ColumnarIlEmitter {
         }
         if (_nodes.Kind(node) == ColumnarExpressionNodeKind.IndexAccessExpression && _nodes.ChildCount(node) == 2) {
             let arrayType: System.Type? = null
-            if (TryGetPreflightExpressionType(Child(node, 0), out arrayType) && arrayType != null && ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType)) {
+            if (TryGetIndexedStorageArrayType(Child(node, 0), out arrayType) && arrayType != null && ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType)) {
                 elementType := ColumnarEmitReflectionFacts.RequiredElementType(arrayType.GetElementType(), "System.Type.GetElementType() on an established array or by-ref CLR shape")
                 if (!elementType.IsGenericParameter && !IsReferenceWriteLink(elementType)) {
                     let indexType: System.Type? = null
-                    if (!TryGetPreflightExpressionType(Child(node, 1), out indexType) || indexType != typeof(int)) {
+                    // The known array type identifies the element storage even when preflight
+                    // cannot type the index. Emit the index once and check its type there.
+                    if (TryGetPreflightExpressionType(Child(node, 1), out indexType) && indexType != typeof(int)) {
                         return false
                     }
                     rootType = elementType
@@ -32674,6 +34182,80 @@ sealed class ColumnarIlEmitter {
         }
         rootType = valueType
         return true
+    }
+
+    private func TryGetIndexedStorageArrayType(node: int, out arrayType: Type): bool {
+        if (TryGetPreflightExpressionType(node, out arrayType)) {
+            return true
+        }
+
+        // The ordinary conditional emitter can merge two arrays of the same type even when
+        // the planner cannot lower the condition or one of its arms.
+        node = UnwrapParenthesizedNode(node)
+        if (_nodes.Kind(node) != ColumnarExpressionNodeKind.TernaryExpression || _nodes.ChildCount(node) != 3) {
+            return false
+        }
+        let alternativeType: System.Type? = null
+        return TryGetIndexedStorageArrayType(Child(node, 1), out arrayType) && arrayType != null && TryGetIndexedStorageArrayType(Child(node, 2), out alternativeType) && TypesEquivalent(arrayType, alternativeType)
+    }
+
+    // A member-write chain rooted at `this`: the explicit `this.f…`, or a bare `f…` naming an instance
+    // FIELD of the current type that no variable shadows. The field is the first hop, handled as the
+    // bare-field assignment `f = v` handles it (`ldarg.0` is the instance: a class's object reference,
+    // a struct's own address).
+    private func TryResolveThisRootedWriteChain(cursor: int, hopNodes: List<int>, out chain: ColumnarMemberWriteChain): bool {
+        chain = new ColumnarMemberWriteChain(null, 0, null, null, null, -1, false)
+        if (_currentStruct == null || _currentStruct.IsClosureDisplay) {
+            return false
+        }
+        thisBuilder := _currentStruct.Builder
+        if (thisBuilder == null) {
+            return false
+        }
+        if (_nodes.Kind(cursor) != ColumnarExpressionNodeKind.IdentifierExpression) {
+            return false
+        }
+        // `this.pos` is one identifier node whose value is `pos` and whose span starts at `this`; it
+        // names the member whatever variable shares its spelling. A bare `pos` names it only when no
+        // variable does.
+        firstFieldName := ColumnarNodeTextFacts.Text(_nodes, _source, cursor)
+        if (!ColumnarExpressionSyntaxFacts.IsExplicitThisIdentifier(_nodes, _source, cursor) && !IsImplicitInstanceMemberRoot(firstFieldName)) {
+            return false
+        }
+        let firstField: System.Reflection.Emit.FieldBuilder? = null
+        if (!ColumnarSourceMemberChainResolver.TryFindFieldOnChain(_currentStruct, firstFieldName, out firstField) || firstField == null || firstField.IsStatic || firstField.IsLiteral) {
+            return false
+        }
+        let restHops: List<System.Reflection.Emit.FieldBuilder>? = null
+        let thisReceiverType: System.Type? = null
+        if (!TryResolveMemberWriteHops(hopNodes, firstField.FieldType, out restHops, out thisReceiverType)) {
+            return false
+        }
+        hops := new List<FieldBuilder>(restHops.Count + 1)
+        hops.Add(firstField)
+        hops.AddRange(restHops)
+        // A class's `this` is the object reference; a struct's is already the address of the instance.
+        let thisRootType: System.Type = thisBuilder
+        if (!IsReferenceWriteLink(thisBuilder)) {
+            thisRootType = thisBuilder.MakeByRefType()
+        }
+        chain = new ColumnarMemberWriteChain(null, 0, thisRootType, hops, thisReceiverType, -1, false)
+        return true
+    }
+
+    // Whether a bare name read in this body is an instance member of the current type rather than a
+    // variable: no local, parameter or captured variable of that name shadows it, and the current
+    // type's own member chain declares it as an instance field or property.
+    private func IsImplicitInstanceMemberRoot(name: string): bool {
+        if (_currentStruct == null || _locals.ContainsKey(name) || _paramOrdinals.ContainsKey(name) || _liftedLocals.ContainsKey(name) || (_boxedCaptures != null && _boxedCaptures.ContainsKey(name))) {
+            return false
+        }
+        let rootField: System.Reflection.Emit.FieldBuilder? = null
+        if (ColumnarSourceMemberChainResolver.TryFindFieldOnChain(_currentStruct, name, out rootField) && rootField != null && !rootField.IsStatic) {
+            return true
+        }
+        let rootProperty: NSharpLang.Compiler.Columnar.ColumnarPropertyDef? = null
+        return TryFindPropertyOnChain(_currentStruct, name, out rootProperty) && rootProperty != null && !rootProperty.Getter.IsStatic
     }
 
     private func UnwrapParenthesizedNode(node: int): int {
@@ -32737,6 +34319,10 @@ sealed class ColumnarIlEmitter {
     // reference is the owner.
     private func EmitMemberWriteExpressionRoot(chain: ColumnarMemberWriteChain): bool {
         root := chain.RootExpression
+        if (chain.RootElementAddress && _nodes.Kind(root) == ColumnarExpressionNodeKind.IdentifierExpression) {
+            // A captured box's `Value` or a bare static field: the variable's own address.
+            return EmitAddressOfByRefTarget(root, chain.RootType)
+        }
         if (chain.RootElementAddress) {
             let arrayType: System.Type? = null
             if (!EmitExpression(Child(root, 0), out arrayType) || arrayType == null || !ColumnarTypeEquivalenceFacts.IsSafeSzArrayType(arrayType)) {
@@ -32799,7 +34385,13 @@ sealed class ColumnarIlEmitter {
                 return false
             }
         } else {
-            if (TryEmitTargetTypedNewAsType(valueNode, targetType, out valueType)) {
+            // A tuple literal whose element has no type of its own (`(File: null, Line: 1)`) takes the
+            // storage's element types, exactly as `return (null, 1)` takes the return type's.
+            if (CanUseTupleLiteralAsType(valueNode, targetType)) {
+                if (!TryEmitTupleLiteralAsType(valueNode, targetType, out valueType)) {
+                    return false
+                }
+            } else if (TryEmitTargetTypedNewAsType(valueNode, targetType, out valueType)) {
             } else {
                 // `new(args)` adopts the target storage type.
                 if (TryEmitIntLiteralAsType(valueNode, targetType, out valueType)) {
@@ -32829,7 +34421,7 @@ sealed class ColumnarIlEmitter {
                                         return false
                                     }
                                 } else {
-                                    if (!EmitExpression(valueNode, out valueType)) {
+                                    if (!EmitExpressionForStorage(valueNode, targetType, out valueType)) {
                                         return false
                                     }
                                 }
@@ -32938,23 +34530,23 @@ sealed class ColumnarIlEmitter {
                 }
                 appendedValueType = typeof(object)
             }
-            if (appendedValueType == typeof(string) && plan.Format == null) {
+            // `{value,alignment}` / `{value,alignment:format}` pick the `(T, int)` / `(T, int, string)`
+            // overloads, so the handler pads exactly as `string.Format` does.
+            hasAlignment := part.Alignment != null
+            if (appendedValueType == typeof(string) && plan.Format == null && !hasAlignment) {
                 ColumnarEmitReflectionFacts.EmitMethod(_il, OpCodes.Call, handlerType.GetMethod("AppendFormatted", [typeof(string)]), "CLR method AppendFormatted")
             } else {
+                if (hasAlignment) {
+                    _il.Emit(OpCodes.Ldc_I4, ParserLiteralFacts.AlignmentValue(must part.Alignment))
+                }
                 if (plan.Format != null) {
                     _il.Emit(OpCodes.Ldstr, plan.Format)
-                    appendFormattedDefinition := FindAppendFormattedGeneric(handlerType, true)
-                    appendFormattedTypeArguments := new Type[](1)
-                    appendFormattedTypeArguments[0] = appendedValueType
-                    appendFormattedMethod := appendFormattedDefinition.MakeGenericMethod(appendFormattedTypeArguments)
-                    _il.Emit(OpCodes.Call, appendFormattedMethod)
-                } else {
-                    appendFormattedDefinition := FindAppendFormattedGeneric(handlerType, false)
-                    appendFormattedTypeArguments := new Type[](1)
-                    appendFormattedTypeArguments[0] = appendedValueType
-                    appendFormattedMethod := appendFormattedDefinition.MakeGenericMethod(appendFormattedTypeArguments)
-                    _il.Emit(OpCodes.Call, appendFormattedMethod)
                 }
+                appendFormattedDefinition := FindAppendFormattedGeneric(handlerType, hasAlignment, plan.Format != null)
+                appendFormattedTypeArguments := new Type[](1)
+                appendFormattedTypeArguments[0] = appendedValueType
+                appendFormattedMethod := appendFormattedDefinition.MakeGenericMethod(appendFormattedTypeArguments)
+                _il.Emit(OpCodes.Call, appendFormattedMethod)
             }
         }
         _il.Emit(OpCodes.Ldloca, handlerLocal)
@@ -32992,17 +34584,18 @@ sealed class ColumnarIlEmitter {
         if (ColumnarInterpolationSplitter.TrySplitEquality(text, out equalityLeftText, out equalityOperator, out equalityRightText)) {
             let equalityLeft: NSharpLang.Compiler.Columnar.ColumnarInterpolationHolePlan? = null
             let equalityRight: NSharpLang.Compiler.Columnar.ColumnarInterpolationHolePlan? = null
-            if (!TryResolveInterpolationChainPlan(equalityLeftText, true, out equalityLeft) || !TryResolveInterpolationChainPlan(equalityRightText, true, out equalityRight) || equalityLeft.ValueType == null || equalityRight.ValueType == null || !TypesEquivalent(equalityLeft.ValueType, equalityRight.ValueType) || !IsSupportedInterpolationEqualityType(equalityLeft.ValueType)) {
-                return false
+            // Operands this tier cannot plan as member chains (`n == 5`) fall through to the general
+            // expression arm below, which types and emits the whole comparison.
+            if (TryResolveInterpolationChainPlan(equalityLeftText, true, out equalityLeft) && TryResolveInterpolationChainPlan(equalityRightText, true, out equalityRight) && equalityLeft.ValueType != null && equalityRight.ValueType != null && TypesEquivalent(equalityLeft.ValueType, equalityRight.ValueType) && IsSupportedInterpolationEqualityType(equalityLeft.ValueType)) {
+                equalityPlan := new ColumnarInterpolationHolePlan()
+                equalityPlan.BinaryOperator = equalityOperator
+                equalityPlan.BinaryLeft = equalityLeft
+                equalityPlan.BinaryRight = equalityRight
+                equalityPlan.ValueType = typeof(bool)
+                equalityPlan.Format = format
+                plan = equalityPlan
+                return true
             }
-            equalityPlan := new ColumnarInterpolationHolePlan()
-            equalityPlan.BinaryOperator = equalityOperator
-            equalityPlan.BinaryLeft = equalityLeft
-            equalityPlan.BinaryRight = equalityRight
-            equalityPlan.ValueType = typeof(bool)
-            equalityPlan.Format = format
-            plan = equalityPlan
-            return true
         }
 
         // The integer-additive constant FOLD is decided by the N# splitter owner
@@ -33418,52 +35011,15 @@ sealed class ColumnarIlEmitter {
         return ColumnarNumericFacts.IsCastableScalar(scalarSource)
     }
 
+    // A cast inside an interpolation hole is the same conversion a cast anywhere else is, so it goes
+    // through the one cast owner: the opcode depends on the SOURCE's signedness too (#303), and a
+    // `(double)u` over a uint must read the slot as unsigned (`conv.r.un`) rather than as -1.
     private func EmitInterpolationCast(sourceType: Type, targetType: Type): void {
         if (TypesEquivalent(sourceType, targetType) || IsKnownEnumType(targetType)) {
             return
         }
-        if (IsKnownEnumType(sourceType)) {
-            sourceType = typeof(int)
-        }
-        if (sourceType == targetType) {
-            return
-        }
-        if (targetType == typeof(double)) {
-            _il.Emit(OpCodes.Conv_R8)
-        } else {
-            if (targetType == typeof(float)) {
-                _il.Emit(OpCodes.Conv_R4)
-            } else {
-                if (targetType == typeof(long)) {
-                    _il.Emit(OpCodes.Conv_I8)
-                } else {
-                    if (targetType == typeof(ulong)) {
-                        _il.Emit(OpCodes.Conv_U8)
-                    } else {
-                        if (targetType == typeof(uint)) {
-                            _il.Emit(OpCodes.Conv_U4)
-                        } else {
-                            if (targetType == typeof(char) || targetType == typeof(ushort)) {
-                                _il.Emit(OpCodes.Conv_U2)
-                            } else {
-                                if (targetType == typeof(byte)) {
-                                    _il.Emit(OpCodes.Conv_U1)
-                                } else {
-                                    if (targetType == typeof(sbyte)) {
-                                        _il.Emit(OpCodes.Conv_I1)
-                                    } else {
-                                        if (targetType == typeof(short)) {
-                                            _il.Emit(OpCodes.Conv_I2)
-                                        } else {
-                                            _il.Emit(OpCodes.Conv_I4)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if (!TryEmitCastConversion(IsKnownEnumType(sourceType) ? typeof(int) : sourceType, targetType)) {
+            throw new InvalidOperationException("An interpolation cast admitted by CanEmitInterpolationCast has no conversion.")
         }
     }
 
@@ -33912,18 +35468,25 @@ sealed class ColumnarIlEmitter {
         return false
     }
 
-    private static func FindAppendFormattedGeneric(handlerType: Type, withFormat: bool): MethodInfo {
+    // The generic `AppendFormatted<T>` overload whose trailing parameters are exactly the requested
+    // `int alignment` and/or `string format`.
+    private static func FindAppendFormattedGeneric(handlerType: Type, withAlignment: bool, withFormat: bool): MethodInfo {
+        expectedLength := 1 + (withAlignment ? 1 : 0) + (withFormat ? 1 : 0)
         for m in handlerType.GetMethods() {
             if (m.Name != "AppendFormatted" || !m.IsGenericMethodDefinition) {
                 continue
             }
             ps := m.GetParameters()
-            if (!withFormat && ps.Length == 1) {
-                return m
+            if (ps.Length != expectedLength) {
+                continue
             }
-            if (withFormat && ps.Length == 2 && ps[1].ParameterType == typeof(string)) {
-                return m
+            if (withAlignment && ps[1].ParameterType != typeof(int)) {
+                continue
             }
+            if (withFormat && ps[ps.Length - 1].ParameterType != typeof(string)) {
+                continue
+            }
+            return m
         }
         throw new InvalidOperationException("DefaultInterpolatedStringHandler.AppendFormatted overload not found")
     }
@@ -33943,7 +35506,7 @@ sealed class ColumnarIlEmitter {
     // receiver, so detaching an inline lambda needs nothing from the user. `Unsubscribe` claims the
     // accessor with an `Interlocked.Exchange`, which is why `off` twice is a no-op rather than a second
     // detach.
-    private func TryResolveEventOwnerTypeName(receiverNode: int, out ownerType: Type): bool {
+    private func TryResolveStaticOwnerType(receiverNode: int, out ownerType: Type): bool {
         ownerType = null
         scope := ColumnarBindingScopeFacts.Of(_nodes)
         ownerName := ""
@@ -34239,7 +35802,7 @@ sealed class ColumnarIlEmitter {
             }
             receiverNode := Child(targetNode, 0)
             let staticOwner: System.Type? = null
-            if (TryResolveEventOwnerTypeName(receiverNode, out staticOwner) && (FindEventOnChain(staticOwner, eventName, true) != null || FindSourceEventOnChain(staticOwner, eventName, true) != null)) {
+            if (TryResolveStaticOwnerType(receiverNode, out staticOwner) && (FindEventOnChain(staticOwner, eventName, true) != null || FindSourceEventOnChain(staticOwner, eventName, true) != null)) {
                 ownerType = staticOwner
             } else {
                 let receiverType: System.Type? = null
@@ -34592,6 +36155,12 @@ sealed class ColumnarIlEmitter {
             let def: NSharpLang.Compiler.Columnar.ColumnarStructDef? = null
             if (_structRegistry.TryGetValue(typeName, out def)) {
                 columnarResolvedType = def.Builder
+                return true
+            }
+            // `new T()` over a type parameter in scope answers `T` itself.
+            let typeParameter: System.Type? = null
+            if (_nodes.ChildCount(node) == 1 && TryResolveBodyType(typeName, out typeParameter) && typeParameter != null && typeParameter.IsGenericParameter) {
+                columnarResolvedType = typeParameter
                 return true
             }
             return false

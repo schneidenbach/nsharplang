@@ -421,6 +421,8 @@ class ColumnarCodePlanExecutor {
                 il.Emit(OpCodes.Ldobj, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Stobj() {
                 il.Emit(OpCodes.Stobj, operandType)
+            } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+                il.Emit(OpCodes.Ldelema, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Newarr() {
                 il.Emit(OpCodes.Newarr, operandType)
             } else if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -579,6 +581,8 @@ class ColumnarCodePlanExecutor {
             il.Emit(OpCodes.Conv_U4)
         } else if opCodeValue == ColumnarCodePlanContract.ConvU8() {
             il.Emit(OpCodes.Conv_U8)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            il.Emit(OpCodes.Conv_R_Un)
         } else if opCodeValue == ColumnarCodePlanContract.Ldlen() {
             il.Emit(OpCodes.Ldlen)
         } else if opCodeValue == ColumnarCodePlanContract.LdelemU1() {
@@ -1009,7 +1013,7 @@ class ColumnarCodePlanExecutor {
             if opCodeValue == ColumnarCodePlanContract.Initobj() {
                 return -1
             }
-            if opCodeValue == ColumnarCodePlanContract.Ldelem() {
+            if opCodeValue == ColumnarCodePlanContract.Ldelem() || opCodeValue == ColumnarCodePlanContract.Ldelema() {
                 return -1
             }
             if opCodeValue == ColumnarCodePlanContract.Stelem() {
@@ -2025,6 +2029,20 @@ class ColumnarCodePlanExecutor {
             if address.ValueKind == ColumnarCodePlanStackValueKind.UnassignedPlanLocalAddress() {
                 state.MarkPlanLocalAssigned(localIndex)
             }
+        } else if opCodeValue == ColumnarCodePlanContract.Ldelema() {
+            // The address of a VALUE-TYPE element of an exact single-dimension array, typed by the
+            // element so the struct call or field address that consumes it is checked against it.
+            elementType := plan.Types[operandIndex]
+            indexValue := state.Pop()
+            if indexValue.IsAddress || !IsArrayIndex(indexValue.ValueType, indexValue.ValueKind, indexValue.LiteralKnown) {
+                throw new InvalidOperationException(schemaName + " ldelema requires an exact Int32 or literal I4 index.")
+            }
+            arrayValue := state.Pop()
+            arrayElementType := RequireSzArray(arrayValue.ValueType, arrayValue.IsAddress, schemaName)
+            if !elementType.IsValueType || elementType.IsGenericParameter || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(elementType, arrayElementType) {
+                throw new InvalidOperationException(schemaName + " ldelema type operands must be the array's exact value-type element type.")
+            }
+            state.Push(elementType, true, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.Ldobj() {
             targetType := plan.Types[operandIndex]
             address := state.Pop()
@@ -2217,6 +2235,14 @@ class ColumnarCodePlanExecutor {
                 throw new InvalidOperationException(schemaName + " conv.r4 requires an exact int-promotable or Int64 scalar.")
             }
             state.Push(typeof(float), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
+        } else if opCodeValue == ColumnarCodePlanContract.ConvRUn() {
+            // conv.r.un reads only an integer slot, and only the unsigned ones mean anything else
+            // under it: a signed source would change value, so the schema admits uint and ulong.
+            value := state.Pop()
+            if value.IsAddress || value.ValueKind != ColumnarCodePlanStackValueKind.Exact() || (value.ValueType != typeof(uint) && value.ValueType != typeof(ulong)) {
+                throw new InvalidOperationException(schemaName + " conv.r.un requires an exact UInt32 or UInt64 scalar.")
+            }
+            state.Push(typeof(double), false, ColumnarCodePlanStackValueKind.Exact(), false, 0)
         } else if opCodeValue == ColumnarCodePlanContract.ConvR8() {
             value := state.Pop()
             if value.IsAddress || !CanWidenToR8(value.ValueType, value.ValueKind) {
@@ -2374,7 +2400,7 @@ class ColumnarCodePlanExecutor {
                 selectedReceiver := state.Pop()
                 receiver = selectedReceiver
                 if constrainedReceiverType != null {
-                    ValidateConstrainedReceiver(declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
+                    ValidateConstrainedReceiver(plan, declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
                 } else {
                     ValidateReceiver(declaringType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, schemaName)
                 }
@@ -2401,7 +2427,7 @@ class ColumnarCodePlanExecutor {
             selectedReceiver := state.Pop()
             receiver = selectedReceiver
             if constrainedReceiverType != null {
-                ValidateConstrainedReceiver(declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
+                ValidateConstrainedReceiver(plan, declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
             } else {
                 ValidateReceiver(declaringType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, schemaName)
             }
@@ -2738,11 +2764,31 @@ class ColumnarCodePlanExecutor {
     // constrained. callvirt receives the address of the exact type named by the prefix. The
     // declaring type remains the selected method's owner (for example System.Object), while the
     // generic receiver's constraints prove that the selected owner is available on that type.
-    static func ValidateConstrainedReceiver(expectedType: Type, constrainedType: Type, actualType: Type, isAddress: bool, actualKind: int, memberName: string, opCodeValue: short, schemaName: string) {
-        ownerAvailable := expectedType == typeof(object) || ReferenceAssignableFrom(expectedType, constrainedType)
+    static func ValidateConstrainedReceiver(plan: ColumnarCodePlan, expectedType: Type, constrainedType: Type, actualType: Type, isAddress: bool, actualKind: int, memberName: string, opCodeValue: short, schemaName: string) {
+        ownerAvailable := expectedType == typeof(object) || ReferenceAssignableFrom(expectedType, constrainedType) || DeclaredConstraintProvides(plan, constrainedType, expectedType)
         if opCodeValue != ColumnarCodePlanContract.Callvirt() || actualKind != ColumnarCodePlanStackValueKind.Exact() || !isAddress || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(constrainedType, actualType) || !ownerAvailable {
             throw new InvalidOperationException(schemaName + " constrained receiver for '" + memberName + "' must be an exact managed address whose constraints provide the method's declaring type.")
         }
+    }
+
+    // While the generic parameter is still a builder, reflection cannot walk its constraints, so the
+    // owner check uses the declared constraints the planner recorded for it: the method's declaring
+    // type must be one of them, or a type that one of them converts to.
+    static func DeclaredConstraintProvides(plan: ColumnarCodePlan, constrainedType: Type, expectedType: Type): bool {
+        if !constrainedType.IsGenericParameter {
+            return false
+        }
+        index := 0
+        while index < plan.ConstraintProofCount {
+            if Object.ReferenceEquals(plan.ConstraintProofParameters[index], constrainedType) {
+                constraint := plan.ConstraintProofConstraints[index]
+                if ReferenceAssignableFrom(expectedType, constraint) || ColumnarReferenceConversionFacts.RuntimeInterfaceEqualsOrExtends(constraint, expectedType) {
+                    return true
+                }
+            }
+            index += 1
+        }
+        return false
     }
 
     static func ApplyArrayElementLoad(opCodeValue: short, requestedType: Type, hasRequestedType: bool, state: ColumnarCodePlanStackState, schemaName: string) {
