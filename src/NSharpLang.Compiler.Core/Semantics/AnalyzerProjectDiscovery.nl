@@ -404,6 +404,9 @@ class AnalyzerProjectSourceProvider {
         } catch {
             // A bare `null` through a dictionary indexer is off the columnar surface; the typed
             // local is the same write.
+            // #468: fixed on the tip (3a699b89c, triage C-null-through-dict-indexer); this spelling
+            // waits only on the pinned seed and can be collapsed to `unitCache[fullPath] = null` at
+            // the next reseed.
             missingUnit: CompilationUnit? = null
             unitCache[fullPath] = missingUnit
             return null
@@ -713,6 +716,9 @@ class AnalyzerProjectTypeDiscovery {
             }
         }
 
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-out-in-and-rhs); this spelling waits only
+        // on the pinned seed and can be collapsed to `if probe && TryGet(out v)` at the next reseed.
+        //
         // The guard is a nested `if` rather than `probeInaccessible && Try…(out …)`: an `out`
         // argument in the right-hand operand of `&&` is off the columnar surface.
         if probeInaccessible {

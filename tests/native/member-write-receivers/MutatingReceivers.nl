@@ -28,7 +28,7 @@ class TallyHolder {
     tally: Tally
 }
 
-class Registry {
+class MutatingRegistry {
     static tally: Tally
     static pair: TallyPair
     static holder: TallyHolder = new TallyHolder()

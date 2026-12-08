@@ -36,27 +36,27 @@ test "a mutating method on a nested field of an array element changes the slot" 
 }
 
 test "a mutating method on a static field changes the field" {
-    Registry.Reset()
-    Registry.tally.Inc()
-    Registry.tally.Add(2)
-    assert Registry.tally.count == 3
+    MutatingRegistry.Reset()
+    MutatingRegistry.tally.Inc()
+    MutatingRegistry.tally.Add(2)
+    assert MutatingRegistry.tally.count == 3
 }
 
 test "a mutating method on a nested field of a static field changes the field" {
-    Registry.Reset()
-    Registry.pair.left.Inc()
-    Registry.holder.tally.Add(6)
-    assert Registry.pair.left.count == 1
-    assert Registry.holder.tally.count == 6
+    MutatingRegistry.Reset()
+    MutatingRegistry.pair.left.Inc()
+    MutatingRegistry.holder.tally.Add(6)
+    assert MutatingRegistry.pair.left.count == 1
+    assert MutatingRegistry.holder.tally.count == 6
 }
 
 test "bare static names inside the owning type are mutated in place" {
-    Registry.Reset()
-    Registry.BumpBare()
-    assert Registry.tally.count == 1
-    assert Registry.pair.left.count == 1
-    assert Registry.pair.right.count == 42
-    assert Registry.holder.pair.left.count == 1
+    MutatingRegistry.Reset()
+    MutatingRegistry.BumpBare()
+    assert MutatingRegistry.tally.count == 1
+    assert MutatingRegistry.pair.left.count == 1
+    assert MutatingRegistry.pair.right.count == 42
+    assert MutatingRegistry.holder.pair.left.count == 1
 }
 
 test "a mutating method on a field chain through a class instance changes the field" {
@@ -82,9 +82,9 @@ test "a List indexer result is a value, so a mutating call runs on a copy as in 
 }
 
 test "a readonly static is not a variable, so a mutating call runs on a copy as in C#" {
-    Registry.frozen.Inc()
-    assert Registry.frozen.count == 5
-    assert Registry.BumpFrozenInside() == 5
+    MutatingRegistry.frozen.Inc()
+    assert MutatingRegistry.frozen.count == 5
+    assert MutatingRegistry.BumpFrozenInside() == 5
 }
 
 test "a copy taken before the call keeps the old value" {

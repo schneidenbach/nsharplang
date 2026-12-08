@@ -115,6 +115,10 @@ class ProjectSnapshot {
         return created
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-expression-property-null-conditional); this
+    // spelling waits only on the pinned seed and can be collapsed to `Bindings: string? => Index?.Bindings`
+    // at the next reseed.
+    //
     // The null-conditional `Index?.Bindings` the C# wrote, spelled as a call because a getter is an
     // expression here. A snapshot with no index has no bindings, and that answer is null rather than
     // an empty map: `FindReferences` distinguishes "there is no binding information" from "there are

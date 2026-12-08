@@ -182,6 +182,8 @@ func ExternalGuardPersistedBuilder(fullName: string, genericParameterCount: int,
 // The toolset that compiles this assembly cannot yet spell `typeof` over a YamlDotNet type, so the
 // yaml family is resolved by assembly-qualified NAME — the same idiom the admissibility fixtures
 // already use for runtime definitions they cannot name.
+// #468: `typeof` already works for IYamlTypeConverter, ISerializer and Scalar at cfa0e36a0.
+// Use the direct spelling once the pinned seed supports it.
 func ExternalGuardYamlType(fullName: string): Type {
     result := Type.GetType(fullName + ", YamlDotNet")
     if result == null {

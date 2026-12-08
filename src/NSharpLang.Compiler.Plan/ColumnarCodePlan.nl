@@ -132,6 +132,10 @@ class ColumnarCodePlanContract {
         return 13
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-null-into-type-array-cell); this spelling
+    // waits only on the pinned seed and can be collapsed to `arr[0] = null` into a `Type?[]` at the next
+    // reseed.
+    //
     // A private runtime type is the unsealed fragment sentinel because stage-0 cannot lower a
     // null assignment into a Type[] cell. It can never be a language expression result.
     static func UnsealedFragmentResultType(): Type {
@@ -730,6 +734,17 @@ class ColumnarCodePlan {
     CurrentBranchIndex: int
     BranchParentIndices: int[]
 
+    // THE DECLARED CONSTRAINTS A `constrained.` CALL WAS SELECTED THROUGH. Reflection.Emit cannot
+    // answer "does generic parameter T provide IComparable<T>?" while T is still a
+    // GenericTypeParameterBuilder: `IsAssignableFrom` refuses the question and
+    // `GetGenericParameterConstraints` is not implemented on the builder. The planner reads T's
+    // declared constraints from its binding facts; it records each constraint it selected a member
+    // through here, so the sealed-plan validator can check the call's declaring type against the
+    // DECLARED constraint rather than trusting the planner's choice. Parallel rows; reset with the plan.
+    ConstraintProofParameters: Type[]
+    ConstraintProofConstraints: Type[]
+    ConstraintProofCount: int
+
     constructor() {
         SchemaVersion = ColumnarCodePlanContract.CurrentSchemaVersion()
         Status = ColumnarFragmentPlanStatus.NotOwned
@@ -810,6 +825,9 @@ class ColumnarCodePlan {
         CurrentBranchIndex = 0
         BranchParentIndices = new int[](1)
         BranchParentIndices[0] = -1
+        ConstraintProofParameters = new Type[](0)
+        ConstraintProofConstraints = new Type[](0)
+        ConstraintProofCount = 0
     }
 
     // Schema-v1 surface retained byte-for-byte at the public call boundary.
@@ -1792,6 +1810,34 @@ class ColumnarCodePlan {
         CurrentBranchIndex = 0
         EnsureBranchCapacity(1)
         BranchParentIndices[0] = -1
+        ConstraintProofCount = 0
+    }
+
+    // Record that `genericParameter` declares `constraint` (see ConstraintProofParameters). The row
+    // is a fact about the declaration, not an operation, so a rollback need not remove it.
+    func RecordGenericParameterConstraint(genericParameter: Type, constraint: Type) {
+        if genericParameter == null || constraint == null || !genericParameter.IsGenericParameter {
+            throw new InvalidOperationException("A constraint proof must name a generic parameter and one of its declared constraints.")
+        }
+        index := 0
+        while index < ConstraintProofCount {
+            if Object.ReferenceEquals(ConstraintProofParameters[index], genericParameter) && Object.ReferenceEquals(ConstraintProofConstraints[index], constraint) {
+                return
+            }
+            index += 1
+        }
+        if ConstraintProofCount == ConstraintProofParameters.Length {
+            capacity := ConstraintProofCount < 2 ? 4 : ConstraintProofCount * 2
+            parameters := new Type[](capacity)
+            constraints := new Type[](capacity)
+            Array.Copy(ConstraintProofParameters, parameters, ConstraintProofCount)
+            Array.Copy(ConstraintProofConstraints, constraints, ConstraintProofCount)
+            ConstraintProofParameters = parameters
+            ConstraintProofConstraints = constraints
+        }
+        ConstraintProofParameters[ConstraintProofCount] = genericParameter
+        ConstraintProofConstraints[ConstraintProofCount] = constraint
+        ConstraintProofCount = ConstraintProofCount + 1
     }
 
     func AppendV2Row(operationKind: int, opCodeValue: short, operandKind: int, operandIndex: int) {

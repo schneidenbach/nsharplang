@@ -2398,7 +2398,7 @@ class ColumnarCodePlanExecutor {
                 selectedReceiver := state.Pop()
                 receiver = selectedReceiver
                 if constrainedReceiverType != null {
-                    ValidateConstrainedReceiver(declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
+                    ValidateConstrainedReceiver(plan, declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
                 } else {
                     ValidateReceiver(declaringType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, schemaName)
                 }
@@ -2425,7 +2425,7 @@ class ColumnarCodePlanExecutor {
             selectedReceiver := state.Pop()
             receiver = selectedReceiver
             if constrainedReceiverType != null {
-                ValidateConstrainedReceiver(declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
+                ValidateConstrainedReceiver(plan, declaringType, constrainedReceiverType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, opCodeValue, schemaName)
             } else {
                 ValidateReceiver(declaringType, selectedReceiver.ValueType, selectedReceiver.IsAddress, selectedReceiver.ValueKind, method.Name, schemaName)
             }
@@ -2762,11 +2762,31 @@ class ColumnarCodePlanExecutor {
     // constrained. callvirt receives the address of the exact type named by the prefix. The
     // declaring type remains the selected method's owner (for example System.Object), while the
     // generic receiver's constraints prove that the selected owner is available on that type.
-    static func ValidateConstrainedReceiver(expectedType: Type, constrainedType: Type, actualType: Type, isAddress: bool, actualKind: int, memberName: string, opCodeValue: short, schemaName: string) {
-        ownerAvailable := expectedType == typeof(object) || ReferenceAssignableFrom(expectedType, constrainedType)
+    static func ValidateConstrainedReceiver(plan: ColumnarCodePlan, expectedType: Type, constrainedType: Type, actualType: Type, isAddress: bool, actualKind: int, memberName: string, opCodeValue: short, schemaName: string) {
+        ownerAvailable := expectedType == typeof(object) || ReferenceAssignableFrom(expectedType, constrainedType) || DeclaredConstraintProvides(plan, constrainedType, expectedType)
         if opCodeValue != ColumnarCodePlanContract.Callvirt() || actualKind != ColumnarCodePlanStackValueKind.Exact() || !isAddress || !RuntimeTypeShapeFacts.ExactTypeShapeMatchesWithGenericParameterIdentity(constrainedType, actualType) || !ownerAvailable {
             throw new InvalidOperationException(schemaName + " constrained receiver for '" + memberName + "' must be an exact managed address whose constraints provide the method's declaring type.")
         }
+    }
+
+    // While the generic parameter is still a builder, reflection cannot walk its constraints, so the
+    // owner check uses the declared constraints the planner recorded for it: the method's declaring
+    // type must be one of them, or a type that one of them converts to.
+    static func DeclaredConstraintProvides(plan: ColumnarCodePlan, constrainedType: Type, expectedType: Type): bool {
+        if !constrainedType.IsGenericParameter {
+            return false
+        }
+        index := 0
+        while index < plan.ConstraintProofCount {
+            if Object.ReferenceEquals(plan.ConstraintProofParameters[index], constrainedType) {
+                constraint := plan.ConstraintProofConstraints[index]
+                if ReferenceAssignableFrom(expectedType, constraint) || ColumnarReferenceConversionFacts.RuntimeInterfaceEqualsOrExtends(constraint, expectedType) {
+                    return true
+                }
+            }
+            index += 1
+        }
+        return false
     }
 
     static func ApplyArrayElementLoad(opCodeValue: short, requestedType: Type, hasRequestedType: bool, state: ColumnarCodePlanStackState, schemaName: string) {

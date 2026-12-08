@@ -293,6 +293,9 @@ class OutputFormatterJsonKernels {
             return payload
         }
 
+        // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-file-member-name); this spelling waits
+        // only on the pinned seed and can be collapsed to a member named `file` at the next reseed.
+        //
         // The JSON KEY is `file` and stays `file`; the MEMBER it is read from is `filePath`.
         // `file` is a hard keyword in N# with no escape, so no N# type can declare a member called
         // `file` and this branch — written for a C# anonymous type — had no N# producer at all

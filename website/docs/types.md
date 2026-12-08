@@ -1073,7 +1073,8 @@ of the declaring type are all [NL328](./errors/NL328.md). Assign such a field in
 instead, or make what it needs `static`.
 
 A `readonly` field with an initializer is `initonly` in metadata and assignable only from its
-initializer or a constructor.
+initializer or a constructor. A write to a member of a struct stored in a `readonly` field follows
+the same rule. If the field holds a reference, the referenced object's members can still be changed.
 
 **A struct's instance field initializers need a constructor.** A `struct` value can be produced
 without running one — `default(Point)`, an array element, an uninitialized field — so the

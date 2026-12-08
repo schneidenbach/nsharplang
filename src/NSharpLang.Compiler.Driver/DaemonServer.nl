@@ -419,6 +419,10 @@ class DaemonServer {
                 // machine's startup window.
                 lastActivity = DateTime.UtcNow
 
+                // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-thread-lambda-direct); this
+                // spelling waits only on the pinned seed and can be collapsed to `new Thread(() => { … })` at
+                // the next reseed.
+                //
                 // Idle and liveness thread. The body is bound to a `ThreadStart` local first: a lambda
                 // handed straight to `new Thread(...)` declines at emit (logged in
                 // census-briefs/CLI2-COMPILER-BLOCKERS.md), and the typed local is the same delegate.
@@ -1166,6 +1170,10 @@ class DaemonServer {
         return payload
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-Process.StartTime); this spelling waits
+    // only on the pinned seed and can be collapsed to `Process.GetCurrentProcess().StartTime` at the next
+    // reseed.
+    //
     // `daemon status` reports UtcNow minus THIS PROCESS'S START, and it must keep doing exactly
     // that. `Process.GetCurrentProcess().StartTime` cannot be written here: the compiler that
     // builds `src/NSharpLang.Compiler` is the SEEDED BOOTSTRAP SDK, which predates the fix that

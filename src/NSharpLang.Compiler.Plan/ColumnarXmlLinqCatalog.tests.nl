@@ -16,6 +16,9 @@ import System
 // `XContainer` — is spelled in no source line at all: `Element`, `Elements` and `Nodes` are declared
 // there and inherited by `XElement`, so it is the declaring identity every one of those calls binds.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-XElement); this spelling waits only on the
+// pinned seed and can be collapsed to `typeof(XElement)` at the next reseed.
+//
 // THE TYPES ARE FETCHED BY NAME AND NOT BY `typeof`, AND THAT IS WHY THE SLICE HAS TWO STAGES. This
 // file is compiled by the PINNED toolset — the one that does not yet know these rows — so writing
 // `typeof(XElement)` here would decline the whole file. Reflection by name is the only spelling

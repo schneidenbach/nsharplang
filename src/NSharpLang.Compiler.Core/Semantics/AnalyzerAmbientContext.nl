@@ -47,6 +47,9 @@ class AmbientContextFrame {
 
 // ONE NESTED BODY'S RETURN-TYPE INFERENCE, SAVED WHILE ANOTHER ONE RUNS INSIDE IT.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-ctor-13-params); this spelling waits only on the
+// pinned seed and can be collapsed to constructor with 13 parameters at the next reseed.
+//
 // It is its own value rather than two more slots on `AmbientContextFrame` because the STAGE-0
 // compiler that builds this project declines a constructor of more than twelve parameters, and that
 // frame already has twelve. The pair is pushed and popped by the nested-body boundary alone, which a
@@ -1518,6 +1521,10 @@ class AnalyzerAmbientContext {
         return "this function"
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-tostring-on-user-ref); this spelling waits
+    // only on the pinned seed and can be collapsed to `$"{t}"` / `t.ToString()` on a user type at the next
+    // reseed.
+    //
     // A TYPE'S RENDERED TEXT, TAKEN THROUGH `object`. `Analyzer.cs` wrote `$"{type}"` and
     // `type.ToString()`; the columnar backend declines a virtual `ToString` called directly on a
     // `TypeInfo`, so the estate's spelling is to box first. Same helper, same reason, as

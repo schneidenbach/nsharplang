@@ -40,6 +40,10 @@ class FormatterSyntaxText {
     // TWO ARMS DIVERGE FROM `TypeReferenceFacts.GetDisplayName`, WHICH IS THE PROSE ANSWER TO THE
     // SAME-LOOKING QUESTION, AND BOTH DIVERGENCES ARE THE REASON THIS IS A SEPARATE OWNER:
     //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-gettype-typed-receiver); this spelling waits
+    // only on the pinned seed and can be collapsed to `typed.GetType().Name` (string and user class) at the
+    // next reseed.
+    //
     //   * A FUNCTION TYPE PRINTS AS `Func<P1, P2, Ret>` HERE and as `(P1, P2) -> Ret` there. The
     //     return type is appended to the parameter list as the LAST type argument, which is why the
     //     loop below runs past the end of `ParameterTypes`.
@@ -372,6 +376,10 @@ class FormatterSyntaxText {
     }
 
     // One effect, canonically spaced: `alloc:heap` becomes `alloc: heap`.
+    //
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-IndexOf-char); this spelling waits only on
+    // the pinned seed and can be collapsed to `s.IndexOf(':')`, `s.Contains('\t')` (S-bcl-Contains-char) at
+    // the next reseed.
     //
     // THE TWO GUARDS ARE BOTH POSITIONAL AND BOTH MATTER. A colon at index 0 has no effect name
     // before it and a colon at the last index has no argument after it; in either case the effect is

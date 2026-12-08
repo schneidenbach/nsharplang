@@ -3263,6 +3263,8 @@ rejected.
 
 Triple-quoted raw strings (`"""..."""`) span multiple lines and have no escapes at all —
 quotes, backslashes and every sequence in the table above are taken literally. Prefix with `$` to interpolate.
+The value preserves line breaks and indentation, including the newline after an opening delimiter
+on its own line and the whitespace before the closing delimiter.
 
 ```n#
 name := "Ada"

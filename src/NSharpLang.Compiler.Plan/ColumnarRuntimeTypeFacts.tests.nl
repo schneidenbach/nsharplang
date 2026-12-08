@@ -21,6 +21,9 @@ import System.IO
 // `.tests.nl` files already spell it, and the subject's OWN body is written with `typeof(Process)`,
 // `typeof(ProcessStartInfo)` and `typeof(StreamReader)`.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-FileStream); this spelling waits only on
+// the pinned seed and can be collapsed to `typeof(FileStream)` at the next reseed.
+//
 // THE SECOND HALF OF THAT BLOCK WAS REAL, AND IT IS WHY THIS FILE HAS A `NamedType` HELPER.
 // `typeof(FileStream)` DECLINES at emit — it is not on the columnar `typeof` surface — which is
 // exactly why the subject itself reaches `FileStream` and `DirectoryInfo` through

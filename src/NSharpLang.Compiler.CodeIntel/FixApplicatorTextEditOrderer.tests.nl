@@ -10,6 +10,9 @@ import NSharpLang.Compiler.CodeIntelligence
 // that decides the order edits are applied in — LAST position first, so that applying one edit never
 // invalidates the coordinates of the ones still to come.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-Random); this spelling waits only on the
+// pinned seed and can be collapsed to `new Random(1)`, `new Random()` at the next reseed.
+//
 // THE MEASURED WALL THIS FILE IS WRITTEN AROUND, AND WHY THE ANSWER IS BETTER THAN THE QUESTION.
 // The deleted file swept 200 `new Random(seed)` edit lists against a LINQ `OrderByDescending` /
 // `ThenBy` chain. `System.Random` cannot be constructed in this estate — the parameterless

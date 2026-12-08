@@ -554,6 +554,8 @@ class ColumnarRangeIndexPlanner {
             if !planned {
                 planned = TryPlanFromEnd(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
             }
+        } else if kind == ColumnarExpressionNodeKind.CastExpression && IsTypelessCastOperand(nodes, node) {
+            planned = TryPlanTypelessCast(nodes, source, node, bindings, plan, out resultType)
         } else if kind == ColumnarExpressionNodeKind.CastExpression {
             planned = TryPlanNumericCast(nodes, source, node, bindings, handles, plan, fragment, depth, allowPrimitiveBinary, out resultType, out nestedOwnership)
         } else if kind == ColumnarExpressionNodeKind.AsExpression {
@@ -824,6 +826,56 @@ class ColumnarRangeIndexPlanner {
 
         resultType = targetType
         return true
+    }
+
+    // `(T?)null` / `(T)default`: the operand is a typeless literal, so the cast IS its type, exactly as C#
+    // reads it. The literal is written directly AS the target type: the null reference for a reference
+    // type (or a type parameter constrained to one), and the all-zero value otherwise.
+    static func IsTypelessCastOperand(nodes: ColumnarNodeTable, node: int): bool {
+        if nodes.ChildCount(node) != 2 {
+            return false
+        }
+        operandNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(node, 1))
+        if operandNode < 0 || operandNode >= nodes.Kinds.Length {
+            return false
+        }
+        operandKind := nodes.Kind(operandNode)
+        return operandKind == ColumnarExpressionNodeKind.NullLiteralExpression || (operandKind == ColumnarExpressionNodeKind.DefaultExpression && nodes.ChildCount(operandNode) == 0)
+    }
+
+    static func TryPlanTypelessCast(nodes: ColumnarNodeTable, source: string, node: int, bindings: ColumnarFragmentBindings, plan: ColumnarCodePlan, out resultType: Type): bool {
+        resultType = typeof(int)
+        canonical := ""
+        if !ColumnarTypeOfPlanner.TryBuildTypeCanonical(nodes, source, nodes.Child(node, 0), 0, out canonical) {
+            return false
+        }
+        targetType := typeof(object)
+        if !ColumnarConstructionPlanner.TryResolveExactType(nodes, canonical, bindings, out targetType) || targetType == null || targetType.IsByRef || targetType.IsPointer || ColumnarCodePlanExecutor.IsVoidType(targetType) {
+            return false
+        }
+        operandNode := ColumnarPlannerSupport.UnwrapParentheses(nodes, nodes.Child(node, 1))
+        isNull := nodes.Kind(operandNode) == ColumnarExpressionNodeKind.NullLiteralExpression
+        // A reference-constrained parameter's default value is null. Use the typed local
+        // emitted by AppendDefaultValue, so the verification stack sees an exact T.
+        if isNull && !ColumnarNullableArgumentLowering.CanAdoptNull(targetType) && !IsReferenceConstrainedCastTarget(targetType) {
+            return false
+        }
+        if !ColumnarNullableArgumentLowering.AppendDefaultValue(plan, targetType) {
+            return false
+        }
+        resultType = targetType
+        return true
+    }
+
+    static func IsReferenceConstrainedCastTarget(targetType: Type): bool {
+        if !targetType.IsGenericParameter {
+            return false
+        }
+        try {
+            return ColumnarRuntimeGenericMethodResolver.HasReferenceTypeGuarantee(targetType)
+        } catch ex: NotSupportedException {
+            return false
+        }
     }
 
     // The eleven builtin numeric cast targets the Conv-opcode table serves. decimal is excluded

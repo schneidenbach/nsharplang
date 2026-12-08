@@ -542,6 +542,10 @@ class AnalyzerMetadataLoadPolicy {
         return 0
     }
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage S-bcl-string.CompareOrdinal); this spelling
+    // waits only on the pinned seed and can be collapsed to `string.CompareOrdinal`,
+    // `StringComparer.Ordinal.Compare` at the next reseed.
+    //
     // ORDINAL COMPARISON BY CODE UNIT, spelled out rather than delegated. The pinned bootstrap
     // toolset does not model `string.CompareOrdinal` or `StringComparer.Ordinal.Compare` on this
     // emit path (the same wall `AnalyzerReferenceLoadReport` records for the two-argument

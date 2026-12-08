@@ -681,6 +681,9 @@ class AnalyzerScopeStack {
 
     // ---- flow-sensitive null facts ------------------------------------------------------------
 
+    // #468: fixed on the tip (re-tested at cfa0e36a0, triage C-nullable-enum-return); this spelling waits
+    // only on the pinned seed and can be collapsed to `func Find(): NullState?` at the next reseed.
+    //
     // Whether ANY open scope has recorded a null fact for a path. This is asked separately from the
     // fact itself because a path with no fact is NOT the same as a path recorded as
     // `NullState.Unknown`: the caller falls back to the DECLARED nullability in the first case and

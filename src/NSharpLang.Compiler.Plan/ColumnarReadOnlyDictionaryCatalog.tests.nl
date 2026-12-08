@@ -11,6 +11,10 @@ import System.Collections.Generic
 // of that type declines at `emit.declaration.method-param`, while the same parameter spelled
 // `Dictionary<K, V>` resolves. These contracts publish the head and prove every row BY EXECUTION.
 //
+// #468: fixed on the tip (re-tested at cfa0e36a0, triage S-typeof-IReadOnlyDictionary); this spelling waits
+// only on the pinned seed and can be collapsed to `typeof(IReadOnlyDictionary<string, string>)` at the next
+// reseed.
+//
 // THE HEAD IS FETCHED BY NAME AND NOT BY `typeof`, AND THAT IS THE POINT OF THE TWO STAGES. This
 // file is compiled by the PINNED toolset — the one that does not yet know the head — so writing
 // `typeof(IReadOnlyDictionary<string, string>)` here would decline the whole file. Reflection by

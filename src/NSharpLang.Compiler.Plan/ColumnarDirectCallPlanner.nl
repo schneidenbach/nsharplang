@@ -4182,6 +4182,7 @@ class ColumnarDirectCallPlanner {
 
         constraints := ColumnarGenericConstraintPlanner.ResolveCallConstraints(bindings.GenericInterfaceConstraints, receiverType)
         selected: ColumnarOrdinaryRuntimeDirectCallSelection? = null
+        selectedConstraint: Type? = null
         for constraint in constraints {
             if constraint == null || constraint.IsGenericParameter {
                 continue
@@ -4194,6 +4195,7 @@ class ColumnarDirectCallPlanner {
                 return false
             }
             selected = candidate
+            selectedConstraint = constraint
         }
 
         if selected == null || selected.Method == null || selected.IsStatic || selected.DeclaringType == null {
@@ -4216,6 +4218,9 @@ class ColumnarDirectCallPlanner {
 
         methodIndex := plan.AddMethodWithSignature(method, selected.DeclaringType, selected.ParameterTypes, selected.ReturnType, false, method.IsAbstract)
         receiverTypeIndex := plan.AddType(receiverType)
+        if selectedConstraint != null {
+            plan.RecordGenericParameterConstraint(receiverType, selectedConstraint)
+        }
         plan.AppendTypeInstruction(ColumnarCodePlanContract.Constrained(), receiverTypeIndex)
         plan.AppendMethodInstruction(ColumnarCodePlanContract.Callvirt(), methodIndex)
         resultType = selected.ReturnType
