@@ -44,29 +44,7 @@ test "assembly identity lookup reuses the first exact row and copies culture and
     }
 }
 
-test "corelib cleanup removes every unused row in snapshot order and retains other identities" {
-    module := EmitTaskNewCecilModule("corelib-cleanup")
-    try {
-        references := EmitTaskAssemblyReferences(module)
-        token := EmitTaskByteArray([7, 7, 7, 7, 7, 7, 7, 7])
-        firstCore := EmitTaskNewAssemblyNameReference("System.Private.CoreLib", new Version(10, 0, 0, 0), "", token)
-        retained := EmitTaskNewAssemblyNameReference("Retained.Library", new Version(1, 0, 0, 0), "", null)
-        secondCore := EmitTaskNewAssemblyNameReference("System.Private.CoreLib", new Version(9, 0, 0, 0), "", token)
-        EmitTaskCollectionAdd(references, firstCore)
-        EmitTaskCollectionAdd(references, retained)
-        EmitTaskCollectionAdd(references, secondCore)
-        arguments := new object?[](1)
-        EmitTaskPut(arguments, 0, module)
-        ignored := EmitTaskInvokeWriter("RemoveUnusedCoreLibAssemblyReference", 1, arguments)
-        _ = ignored
-        assert EmitTaskCollectionCount(references) == 1
-        assert Object.ReferenceEquals(EmitTaskCollectionItem(references, 0), retained)
-    } finally {
-        EmitTaskDispose(module)
-    }
-}
-
-test "corelib cleanup retains a real corelib row while a real TypeRef still uses it" {
+test "implementation rescoping moves framework TypeRefs off System.Private.CoreLib and drops the unused corelib row" {
     assembly := EmitTaskReadAssembly(typeof(SdkBoundaryRun).get_Assembly().get_Location())
     try {
         module := EmitTaskObjectProperty(assembly, "MainModule")
@@ -74,21 +52,23 @@ test "corelib cleanup retains a real corelib row while a real TypeRef still uses
         if stringReference == null {
             throw new InvalidOperationException("The emitted fixture contained no System.String TypeRef.")
         }
-        assert EmitTaskTypeReferenceScopeName(stringReference) == "System.Private.CoreLib"
-        coreLibrary := EmitTaskFindAssemblyReference(module, "System.Private.CoreLib")
-        if coreLibrary == null {
-            throw new InvalidOperationException("The emitted fixture contained no System.Private.CoreLib AssemblyRef.")
-        }
-
-        arguments := new object?[](1)
-        EmitTaskPut(arguments, 0, module)
-        ignored := EmitTaskInvokeWriter("RemoveUnusedCoreLibAssemblyReference", 1, arguments)
-        _ = ignored
-
-        assert Object.ReferenceEquals(EmitTaskFindAssemblyReference(module, "System.Private.CoreLib"), coreLibrary)
+        assert EmitTaskTypeReferenceScopeName(stringReference) == "System.Runtime"
+        assert EmitTaskFindAssemblyReference(module, "System.Private.CoreLib") == null
     } finally {
         EmitTaskDispose(assembly)
     }
+}
+
+test "RescopeImplementation returns the input bytes unchanged when given no framework references" {
+    sourceBytes := File.ReadAllBytes(typeof(SdkBoundaryRun).get_Assembly().get_Location())
+    arguments := new object?[](2)
+    EmitTaskPut(arguments, 0, sourceBytes)
+    EmitTaskPut(arguments, 1, EmitTaskStringList(new string[](0)))
+    resultBytes := EmitTaskInvokeWriter("RescopeImplementation", 2, arguments) as byte[]
+    if resultBytes == null {
+        throw new InvalidOperationException("RescopeImplementation returned null.")
+    }
+    assert EmitTaskBytesEqual(sourceBytes, resultBytes)
 }
 
 // THE TASK NO LONGER REWRITES ANYTHING; IT COPIES. The compiler writes its surface beside the
