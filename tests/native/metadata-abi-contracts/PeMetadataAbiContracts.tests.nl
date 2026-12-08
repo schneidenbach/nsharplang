@@ -67,8 +67,8 @@ test "PE metadata and collectible-ALC NullabilityInfoContext enforce ABI contrac
 
         // ── 3. STRUCT LAYOUT (TypeAttributes.LayoutMask) ─────────────────────────────────────
         AssertGreen("StructLayout.ExplicitPoint", pe.RequireType("AbiFixture.ExplicitPoint").LayoutName(), "SequentialLayout")
-        // #382: Plain N# structs emit AutoLayout instead of SequentialLayout (ECMA-335 / C# default).
-        AssertKnownDebt("#382", "StructLayout.BlittablePoint", pe.RequireType("AbiFixture.BlittablePoint").LayoutName(), "AutoLayout", "SequentialLayout")
+        // Promoted from #382: Plain N# structs emit SequentialLayout (ECMA-335 / C# default).
+        AssertGreen("StructLayout.BlittablePoint", pe.RequireType("AbiFixture.BlittablePoint").LayoutName(), "SequentialLayout")
 
         // ── 4. ATTRIBUTES & P/INVOKE ─────────────────────────────────────────────────────────
         sepFlags := pe.RequireType("AbiFixture.SeparateFlags")
@@ -94,30 +94,30 @@ test "PE metadata and collectible-ALC NullabilityInfoContext enforce ABI contrac
         readPointParam := must readPoint.ParameterAt(1)
         AssertGreen("Signature.InParam.IsReadOnly", readPointParam.HasAttribute("System.Runtime.CompilerServices.IsReadOnlyAttribute").ToString(), "True")
 
-        // #316: `params` parameter is missing `[ParamArrayAttribute]`.
+        // Promoted from #316: `params` parameter carries `[ParamArrayAttribute]`.
         sumMethod := must sigType.FindMethod("Sum")
         sumParam := must sumMethod.ParameterAt(1)
-        AssertKnownDebt("#316", "Signature.Params.ParamArrayAttribute", sumParam.HasAttribute("System.ParamArrayAttribute").ToString(), "False", "True")
+        AssertGreen("Signature.Params.ParamArrayAttribute", sumParam.HasAttribute("System.ParamArrayAttribute").ToString(), "True")
 
-        // #317: Extension method is missing `[ExtensionAttribute]` on assembly, static class, and method.
+        // Promoted from #317: Extension method carries `[ExtensionAttribute]` on assembly, static class, and method.
         extType := pe.RequireType("AbiFixture.StringExtensions")
         shoutMethod := must extType.FindMethod("Shout")
         extState :=
             "asm=" + pe.HasAssemblyAttribute("System.Runtime.CompilerServices.ExtensionAttribute").ToString() +
             ",type=" + extType.HasAttribute("System.Runtime.CompilerServices.ExtensionAttribute").ToString() +
             ",method=" + shoutMethod.HasAttribute("System.Runtime.CompilerServices.ExtensionAttribute").ToString()
-        AssertKnownDebt("#317", "Signature.Extension.ExtensionAttribute", extState, "asm=False,type=False,method=False", "asm=True,type=True,method=True")
+        AssertGreen("Signature.Extension.ExtensionAttribute", extState, "asm=True,type=True,method=True")
 
         // #447: `record struct` does not emit `IEquatable<T>` interface implementation.
         metricType := pe.RequireType("AbiFixture.MetricRecord")
         AssertKnownDebt("#447", "Signature.RecordStruct.PE.IEquatable", metricType.HasInterfaceContaining("System.IEquatable`1").ToString(), "False", "True")
         AssertKnownDebt("#447", "Signature.RecordStruct.Reflection.IEquatable", refl.MetricRecordImplementsIEquatable.ToString(), "False", "True")
 
-        // ── 6. ASSEMBLY REFERENCE TABLE (#315) ───────────────────────────────────────────────
+        // ── 6. ASSEMBLY REFERENCE TABLE (Promoted from #315) ─────────────────────────────────
         asmRefState :=
             "System.Runtime=" + pe.HasAssemblyReference("System.Runtime").ToString() +
             ",System.Private.CoreLib=" + pe.HasAssemblyReference("System.Private.CoreLib").ToString()
-        AssertKnownDebt("#315", "AssemblyRefs.CoreLibVsRuntime", asmRefState, "System.Runtime=False,System.Private.CoreLib=True", "System.Runtime=True,System.Private.CoreLib=False")
+        AssertGreen("AssemblyRefs.CoreLibVsRuntime", asmRefState, "System.Runtime=True,System.Private.CoreLib=False")
     } finally {
         AbiDeleteTempDirectory(root)
     }
@@ -152,9 +152,8 @@ test "compile-blocked ABI attribute surfaces ratchet comma-separated attributes 
         }
         AssertKnownDebt("#482", "Attributes.CommaSeparated.FlagsObsolete", commaState, "parse-error:NL102", "compiled:Flags=True,Obsolete=True")
 
-        // #492: `[LibraryImport("c")]` combined with `[SuppressGCTransition]` currently declines
-        // in columnar lowering (`NL103` at `parse.struct`). As soon as it compiles, this probe
-        // verifies both P/Invoke metadata and `SuppressGCTransitionAttribute` in the emitted PE.
+        // Promoted from #492: `[LibraryImport("c")]` combined with `[SuppressGCTransition]`
+        // compiles with both P/Invoke metadata and `SuppressGCTransitionAttribute`.
         suppressSource :=
             "namespace SuppressGcProbe\n\n" +
             "import System.Runtime.InteropServices\n\n" +
@@ -176,7 +175,7 @@ test "compile-blocked ABI attribute surfaces ratchet comma-separated attributes 
         } else {
             suppressState = "failed:exit=" + suppressRun.ExitCode.ToString()
         }
-        AssertKnownDebt("#492", "PInvoke.SuppressGCTransition", suppressState, "columnar-decline:NL103", "compiled:Pinvoke=True,SuppressGCTransition=True")
+        AssertGreen("PInvoke.SuppressGCTransition", suppressState, "compiled:Pinvoke=True,SuppressGCTransition=True")
     } finally {
         AbiDeleteTempDirectory(root)
     }

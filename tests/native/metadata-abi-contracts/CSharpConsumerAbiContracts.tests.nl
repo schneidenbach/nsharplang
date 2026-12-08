@@ -44,15 +44,13 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "}\n"
 
         // ── 1. UNMODIFIED STANDARD C# CONSUMER (#315) ────────────────────────────────────────
-        // Standard `Microsoft.NET.Sdk` `net10.0` compiles against `System.Runtime`; referencing an
-        // N# DLL that binds against `System.Private.CoreLib` fails with CS0012 until #315 is fixed.
         standardRun := BuildCSharpConsumer(root, "StandardNet10Consumer", built.AssemblyPath, greenSurfaceCs, false)
-        AssertKnownDebt("#315", "CSharp.StandardReference.CoreLibMismatch", ClassifyCSharpOutcome(standardRun, "CS0012"), "CS0012", "ok")
+        AssertGreen("CSharp.StandardReference.CoreLibMismatch", ClassifyCSharpOutcome(standardRun, "CS0012"), "ok")
 
-        // ── 2. GREEN C# INTEROP BASELINES (BRIDGED PAST #315) ────────────────────────────────
+        // ── 2. STANDARD C# CONSUMER BASELINES (#315 RESOLVED) ───────────────────────────────
         // All green interop surfaces must compile cleanly with `<Nullable>enable</Nullable>` and
         // `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` (0 warnings, 0 errors).
-        greenRun := BuildCSharpConsumer(root, "BridgedGreenConsumer", built.AssemblyPath, greenSurfaceCs, true)
+        greenRun := BuildCSharpConsumer(root, "BridgedGreenConsumer", built.AssemblyPath, greenSurfaceCs, false)
         AssertGreen("CSharp.GreenInterop.Build", ClassifyCSharpOutcome(greenRun, "NONE"), "ok")
 
         // Green nullability enforcement: `List<string?>` element dereference must fail with CS8602.
@@ -67,7 +65,7 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        }\n" +
             "    }\n" +
             "}\n"
-        greenNullRun := BuildCSharpConsumer(root, "GreenNullabilityCs8602", built.AssemblyPath, greenNullCs, true)
+        greenNullRun := BuildCSharpConsumer(root, "GreenNullabilityCs8602", built.AssemblyPath, greenNullCs, false)
         AssertGreen("CSharp.GreenNullability.ListNullableString.CS8602", ClassifyCSharpOutcome(greenNullRun, "CS8602"), "CS8602")
 
         // Green `[Obsolete("old")]` enforcement: referencing `SeparateFlags` must fail with CS0618
@@ -79,12 +77,12 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        public static SeparateFlags Use() => SeparateFlags.Read | SeparateFlags.Write;\n" +
             "    }\n" +
             "}\n"
-        greenObsoleteRun := BuildCSharpConsumer(root, "GreenObsoleteCs0618", built.AssemblyPath, greenObsoleteCs, true)
+        greenObsoleteRun := BuildCSharpConsumer(root, "GreenObsoleteCs0618", built.AssemblyPath, greenObsoleteCs, false)
         AssertGreen("CSharp.GreenObsolete.SeparateFlags.CS0618", ClassifyCSharpOutcome(greenObsoleteRun, "CS0618"), "CS0618")
 
         // ── 3. KNOWN-DEBT C# CONSUMER PROBES (EXACT-MATCH AUTO-SHRINK RATCHET) ───────────────
 
-        // #316: Missing `[ParamArrayAttribute]` prevents C# `params` call syntax (`CS1501`).
+        // Promoted from #316: `params` parameter carries `[ParamArrayAttribute]` for C# `params` calls.
         paramsCs :=
             "using AbiFixture;\n" +
             "namespace Consumer {\n" +
@@ -92,10 +90,10 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        public static int Call() => new SignatureSurface().Sum(1, 2, 3);\n" +
             "    }\n" +
             "}\n"
-        paramsRun := BuildCSharpConsumer(root, "DebtParams316", built.AssemblyPath, paramsCs, true)
-        AssertKnownDebt("#316", "CSharp.ParamsCall", ClassifyCSharpOutcome(paramsRun, "CS1501"), "CS1501", "ok")
+        paramsRun := BuildCSharpConsumer(root, "DebtParams316", built.AssemblyPath, paramsCs, false)
+        AssertGreen("CSharp.ParamsCall", ClassifyCSharpOutcome(paramsRun, "CS1501"), "ok")
 
-        // #317: Missing `[ExtensionAttribute]` prevents C# extension method syntax (`CS1061`).
+        // Promoted from #317: Extension method emits `[ExtensionAttribute]` for C# extension call syntax.
         extCs :=
             "using AbiFixture;\n" +
             "namespace Consumer {\n" +
@@ -103,8 +101,8 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        public static string Call() => \"hello\".Shout();\n" +
             "    }\n" +
             "}\n"
-        extRun := BuildCSharpConsumer(root, "DebtExtension317", built.AssemblyPath, extCs, true)
-        AssertKnownDebt("#317", "CSharp.ExtensionMethodCall", ClassifyCSharpOutcome(extRun, "CS1061"), "CS1061", "ok")
+        extRun := BuildCSharpConsumer(root, "DebtExtension317", built.AssemblyPath, extCs, false)
+        AssertGreen("CSharp.ExtensionMethodCall", ClassifyCSharpOutcome(extRun, "CS1061"), "ok")
 
         // Promoted from #480: `Dictionary<int?, string?>` value flag is nullable, so Roslyn reports CS8602.
         dictNullCs :=
@@ -118,7 +116,7 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        }\n" +
             "    }\n" +
             "}\n"
-        dictNullRun := BuildCSharpConsumer(root, "GreenDictNull480", built.AssemblyPath, dictNullCs, true)
+        dictNullRun := BuildCSharpConsumer(root, "GreenDictNull480", built.AssemblyPath, dictNullCs, false)
         AssertGreen("CSharp.DictNullableValue.CS8602", ClassifyCSharpOutcome(dictNullRun, "CS8602"), "CS8602")
 
         // #447: `record struct MetricRecord` does not implement `IEquatable<MetricRecord>` (`CS0029`).
@@ -133,7 +131,7 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        }\n" +
             "    }\n" +
             "}\n"
-        eqRun := BuildCSharpConsumer(root, "DebtIEquatable447", built.AssemblyPath, eqCs, true)
+        eqRun := BuildCSharpConsumer(root, "DebtIEquatable447", built.AssemblyPath, eqCs, false)
         AssertKnownDebt("#447", "CSharp.RecordStruct.IEquatable", ClassifyCSharpOutcome(eqRun, "CS0029"), "CS0029", "ok")
 
         // Promoted from #482: `private`/`internal` members and types are inaccessible to external C# (CS0122).
@@ -147,7 +145,7 @@ test "real C# consumer compiles green interop surfaces with warnings-as-errors a
             "        }\n" +
             "    }\n" +
             "}\n"
-        visLeakRun := BuildCSharpConsumer(root, "GreenVisibility482", built.AssemblyPath, visLeakCs, true)
+        visLeakRun := BuildCSharpConsumer(root, "GreenVisibility482", built.AssemblyPath, visLeakCs, false)
         AssertGreen("CSharp.VisibilityIsolation.CS0122", ClassifyCSharpOutcome(visLeakRun, "CS0122"), "CS0122")
     } finally {
         AbiDeleteTempDirectory(root)

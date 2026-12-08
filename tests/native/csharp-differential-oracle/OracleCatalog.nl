@@ -73,8 +73,8 @@ func NSharpOracleHelpers(): string {
     sb.AppendLine("    }")
     sb.AppendLine("    static func operator ==(a: CustomBox?, b: CustomBox?): bool {")
     sb.AppendLine("        if object.ReferenceEquals(a, b) { return true }")
-    sb.AppendLine("        if a == null || b == null { return false }")
-    sb.AppendLine("        return a.Id == b.Id")
+    sb.AppendLine("        if object.ReferenceEquals(a, null) || object.ReferenceEquals(b, null) { return false }")
+    sb.AppendLine("        return (must a).Id == (must b).Id")
     sb.AppendLine("    }")
     sb.AppendLine("    static func operator !=(a: CustomBox?, b: CustomBox?): bool => !(a == b)")
     sb.AppendLine("}")
@@ -650,12 +650,5 @@ func OracleCases(): List<OracleCase> {
 // VerifyOracleLedger fails with a prompt to remove the resolved entry.
 func KnownDivergences(): List<KnownDivergence> {
     known := new List<KnownDivergence>()
-
-    // 1. Unsigned & signed integer / float casts (#303)
-    known.Add(new KnownDivergence("cast_uint_max_to_long", "#303", "(long)uint.MaxValue sign-extends to -1 instead of zero-extending to 4294967295"))
-    known.Add(new KnownDivergence("cast_uint_max_to_double", "#303", "(double)uint.MaxValue emits signed conv.r8 (-1) instead of conv.r.un; conv.r8"))
-    known.Add(new KnownDivergence("cast_ulong_max_to_double", "#303", "(double)ulong.MaxValue emits signed conv.r8 (-1) instead of conv.r.un; conv.r8"))
-    known.Add(new KnownDivergence("cast_double_large_to_ulong", "#303", "(ulong)9.3e18 saturates to long.MaxValue instead of converting via conv.u8"))
-
     return known
 }
