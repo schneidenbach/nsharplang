@@ -7,7 +7,6 @@ import System.Diagnostics
 import System.IO
 import System.Reflection
 import System.Reflection.Emit
-import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -21254,15 +21253,6 @@ sealed class ColumnarIlEmitter {
             resolvedClrType = typeof(int)
             return true
         }
-        if (typeName == "Convert" && member == nameof(Convert.ToUInt64) && argCount == 2) {
-            method := typeof(Convert).GetMethod(nameof(Convert.ToUInt64), [typeof(string), typeof(int)])
-            if (method == null || !EmitArg(callIdx, 1, typeof(string)) || !EmitArg(callIdx, 2, typeof(int))) {
-                return false
-            }
-            _il.Emit(OpCodes.Call, method)
-            resolvedClrType = typeof(ulong)
-            return true
-        }
         if ((typeName == "UInt64" || typeName == "ulong") && member == nameof(UInt64.Parse) && argCount == 2) {
             method := typeof(ulong).GetMethod(nameof(ulong.Parse), [typeof(string), typeof(IFormatProvider)])
             if (method == null || !EmitArg(callIdx, 1, typeof(string)) || !EmitArg(callIdx, 2, typeof(IFormatProvider))) {
@@ -22853,11 +22843,11 @@ sealed class ColumnarIlEmitter {
         }
         parameterTypes := selection.ParameterTypes
         emittedLeft: System.Type? = null
-        if (!EmitExpression(leftNode, out emittedLeft) || (!TypesEquivalent(emittedLeft, parameterTypes[0]) && !TryEmitImplicitWidening(emittedLeft, parameterTypes[0]))) {
+        if (!EmitExpression(leftNode, out emittedLeft) || !TryEmitStorageConversion(emittedLeft, parameterTypes[0])) {
             return false
         }
         emittedRight: System.Type? = null
-        if (!EmitExpression(rightNode, out emittedRight) || (!TypesEquivalent(emittedRight, parameterTypes[1]) && !TryEmitImplicitWidening(emittedRight, parameterTypes[1]))) {
+        if (!EmitExpression(rightNode, out emittedRight) || !TryEmitStorageConversion(emittedRight, parameterTypes[1])) {
             return false
         }
 
@@ -23027,7 +23017,7 @@ sealed class ColumnarIlEmitter {
             return false
         }
         parameterType := selection.ParameterTypes[0]
-        if (!TypesEquivalent(operandType, parameterType) && !TryEmitImplicitWidening(operandType, parameterType)) {
+        if (!TryEmitStorageConversion(operandType, parameterType)) {
             return false
         }
 
@@ -25370,9 +25360,10 @@ sealed class ColumnarIlEmitter {
         }
         receiver := UnwrapParenthesizedNode(Child(node, 0))
         let receiverType: System.Type? = null
-        isThis := _nodes.Kind(receiver) == ColumnarExpressionNodeKind.ThisExpression && _currentStruct != null
-        if (isThis) {
-            receiverType = _currentStruct.Builder
+        currentStruct := _currentStruct
+        isThis := _nodes.Kind(receiver) == ColumnarExpressionNodeKind.ThisExpression && currentStruct != null
+        if (isThis && currentStruct != null) {
+            receiverType = currentStruct.Builder
         } else if (!TryGetPreflightExpressionType(receiver, out receiverType) || receiverType == null) {
             return false
         }
