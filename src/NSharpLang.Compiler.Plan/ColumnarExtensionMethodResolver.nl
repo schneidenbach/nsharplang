@@ -5,6 +5,7 @@ import System.Collections
 import System.Collections.Generic
 import System.Reflection
 import System.Reflection.Emit
+import System.Runtime.CompilerServices
 import NSharpLang.Compiler
 
 
@@ -46,14 +47,32 @@ class ColumnarExtensionMethodCandidate {
 // per compilation and cached on the external-type catalog: later member-call resolution consults it
 // without re-opening the scan or extending a per-feature whitelist.
 class ColumnarExtensionMethodIndex {
-    byName: Dictionary<string, List<ColumnarExtensionMethodCandidate>>
+    private byName: Dictionary<string, List<ColumnarExtensionMethodCandidate>>
+    private pendingMethodsByName: Dictionary<string, List<MethodInfo>>
+    private gate: object
+    private static emptyCandidates: List<ColumnarExtensionMethodCandidate>? = null
 
     constructor() {
         byName = new Dictionary<string, List<ColumnarExtensionMethodCandidate>>(StringComparer.Ordinal)
+        pendingMethodsByName = new Dictionary<string, List<MethodInfo>>(StringComparer.Ordinal)
+        gate = new object()
+    }
+
+    static func EmptyCandidates(): List<ColumnarExtensionMethodCandidate> {
+        if emptyCandidates == null {
+            emptyCandidates = new List<ColumnarExtensionMethodCandidate>()
+        }
+        return emptyCandidates
     }
 
     func Add(name: string, candidate: ColumnarExtensionMethodCandidate) {
-        bucket := new List<ColumnarExtensionMethodCandidate>()
+        lock gate {
+            AddMaterialized(name, candidate)
+        }
+    }
+
+    private func AddMaterialized(name: string, candidate: ColumnarExtensionMethodCandidate) {
+        bucket: List<ColumnarExtensionMethodCandidate>? = null
         if !byName.TryGetValue(name, out bucket) || bucket == null {
             bucket = new List<ColumnarExtensionMethodCandidate>()
             byName[name] = bucket
@@ -62,9 +81,51 @@ class ColumnarExtensionMethodIndex {
         bucket.Add(candidate)
     }
 
+    func AddPending(name: string, method: MethodInfo) {
+        if name == null || method == null {
+            return
+        }
+
+        lock gate {
+            bucket: List<MethodInfo>? = null
+            if !pendingMethodsByName.TryGetValue(name, out bucket) || bucket == null {
+                bucket = new List<MethodInfo>()
+                pendingMethodsByName[name] = bucket
+            }
+
+            bucket.Add(method)
+        }
+    }
+
     func TryGet(name: string, out candidates: List<ColumnarExtensionMethodCandidate>): bool {
-        candidates = new List<ColumnarExtensionMethodCandidate>()
-        return byName.TryGetValue(name, out candidates) && candidates != null
+        found := false
+        result: List<ColumnarExtensionMethodCandidate>? = null
+        lock gate {
+            pending: List<MethodInfo>? = null
+            if pendingMethodsByName.TryGetValue(name, out pending) && pending != null {
+                pendingMethodsByName.Remove(name)
+                for method in pending {
+                    candidate := ColumnarExtensionMethodResolver.TryMaterializeCandidate(method)
+                    if candidate != null {
+                        AddMaterialized(name, candidate)
+                    }
+                }
+            }
+
+            bucket: List<ColumnarExtensionMethodCandidate>? = null
+            if byName.TryGetValue(name, out bucket) && bucket != null {
+                result = bucket
+                found = true
+            }
+        }
+
+        if found && result != null {
+            candidates = result
+            return true
+        }
+
+        candidates = EmptyCandidates()
+        return false
     }
 }
 
@@ -135,6 +196,8 @@ class ColumnarExtensionMethodSelection {
 // constraints refuse and anything outside the admitted surface leaves the call to its later owner.
 class ColumnarExtensionMethodResolver {
 
+    private static readonly publicHostTypesByAssembly: ConditionalWeakTable<Assembly, Type[]> = new ConditionalWeakTable<Assembly, Type[]>()
+
     // ATTRIBUTES ARE MATCHED BY FULL NAME, NEVER BY TYPE IDENTITY, and the two `Type.GetType` lookups
     // that used to supply the identities are gone with the identities. `IsDefined(attributeType, ...)`
     // cannot answer over a `MetadataLoadContext` at all -- it throws
@@ -160,11 +223,31 @@ class ColumnarExtensionMethodResolver {
     }
 
     static func AddAssembly(index: ColumnarExtensionMethodIndex, assembly: Assembly) {
-        types := HostTypesOrEmpty(assembly)
-        for candidateType in types {
-            if IsStaticExtensionHost(candidateType) {
-                AddType(index, candidateType)
+        if InternalsVisibleToEmissionScope.GrantsAccess(assembly) {
+            types := HostTypesOrEmpty(assembly)
+            for candidateType in types {
+                if IsStaticExtensionHost(candidateType) {
+                    AddType(index, candidateType)
+                }
             }
+            return
+        }
+
+        hosts: Type[]? = null
+        if !publicHostTypesByAssembly.TryGetValue(assembly, out hosts) || hosts == null {
+            exported := ExportedTypesOrEmpty(assembly)
+            collected := new List<Type>()
+            for candidateType in exported {
+                if IsStaticExtensionHost(candidateType) {
+                    collected.Add(candidateType)
+                }
+            }
+            hosts = collected.ToArray()
+            publicHostTypesByAssembly.AddOrUpdate(assembly, hosts)
+        }
+
+        for hostType in hosts {
+            AddType(index, hostType)
         }
     }
 
@@ -183,17 +266,34 @@ class ColumnarExtensionMethodResolver {
     static func AddType(index: ColumnarExtensionMethodIndex, hostType: Type) {
         methods := MethodsOrEmpty(hostType)
         for method in methods {
-            if IsExtensionMethodCandidate(method) {
-                parameters := ParametersOrNull(method)
-                if parameters != null && parameters.Length >= 1 && !HasExcludedParameterShape(parameters) {
-                    parameterTypes := ParameterTypesOrNull(parameters)
-                    returnType := ReturnTypeOrNull(method)
-                    if parameterTypes != null && returnType != null && IsSupportedReceiverParameter(parameterTypes[0]) {
-                        index.Add(method.Name, new ColumnarExtensionMethodCandidate(method, hostType, parameterTypes, returnType))
-                    }
-                }
+            if method != null && method.IsStatic && (!method.IsGenericMethod || method.IsGenericMethodDefinition) {
+                index.AddPending(method.Name, method)
             }
         }
+    }
+
+    static func TryMaterializeCandidate(method: MethodInfo): ColumnarExtensionMethodCandidate? {
+        if method == null {
+            return null
+        }
+
+        hostType := method.DeclaringType
+        if hostType == null || !IsExtensionMethodCandidate(method) {
+            return null
+        }
+
+        parameters := ParametersOrNull(method)
+        if parameters == null || parameters.Length < 1 || HasExcludedParameterShape(parameters) {
+            return null
+        }
+
+        parameterTypes := ParameterTypesOrNull(parameters)
+        returnType := ReturnTypeOrNull(method)
+        if parameterTypes == null || returnType == null || !IsSupportedReceiverParameter(parameterTypes[0]) {
+            return null
+        }
+
+        return new ColumnarExtensionMethodCandidate(method, hostType, parameterTypes, returnType)
     }
 
     static func ParametersOrNull(method: MethodInfo): ParameterInfo[]? {
@@ -410,7 +510,7 @@ class ColumnarExtensionMethodResolver {
 
     static func MethodsOrEmpty(hostType: Type): MethodInfo[] {
         try {
-            result := hostType.GetMethods()
+            result := ReflectedMethodCache.GetMethods(hostType, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
             if result == null {
                 return new MethodInfo[](0)
             }
@@ -435,7 +535,7 @@ class ColumnarExtensionMethodResolver {
             return ColumnarExtensionMethodSelection.None()
         }
 
-        candidates := new List<ColumnarExtensionMethodCandidate>()
+        candidates := ColumnarExtensionMethodIndex.EmptyCandidates()
         if !index.TryGet(memberName, out candidates) {
             return ColumnarExtensionMethodSelection.None()
         }
@@ -726,7 +826,7 @@ class ColumnarExtensionMethodResolver {
     // The bucket an explicit site searches, after the checks both forms share: a bindable receiver,
     // written type arguments the closure can use, and a name the index knows.
     static func TryGetExplicitCandidates(index: ColumnarExtensionMethodIndex, receiverType: Type, memberName: string, typeArguments: Type[], argumentCount: int, out candidates: List<ColumnarExtensionMethodCandidate>): bool {
-        candidates = new List<ColumnarExtensionMethodCandidate>()
+        candidates = ColumnarExtensionMethodIndex.EmptyCandidates()
         if index == null || receiverType == null || memberName == null || typeArguments == null || typeArguments.Length == 0 || argumentCount < 0 {
             return false
         }

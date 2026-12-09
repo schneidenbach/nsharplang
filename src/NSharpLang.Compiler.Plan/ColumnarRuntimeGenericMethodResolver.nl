@@ -365,12 +365,22 @@ class ColumnarRuntimeGenericMethodResolver {
         if count == 0 {
             return result
         }
+        if count == 1 {
+            result.Add(0)
+            return result
+        }
         comparisons := new int[count * count]
         for row := 0; row < count; row += 1 {
-            for column := 0; column < count; column += 1 {
-                if row != column {
-                    comparisons[row * count + column] = ColumnarSourceDirectCallResolver.CompareParameterSpecificity(parameterLists[row], parameterLists[column], argumentTypes, argumentFacts)
+            for column := row + 1; column < count; column += 1 {
+                verdict := ColumnarSourceDirectCallResolver.CompareParameterSpecificity(parameterLists[row], parameterLists[column], argumentTypes, argumentFacts)
+                comparisons[row * count + column] = verdict
+                opposite := AnalyzerOverloadSpecificity.NeitherIsBetter
+                if verdict == AnalyzerOverloadSpecificity.LeftIsBetter {
+                    opposite = AnalyzerOverloadSpecificity.RightIsBetter
+                } else if verdict == AnalyzerOverloadSpecificity.RightIsBetter {
+                    opposite = AnalyzerOverloadSpecificity.LeftIsBetter
                 }
+                comparisons[column * count + row] = opposite
             }
         }
         return AnalyzerOverloadSpecificity.FindMaximalIndexes(comparisons, count)

@@ -278,8 +278,8 @@ class ColumnarExternalTypeCatalog {
         if resolvedOwners.TryGetValue(key, out resolution) {
             return true
         }
-        facts := new ColumnarSourceBindingFacts()
-        if !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete {
+        let facts: ColumnarSourceBindingFacts? = null
+        if !fileFactsById.TryGetValue(sourceFileId, out facts) || facts == null || !facts.ScanComplete {
             return false
         }
 
@@ -307,8 +307,8 @@ class ColumnarExternalTypeCatalog {
             return true
         }
 
-        facts := new ColumnarSourceBindingFacts()
-        if !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete {
+        let facts: ColumnarSourceBindingFacts? = null
+        if !fileFactsById.TryGetValue(sourceFileId, out facts) || facts == null || !facts.ScanComplete {
             return false
         }
 
@@ -644,6 +644,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     hasActiveFileFacts: bool
     activeSourceFileId: int
     sourceScanComplete: bool
+    readonly viewCacheGate: object
+    fileViewCache: Dictionary<int, ColumnarBindingScopeFacts>?
 
     // NO DIRECTORY IS READ HERE. Both constructions name their root: `Create` resolves it
     // (`ResolveProjectRoot`, which owns the current-directory fallback) and `ForSourceFile` copies its
@@ -681,6 +683,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         hasActiveFileFacts = false
         activeSourceFileId = -1
         sourceScanComplete = true
+        viewCacheGate = new object()
+        fileViewCache = null
     }
 
     // The facts a body's node table was stamped with, or null when the table carries none. The table
@@ -810,6 +814,20 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     // Alias and namespace-import binding is file scoped. ProgramInput retains the shared immutable
     // source/member graph, but stamps each body with this view selected by its SourceFileId.
     func ForSourceFile(sourceFileId: int): ColumnarBindingScopeFacts {
+        let cachedView: ColumnarBindingScopeFacts? = null
+        lock viewCacheGate {
+            cache := fileViewCache
+            if cache != null {
+                let cached: ColumnarBindingScopeFacts? = null
+                if cache.TryGetValue(sourceFileId, out cached) && cached != null {
+                    cachedView = cached
+                }
+            }
+        }
+        if cachedView != null {
+            return cachedView
+        }
+
         view := new ColumnarBindingScopeFacts()
         view.projectRoot = projectRoot
         view.exportedSourceNameIndex = exportedSourceNameIndex
@@ -828,10 +846,11 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         view.sourceTypeKindsByExactName = sourceTypeKindsByExactName
         view.uniqueSourceTypeArities = uniqueSourceTypeArities
         view.fileFactsById = fileFactsById
+        view.assemblyCatalog = assemblyCatalog
         view.sourceScanComplete = sourceScanComplete
 
-        fileFacts := new ColumnarSourceBindingFacts()
-        if fileFactsById.TryGetValue(sourceFileId, out fileFacts) {
+        let fileFacts: ColumnarSourceBindingFacts? = null
+        if fileFactsById.TryGetValue(sourceFileId, out fileFacts) && fileFacts != null {
             view.activeImportAliasNames = fileFacts.AliasNames
             view.activeUnaliasedNamespaceImports = fileFacts.UnaliasedNamespaceImports
             view.activeImportedNames = fileFacts.ImportedNames
@@ -842,7 +861,6 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
             view.activeNamespaceAliasTargets = fileFacts.NamespaceAliasTargets
             view.hasActiveUnresolvedFileImport = fileFacts.HasUnresolvedFileImport
             view.activeNamespaceName = fileFacts.NamespaceName
-            view.assemblyCatalog = assemblyCatalog
             view.hasActiveFileFacts = true
             view.activeSourceFileId = sourceFileId
             if !fileFacts.ScanComplete {
@@ -851,12 +869,24 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         } else {
             view.sourceScanComplete = false
         }
+
+        lock viewCacheGate {
+            cache := fileViewCache
+            if cache == null {
+                cache = new Dictionary<int, ColumnarBindingScopeFacts>()
+                fileViewCache = cache
+            }
+            cache[sourceFileId] = view
+        }
         return view
     }
 
     func PrepareExternalTypeBindings(referenceAssemblyPaths: IReadOnlyList<string>?, referenceMetadata: SharedReferenceMetadata? = null) {
         assemblyCatalog.Prepare(referenceAssemblyPaths, fileFactsById, referenceMetadata)
         ReselectClassBasesWithMetadata()
+        lock viewCacheGate {
+            fileViewCache = null
+        }
     }
 
     // A CLASS BASE IS A SIMPLE TYPE NAME, SO THE PRECEDENCE RULE IS ASKED OF METADATA TOO.
@@ -882,8 +912,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         owners := new List<string>(classBaseWrittenByType.Keys)
         for owner in owners {
             written := classBaseWrittenByType[owner]
-            facts := new ColumnarSourceBindingFacts()
-            if !fileFactsById.TryGetValue(written.SourceFileId, out facts) {
+            let facts: ColumnarSourceBindingFacts? = null
+            if !fileFactsById.TryGetValue(written.SourceFileId, out facts) || facts == null {
                 continue
             }
 
@@ -897,6 +927,9 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
                 classBaseWrittenByType.Remove(owner)
                 invalidClassBaseOwners.Add(owner)
             }
+        }
+        lock viewCacheGate {
+            fileViewCache = null
         }
     }
 
@@ -1180,8 +1213,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     func TryResolveExactSourceDeclarationNameCore(sourceFileId: int, canonical: string, activeAliases: HashSet<string>, depth: int, out exactName: string, out claimed: bool): bool {
         exactName = ""
         claimed = false
-        facts := new ColumnarSourceBindingFacts()
-        if depth > NestingLimits.DescentCeiling || canonical == null || canonical.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete || facts.HasUnresolvedFileImport || !IsExactExplicitSimpleName(canonical) {
+        let facts: ColumnarSourceBindingFacts? = null
+        if depth > NestingLimits.DescentCeiling || canonical == null || canonical.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || facts == null || !facts.ScanComplete || facts.HasUnresolvedFileImport || !IsExactExplicitSimpleName(canonical) {
             return false
         }
 
@@ -1318,8 +1351,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
 
     func TryResolveExportedSourceDeclarationNameAtFile(sourceFileId: int, name: string, activeAliases: HashSet<string>, depth: int, out exactName: string): bool {
         exactName = ""
-        facts := new ColumnarSourceBindingFacts()
-        if sourceFileId < 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete || !facts.ExportedNames.Contains(name) || (!facts.DeclaredTypeNames.Contains(name) && !facts.TypeAliasTargets.ContainsKey(name)) {
+        let facts: ColumnarSourceBindingFacts? = null
+        if sourceFileId < 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || facts == null || !facts.ScanComplete || !facts.ExportedNames.Contains(name) || (!facts.DeclaredTypeNames.Contains(name) && !facts.TypeAliasTargets.ContainsKey(name)) {
             return false
         }
         claimed := false
@@ -1342,10 +1375,10 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         if !sourceTypeAliasFileIds.TryGetValue(selectedName, out aliasFileId) {
             return false
         }
-        aliasFacts := new ColumnarSourceBindingFacts()
+        let aliasFacts: ColumnarSourceBindingFacts? = null
         declarationName := ColumnarTypeCanonicalizer.UnqualifiedTypeName(selectedName)
         aliasTarget := ""
-        if !fileFactsById.TryGetValue(aliasFileId, out aliasFacts) || !aliasFacts.ScanComplete || !aliasFacts.TypeAliasTargets.TryGetValue(declarationName, out aliasTarget) {
+        if !fileFactsById.TryGetValue(aliasFileId, out aliasFacts) || aliasFacts == null || !aliasFacts.ScanComplete || !aliasFacts.TypeAliasTargets.TryGetValue(declarationName, out aliasTarget) {
             return false
         }
         aliasKey := aliasFileId.ToString() + ":" + declarationName
@@ -1428,8 +1461,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     func TryResolveExactExplicitTypeAtFileCore(sourceFileId: int, canonical: string, allowTypeParameters: bool, bindings: ColumnarFragmentBindings, activeAliases: HashSet<string>, depth: int, out result: Type, out claimed: bool): bool {
         result = typeof(object)
         claimed = false
-        facts := new ColumnarSourceBindingFacts()
-        if depth > NestingLimits.DescentCeiling || canonical == null || canonical.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || !facts.ScanComplete || facts.HasUnresolvedFileImport {
+        let facts: ColumnarSourceBindingFacts? = null
+        if depth > NestingLimits.DescentCeiling || canonical == null || canonical.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || facts == null || !facts.ScanComplete || facts.HasUnresolvedFileImport {
             return false
         }
 
@@ -1802,8 +1835,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     }
 
     func NamespaceAliasHeadAllowsMetadataArityRetry(sourceFileId: int, canonical: string): bool {
-        facts := new ColumnarSourceBindingFacts()
-        if !fileFactsById.TryGetValue(sourceFileId, out facts) {
+        let facts: ColumnarSourceBindingFacts? = null
+        if !fileFactsById.TryGetValue(sourceFileId, out facts) || facts == null {
             return false
         }
         separator := canonical.IndexOf(".", StringComparison.Ordinal)
@@ -1823,8 +1856,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
 
     func TryResolveExplicitFileImportType(importedFileId: int, importedName: string, bindings: ColumnarFragmentBindings, activeAliases: HashSet<string>, depth: int, out result: Type): bool {
         result = typeof(object)
-        importedFacts := new ColumnarSourceBindingFacts()
-        if importedFileId < 0 || !fileFactsById.TryGetValue(importedFileId, out importedFacts) || !importedFacts.ScanComplete || !importedFacts.ExportedNames.Contains(importedName) || (!importedFacts.DeclaredTypeNames.Contains(importedName) && !importedFacts.TypeAliasTargets.ContainsKey(importedName)) {
+        let importedFacts: ColumnarSourceBindingFacts? = null
+        if importedFileId < 0 || !fileFactsById.TryGetValue(importedFileId, out importedFacts) || importedFacts == null || !importedFacts.ScanComplete || !importedFacts.ExportedNames.Contains(importedName) || (!importedFacts.DeclaredTypeNames.Contains(importedName) && !importedFacts.TypeAliasTargets.ContainsKey(importedName)) {
             return false
         }
         return TryResolveExactExplicitTypeAtFile(importedFileId, importedName, false, bindings, activeAliases, depth + 1, out result)
@@ -1853,9 +1886,9 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         if !sourceTypeAliasFileIds.TryGetValue(exactName, out aliasFileId) {
             return false
         }
-        aliasFacts := new ColumnarSourceBindingFacts()
+        let aliasFacts: ColumnarSourceBindingFacts? = null
         aliasTarget := ""
-        if !fileFactsById.TryGetValue(aliasFileId, out aliasFacts) || !aliasFacts.ScanComplete || !aliasFacts.TypeAliasTargets.TryGetValue(declarationName, out aliasTarget) {
+        if !fileFactsById.TryGetValue(aliasFileId, out aliasFacts) || aliasFacts == null || !aliasFacts.ScanComplete || !aliasFacts.TypeAliasTargets.TryGetValue(declarationName, out aliasTarget) {
             return false
         }
         return TryResolveExplicitAliasTarget(aliasFileId, declarationName, aliasTarget, bindings, activeAliases, depth + 1, out result)
@@ -2034,8 +2067,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     // the relative one keeps the walk inside the file that owns it — a global identity would be
     // held to the export rule that guards names arriving from elsewhere.
     func FileRelativeExactTypeName(sourceFileId: int, exactName: string): string {
-        facts := new ColumnarSourceBindingFacts()
-        if exactName == null || exactName.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || facts.NamespaceName.Length == 0 {
+        let facts: ColumnarSourceBindingFacts? = null
+        if exactName == null || exactName.Length == 0 || !fileFactsById.TryGetValue(sourceFileId, out facts) || facts == null || facts.NamespaceName.Length == 0 {
             return exactName
         }
         prefix := facts.NamespaceName + "."
@@ -2182,8 +2215,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     // functions are declared on a per-namespace holder type, so their owner asks this rather than
     // rebuilding the namespace off a compilation unit.
     func NamespaceNameForFile(sourceFileId: int): string {
-        facts := new ColumnarSourceBindingFacts()
-        if fileFactsById.TryGetValue(sourceFileId, out facts) {
+        let facts: ColumnarSourceBindingFacts? = null
+        if fileFactsById.TryGetValue(sourceFileId, out facts) && facts != null {
             return facts.NamespaceName
         }
         return ""
@@ -2193,8 +2226,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
     // 3 arbitrates between. Aliased imports are qualifications rather than bindings and never bring
     // a bare name into scope, so they are deliberately absent.
     func NamespaceImportsForFile(sourceFileId: int): List<string> {
-        facts := new ColumnarSourceBindingFacts()
-        if fileFactsById.TryGetValue(sourceFileId, out facts) {
+        let facts: ColumnarSourceBindingFacts? = null
+        if fileFactsById.TryGetValue(sourceFileId, out facts) && facts != null {
             return facts.UnaliasedNamespaceImports
         }
         return new List<string>()
@@ -2209,8 +2242,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
 
     // The files this one pulled in whole with `import "./other.nl"`, in import order.
     func FileImportSourceFileIdsForFile(sourceFileId: int): List<int> {
-        facts := new ColumnarSourceBindingFacts()
-        if fileFactsById.TryGetValue(sourceFileId, out facts) {
+        let facts: ColumnarSourceBindingFacts? = null
+        if fileFactsById.TryGetValue(sourceFileId, out facts) && facts != null {
             return facts.UnaliasedFileImportSourceFileIds
         }
         return new List<int>()
@@ -2220,8 +2253,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         if name == null || name.Length == 0 || name.Contains(".") {
             return name
         }
-        facts := new ColumnarSourceBindingFacts()
-        if fileFactsById.TryGetValue(sourceFileId, out facts) && facts.NamespaceName.Length > 0 {
+        let facts: ColumnarSourceBindingFacts? = null
+        if fileFactsById.TryGetValue(sourceFileId, out facts) && facts != null && facts.NamespaceName.Length > 0 {
             return facts.NamespaceName + "." + name
         }
         return name
@@ -2234,8 +2267,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         if name == null || name.Length == 0 {
             return name
         }
-        facts := new ColumnarSourceBindingFacts()
-        if fileFactsById.TryGetValue(sourceFileId, out facts) && facts.NamespaceName.Length > 0 {
+        let facts: ColumnarSourceBindingFacts? = null
+        if fileFactsById.TryGetValue(sourceFileId, out facts) && facts != null && facts.NamespaceName.Length > 0 {
             return facts.NamespaceName + "." + name
         }
         return name
@@ -2857,9 +2890,9 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
                 AddNames(lexical.Names, constructor.Body.ParamNames)
             }
         }
-        fileFacts := new ColumnarSourceBindingFacts()
+        let fileFacts: ColumnarSourceBindingFacts? = null
         ownerShortName := ColumnarTypeCanonicalizer.UnqualifiedTypeName(input.Name)
-        if fileFactsById.TryGetValue(input.SourceFileId, out fileFacts) && fileFacts.NestedNamesByOwner.ContainsKey(ownerShortName) {
+        if fileFactsById.TryGetValue(input.SourceFileId, out fileFacts) && fileFacts != null && fileFacts.NestedNamesByOwner.ContainsKey(ownerShortName) {
             nestedNames := fileFacts.NestedNamesByOwner[ownerShortName]
             for nestedName in nestedNames.Names {
                 members.Names.Add(nestedName)
@@ -2887,8 +2920,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
             sourceScanComplete = false
             return
         }
-        existing := new ColumnarTypeBindingFacts(false, false, false)
-        if sourceTypeKindsByExactName.TryGetValue(name, out existing) {
+        let existing: ColumnarTypeBindingFacts? = null
+        if sourceTypeKindsByExactName.TryGetValue(name, out existing) && existing != null {
             existing.IsAmbiguous = true
             return
         }
@@ -2908,8 +2941,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
             externalBaseBindingByType[ownerName] = externalBaseBinding
             return
         }
-        baseKind := new ColumnarTypeBindingFacts(false, false, false)
-        if !sourceTypeKindsByExactName.TryGetValue(baseName, out baseKind) || baseKind.IsAmbiguous || !baseKind.IsReference || String.Equals(ownerName, baseName, StringComparison.Ordinal) {
+        let baseKind: ColumnarTypeBindingFacts? = null
+        if !sourceTypeKindsByExactName.TryGetValue(baseName, out baseKind) || baseKind == null || baseKind.IsAmbiguous || !baseKind.IsReference || String.Equals(ownerName, baseName, StringComparison.Ordinal) {
             invalidClassBaseOwners.Add(ownerName)
             return
         }
@@ -2945,8 +2978,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
                 return enclosingName
             }
         }
-        fileFacts := new ColumnarSourceBindingFacts()
-        if fileFactsById.TryGetValue(sourceFileId, out fileFacts) {
+        let fileFacts: ColumnarSourceBindingFacts? = null
+        if fileFactsById.TryGetValue(sourceFileId, out fileFacts) && fileFacts != null {
             for unaliasedNamespaceImport2 in fileFacts.UnaliasedNamespaceImports {
                 importedName := unaliasedNamespaceImport2 + "." + baseName
                 if sourceTypeKindsByExactName.ContainsKey(importedName) {
@@ -3269,8 +3302,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         index := 0
         while index < sources.Length {
             sourceFile := sources[index]
-            facts := new ColumnarSourceBindingFacts()
-            if sourceFile == null || !fileFactsById.TryGetValue(sourceFile.FileId, out facts) {
+            let facts: ColumnarSourceBindingFacts? = null
+            if sourceFile == null || !fileFactsById.TryGetValue(sourceFile.FileId, out facts) || facts == null {
                 sourceScanComplete = false
                 index = index + 1
                 continue
@@ -3292,8 +3325,8 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
         index = 0
         while index < sources.Length {
             sourceFile := sources[index]
-            facts := new ColumnarSourceBindingFacts()
-            if sourceFile == null || !fileFactsById.TryGetValue(sourceFile.FileId, out facts) {
+            let facts: ColumnarSourceBindingFacts? = null
+            if sourceFile == null || !fileFactsById.TryGetValue(sourceFile.FileId, out facts) || facts == null {
                 index = index + 1
                 continue
             }
@@ -3310,9 +3343,9 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
             resolver := new FileResolver(projectRoot, sourcePath)
             for unaliasedFileImportPath2 in facts.UnaliasedFileImportPaths {
                 importPath := resolver.ResolveFilePath(unaliasedFileImportPath2)
-                importedFacts := new ColumnarSourceBindingFacts()
+                let importedFacts: ColumnarSourceBindingFacts? = null
                 importedFileId := -1
-                if factsByPath.TryGetValue(importPath, out importedFacts) && fileIdsByPath.TryGetValue(importPath, out importedFileId) && importedFacts.ScanComplete {
+                if factsByPath.TryGetValue(importPath, out importedFacts) && importedFacts != null && fileIdsByPath.TryGetValue(importPath, out importedFileId) && importedFacts.ScanComplete {
                     facts.UnaliasedFileImportSourceFileIds.Add(importedFileId)
                     for importedName in importedFacts.ExportedNames {
                         facts.ImportedNames.Add(importedName)
@@ -3334,9 +3367,9 @@ class ColumnarBindingScopeFacts: ColumnarBindingScope {
 
             for fileAlias in facts.FileAliasPaths {
                 importPath := resolver.ResolveFilePath(fileAlias.Value)
-                importedFacts := new ColumnarSourceBindingFacts()
+                let importedFacts: ColumnarSourceBindingFacts? = null
                 importedFileId := -1
-                if factsByPath.TryGetValue(importPath, out importedFacts) && fileIdsByPath.TryGetValue(importPath, out importedFileId) && importedFacts.ScanComplete {
+                if factsByPath.TryGetValue(importPath, out importedFacts) && importedFacts != null && fileIdsByPath.TryGetValue(importPath, out importedFileId) && importedFacts.ScanComplete {
                     facts.FileAliasSourceFileIds[fileAlias.Key] = importedFileId
                 } else {
                     facts.HasUnresolvedFileImport = true

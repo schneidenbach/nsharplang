@@ -24,6 +24,17 @@ import System.Reflection.Emit
 // plan type pool deliberately refuses an open generic record TypeBuilder.
 class ColumnarRecordValueMemberPlanner {
 
+    private static cachedTypeEqualityOperator: MethodInfo? = null
+    private static cachedStringBuilderCtor: ConstructorInfo? = null
+    private static cachedStringBuilderAppendString: MethodInfo? = null
+    private static cachedStringBuilderAppendObject: MethodInfo? = null
+    private static cachedStaticObjectEquals: MethodInfo? = null
+    private static cachedObjectGetType: MethodInfo? = null
+    private static cachedObjectEquals: MethodInfo? = null
+    private static cachedObjectToString: MethodInfo? = null
+    private static cachedMemberwiseClone: MethodInfo? = null
+    private static cachedEqualityComparerDef: Type? = null
+
     // PASS 0e owns the complete record value-member decision and emission sequence. The input row
     // remains the declaration selector, while the parallel definition row supplies the live builders
     // and registries populated by the preceding declaration passes.
@@ -402,6 +413,9 @@ class ColumnarRecordValueMemberPlanner {
     }
 
     static func TypeEqualityOperator(): MethodInfo {
+        if cachedTypeEqualityOperator != null {
+            return cachedTypeEqualityOperator
+        }
         parameterTypes := new Type[](2)
         parameterTypes[0] = typeof(Type)
         parameterTypes[1] = typeof(Type)
@@ -409,6 +423,7 @@ class ColumnarRecordValueMemberPlanner {
         if method == null {
             throw new InvalidOperationException("System.Type.op_Equality(Type, Type) was not found.")
         }
+        cachedTypeEqualityOperator = method
         return method
     }
 
@@ -425,15 +440,19 @@ class ColumnarRecordValueMemberPlanner {
     // `ToString` keeps it, and a record with a member whose type cannot be boxed (a pointer or a
     // by-ref) keeps `object.ToString` rather than printing part of itself.
     static func EmitRecordToString(def: ColumnarStructDef) {
-        overloads := new List<ColumnarInstanceMethodDef>()
-        if def.MethodOverloads.ContainsKey("ToString") {
-            overloads = def.MethodOverloads["ToString"]
-        } else if def.Methods.ContainsKey("ToString") {
-            overloads.Add(def.Methods["ToString"])
-        }
-        for candidate in overloads {
-            if candidate.ParamTypes.Length == 0 && !candidate.Builder.IsGenericMethod {
-                return
+        existingOverloads: List<ColumnarInstanceMethodDef>? = null
+        if def.MethodOverloads.TryGetValue("ToString", out existingOverloads) && existingOverloads != null {
+            for candidate in existingOverloads {
+                if candidate.ParamTypes.Length == 0 && !candidate.Builder.IsGenericMethod {
+                    return
+                }
+            }
+        } else {
+            singleToString: ColumnarInstanceMethodDef? = null
+            if def.Methods.TryGetValue("ToString", out singleToString) && singleToString != null {
+                if singleToString.ParamTypes.Length == 0 && !singleToString.Builder.IsGenericMethod {
+                    return
+                }
             }
         }
 
@@ -444,15 +463,11 @@ class ColumnarRecordValueMemberPlanner {
             return
         }
 
-        builderType := typeof(System.Text.StringBuilder)
         appendString := StringBuilderAppend(typeof(string))
         appendObject := StringBuilderAppend(typeof(object))
         method := def.Builder.DefineMethod("ToString", (MethodAttributes)198, typeof(string), new Type[](0))
         il := method.GetILGenerator()
-        builderConstructor := builderType.GetConstructor(new Type[](0))
-        if builderConstructor == null {
-            throw new InvalidOperationException("System.Text.StringBuilder exposes no parameterless constructor.")
-        }
+        builderConstructor := StringBuilderConstructor()
         il.Emit(OpCodes.Newobj, builderConstructor)
         il.Emit(OpCodes.Ldstr, RecordPrintedName(def) + " { ")
         il.Emit(OpCodes.Callvirt, appendString)
@@ -493,6 +508,14 @@ class ColumnarRecordValueMemberPlanner {
         il.Emit(OpCodes.Ret)
 
         definition := new ColumnarInstanceMethodDef(method, new Type[](0), new int[](0), typeof(string))
+        overloads := existingOverloads
+        if overloads == null {
+            overloads = new List<ColumnarInstanceMethodDef>()
+            singleExisting: ColumnarInstanceMethodDef? = null
+            if def.Methods.TryGetValue("ToString", out singleExisting) && singleExisting != null {
+                overloads.Add(singleExisting)
+            }
+        }
         overloads.Add(definition)
         if !def.Methods.ContainsKey("ToString") {
             def.Methods["ToString"] = definition
@@ -616,17 +639,43 @@ class ColumnarRecordValueMemberPlanner {
         return name
     }
 
+    static func StringBuilderConstructor(): ConstructorInfo {
+        if cachedStringBuilderCtor != null {
+            return cachedStringBuilderCtor
+        }
+        ctor := typeof(System.Text.StringBuilder).GetConstructor(new Type[](0))
+        if ctor == null {
+            throw new InvalidOperationException("System.Text.StringBuilder exposes no parameterless constructor.")
+        }
+        cachedStringBuilderCtor = ctor
+        return ctor
+    }
+
     static func StringBuilderAppend(argumentType: Type): MethodInfo {
+        if argumentType == typeof(string) && cachedStringBuilderAppendString != null {
+            return cachedStringBuilderAppendString
+        }
+        if argumentType == typeof(object) && cachedStringBuilderAppendObject != null {
+            return cachedStringBuilderAppendObject
+        }
         parameterTypes := new Type[](1)
         parameterTypes[0] = argumentType
         method := typeof(System.Text.StringBuilder).GetMethod("Append", parameterTypes)
         if method == null {
             throw new InvalidOperationException("System.Text.StringBuilder exposes no Append(" + argumentType.Name + ").")
         }
+        if argumentType == typeof(string) {
+            cachedStringBuilderAppendString = method
+        } else if argumentType == typeof(object) {
+            cachedStringBuilderAppendObject = method
+        }
         return method
     }
 
     static func StaticObjectEqualsMethod(): MethodInfo {
+        if cachedStaticObjectEquals != null {
+            return cachedStaticObjectEquals
+        }
         parameterTypes := new Type[](2)
         parameterTypes[0] = typeof(object)
         parameterTypes[1] = typeof(object)
@@ -634,13 +683,30 @@ class ColumnarRecordValueMemberPlanner {
         if method == null || !method.IsStatic {
             throw new InvalidOperationException("System.Object.Equals(object, object) was not found.")
         }
+        cachedStaticObjectEquals = method
         return method
     }
 
     static func InstanceObjectMethod(name: string, parameterCount: int): MethodInfo {
+        if name == "GetType" && parameterCount == 0 && cachedObjectGetType != null {
+            return cachedObjectGetType
+        }
+        if name == "Equals" && parameterCount == 1 && cachedObjectEquals != null {
+            return cachedObjectEquals
+        }
+        if name == "ToString" && parameterCount == 0 && cachedObjectToString != null {
+            return cachedObjectToString
+        }
         candidates := typeof(object).GetMethods(BindingFlags.Instance | BindingFlags.Public)
         for candidate in candidates {
             if candidate.Name == name && candidate.GetParameters().Length == parameterCount {
+                if name == "GetType" && parameterCount == 0 {
+                    cachedObjectGetType = candidate
+                } else if name == "Equals" && parameterCount == 1 {
+                    cachedObjectEquals = candidate
+                } else if name == "ToString" && parameterCount == 0 {
+                    cachedObjectToString = candidate
+                }
                 return candidate
             }
         }
@@ -782,9 +848,13 @@ class ColumnarRecordValueMemberPlanner {
     }
 
     static func ComparerTypeFor(fieldType: Type): Type {
-        definition := RequiredRuntimeTypes.Find("System.Collections.Generic.EqualityComparer`1")
+        definition := cachedEqualityComparerDef
         if definition == null {
-            throw new InvalidOperationException("System.Collections.Generic.EqualityComparer`1 was not found.")
+            definition = RequiredRuntimeTypes.Find("System.Collections.Generic.EqualityComparer`1")
+            if definition == null {
+                throw new InvalidOperationException("System.Collections.Generic.EqualityComparer`1 was not found.")
+            }
+            cachedEqualityComparerDef = definition
         }
         arguments := new Type[](1)
         arguments[0] = fieldType
@@ -828,11 +898,15 @@ class ColumnarRecordValueMemberPlanner {
     // `(name, BindingFlags)` overload is not part of the emitter's modeled reflection surface. The
     // non-public instance method list is, so the member is found by name in that list.
     static func MemberwiseCloneMethod(): MethodInfo {
+        if cachedMemberwiseClone != null {
+            return cachedMemberwiseClone
+        }
         candidates := typeof(object).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
         for candidate in candidates {
             if candidate.Name == "MemberwiseClone" {
                 parameters := candidate.GetParameters()
                 if parameters.Length == 0 {
+                    cachedMemberwiseClone = candidate
                     return candidate
                 }
             }

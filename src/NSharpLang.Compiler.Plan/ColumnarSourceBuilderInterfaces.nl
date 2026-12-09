@@ -20,6 +20,15 @@ import System.Runtime.CompilerServices
 // builder, and a builder's rows are written by the one declaration pass that owns it.
 static class ColumnarSourceBuilderInterfaces {
     private static readonly declared: ConditionalWeakTable<TypeBuilder, List<Type>> = new ConditionalWeakTable<TypeBuilder, List<Type>>()
+    private static readonly interfacesCache: ConditionalWeakTable<Type, Type[]> = new ConditionalWeakTable<Type, Type[]>()
+    private static emptyInterfaces: Type[]? = null
+
+    static func EmptyInterfaces(): Type[] {
+        if emptyInterfaces == null {
+            emptyInterfaces = new Type[](0)
+        }
+        return emptyInterfaces
+    }
 
     // Write the interface row AND record it. Every interface a source builder implements is added
     // through here, so the record is the builder's complete declared list.
@@ -33,9 +42,39 @@ static class ColumnarSourceBuilderInterfaces {
     // asked directly; a builder answers from its record; an instantiation of a builder answers from
     // its definition with this instantiation's arguments substituted.
     static func InterfacesOf(candidate: Type): Type[] {
+        if candidate == null {
+            return EmptyInterfaces()
+        }
+
+        canCache := !(candidate is TypeBuilder) && !(candidate.IsGenericType && !candidate.IsGenericTypeDefinition && candidate.GetGenericTypeDefinition() is TypeBuilder)
+        if canCache {
+            cached: Type[]? = null
+            if interfacesCache.TryGetValue(candidate, out cached) && cached != null {
+                return cached
+            }
+
+            if !RuntimeTypeShapeFacts.ContainsBuilderBoundType(candidate) {
+                reflected := EmptyInterfaces()
+                try {
+                    got := candidate.GetInterfaces()
+                    if got != null {
+                        reflected = got
+                    }
+                } catch {
+                    reflected = EmptyInterfaces()
+                }
+                interfacesCache.AddOrUpdate(candidate, reflected)
+                return reflected
+            }
+        }
+
         result := new List<Type>()
         AppendInterfaces(candidate, result, 0)
-        return result.ToArray()
+        array := result.Count == 0 ? EmptyInterfaces() : result.ToArray()
+        if canCache {
+            interfacesCache.AddOrUpdate(candidate, array)
+        }
+        return array
     }
 
     static func AppendInterfaces(candidate: Type, result: List<Type>, depth: int) {
@@ -88,8 +127,14 @@ static class ColumnarSourceBuilderInterfaces {
             arguments := candidate.GetGenericArguments()
             definitionInterfaces := new List<Type>()
             AppendInterfaces(definition, definitionInterfaces, depth + 1)
+            definitionIsBuilder := definition is TypeBuilder
             for definitionInterface in definitionInterfaces {
-                AppendUnique(ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(definitionInterface, arguments), result, depth)
+                substituted := ColumnarRuntimeInstanceMemberResolver.SubstituteClosedTypeArguments(definitionInterface, arguments)
+                if definitionIsBuilder {
+                    AppendUnique(substituted, result, depth)
+                } else if !ContainsEquivalent(result, substituted) {
+                    result.Add(substituted)
+                }
             }
             return
         }

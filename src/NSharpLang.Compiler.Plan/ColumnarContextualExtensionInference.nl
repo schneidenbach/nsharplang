@@ -104,18 +104,18 @@ class ColumnarContextualExtensionInference {
             return false
         }
 
-        method := candidate.Method
-        omitted := OmittedOptionalParameters(method, argumentCount + 1, candidate.ParameterTypes.Length)
-        if omitted < 0 {
-            return false
-        }
-
         // A VALUE RECEIVER ARRIVES AT THIS TIER ALREADY PUSHED, and whether it was pushed as a value
         // or as a managed pointer was decided by the member-access walk above, which asked the
         // question about an INSTANCE call. A value-type receiver slot is therefore resolved where the
         // receiver's own push is still in this owner's hands — the explicit-type-argument path — and
         // not here.
         if candidate.ReceiverParameterType.IsValueType {
+            return false
+        }
+
+        method := candidate.Method
+        omitted := OmittedOptionalParameters(method, argumentCount + 1, candidate.ParameterTypes.Length)
+        if omitted < 0 {
             return false
         }
 

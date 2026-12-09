@@ -316,6 +316,9 @@ class ColumnarStructuralTypeReferenceTable {
     readonly uniqueSourceNamesByType: Dictionary<Type, string>
     readonly ambiguousSourceTypes: HashSet<Type>
     readonly genericParameters: Dictionary<Type, ColumnarStructuralGenericParameterIdentity>
+    readonly firstIndexByHash: Dictionary<int, int>
+    readonly nextIndexInBucket: List<int>
+    readonly selectedRuntimeCache: Dictionary<Type, ColumnarSelectedTypeReference>
 
     Identity: ColumnarStructuralTypeEmissionIdentity => identityValue
     RowCount: int => rowsValue.Count
@@ -328,6 +331,9 @@ class ColumnarStructuralTypeReferenceTable {
         uniqueSourceNamesByType = new Dictionary<Type, string>()
         ambiguousSourceTypes = new HashSet<Type>()
         genericParameters = new Dictionary<Type, ColumnarStructuralGenericParameterIdentity>()
+        firstIndexByHash = new Dictionary<int, int>()
+        nextIndexInBucket = new List<int>()
+        selectedRuntimeCache = new Dictionary<Type, ColumnarSelectedTypeReference>()
     }
 
     func RegisterSourceDefinition(exactName: string, runtimeType: Type, erasedToRuntimeIdentity: bool) {
@@ -342,6 +348,7 @@ class ColumnarStructuralTypeReferenceTable {
             return
         }
         sourceTypesByName.Add(exactName, runtimeType)
+        selectedRuntimeCache.Clear()
         if erasedToRuntimeIdentity {
             return
         }
@@ -362,6 +369,7 @@ class ColumnarStructuralTypeReferenceTable {
         }
         sourceTypesByName.Add(stableIdentity, runtimeType)
         synthesizedTypeNames.Add(stableIdentity)
+        selectedRuntimeCache.Clear()
         priorName := ""
         if uniqueSourceNamesByType.TryGetValue(runtimeType, out priorName) {
             if priorName != stableIdentity {
@@ -406,6 +414,7 @@ class ColumnarStructuralTypeReferenceTable {
                 genericParameters.Add(parameter, identity)
             }
         }
+        selectedRuntimeCache.Clear()
     }
 
     func RegisterTypeGenericParameters(sourceFileId: int, exactName: string, parameterNames: string[], runtimeDefinition: Type) {
@@ -467,9 +476,19 @@ class ColumnarStructuralTypeReferenceTable {
         if runtimeType == null {
             throw new InvalidOperationException("A structural type reference requires a runtime companion.")
         }
-        parameterIdentity := new ColumnarStructuralGenericParameterIdentity(ColumnarStructuralGenericOwnerIdentity.SourceMethod(-1, -1), -1)
+        let cachedSelected: ColumnarSelectedTypeReference? = null
+        if selectedRuntimeCache.TryGetValue(runtimeType, out cachedSelected) && cachedSelected != null {
+            return cachedSelected
+        }
+        selected := ComputeSelectedRuntimeType(runtimeType)
+        selectedRuntimeCache[runtimeType] = selected
+        return selected
+    }
+
+    private func ComputeSelectedRuntimeType(runtimeType: Type): ColumnarSelectedTypeReference {
         if runtimeType.IsGenericParameter {
-            if genericParameters.TryGetValue(runtimeType, out parameterIdentity) {
+            let parameterIdentity: ColumnarStructuralGenericParameterIdentity? = null
+            if genericParameters.TryGetValue(runtimeType, out parameterIdentity) && parameterIdentity != null {
                 return Selected(ColumnarStructuralTypeKeyFacts.GenericParameterKey(identityValue, parameterIdentity), runtimeType)
             }
             return Selected(ColumnarStructuralTypeKeyFacts.ExternalGenericParameterKey(runtimeType), runtimeType)
@@ -607,17 +626,33 @@ class ColumnarStructuralTypeReferenceTable {
     }
 
     func Intern(candidate: ColumnarStructuralTypeKey): ColumnarStructuralTypeKey {
-        for existing in rowsValue {
-            if ColumnarStructuralTypeKeyFacts.KeysEqual(existing, candidate) {
-                return existing
+        hash := ColumnarStructuralTypeKeyFacts.KeyHash(candidate)
+        rowIdx := -1
+        if firstIndexByHash.TryGetValue(hash, out rowIdx) {
+            while rowIdx >= 0 {
+                existing := rowsValue[rowIdx]
+                if ColumnarStructuralTypeKeyFacts.KeysEqual(existing, candidate) {
+                    return existing
+                }
+                rowIdx = nextIndexInBucket[rowIdx]
             }
         }
+        newIndex := rowsValue.Count
         rowsValue.Add(candidate)
+        prevHead := -1
+        if firstIndexByHash.TryGetValue(hash, out prevHead) {
+            nextIndexInBucket.Add(prevHead)
+        } else {
+            nextIndexInBucket.Add(-1)
+        }
+        firstIndexByHash[hash] = newIndex
         return candidate
     }
 }
 
 class ColumnarStructuralTypeKeyFacts {
+    private static cachedCoreAssembly: Assembly? = null
+    private static cachedCoreAssemblyName: string? = null
     static func KeyMatchesRuntime(emissionIdentity: ColumnarStructuralTypeEmissionIdentity, sourceTypesByName: Dictionary<string, Type>, synthesizedTypeNames: HashSet<string>, genericParameters: Dictionary<Type, ColumnarStructuralGenericParameterIdentity>, key: ColumnarStructuralTypeKey, runtimeType: Type): bool {
         blankNamedIdentity := key.PrimitiveName == "" && key.SourceDeclarationName == "" && key.AssemblyIdentity == "" && key.NamespaceName == "" && key.NestedNameCount == 0
         blankGenericIdentity := key.GenericOwnerKind == ColumnarStructuralGenericOwnerKind.SourceType && key.GenericOwnerSourceFileId == -1 && key.GenericOwnerDeclaringTypeName == "" && key.GenericOwnerMemberOrdinal == -1 && key.GenericParameterOrdinal == -1 && key.ExternalGenericOwner == null
@@ -679,8 +714,8 @@ class ColumnarStructuralTypeKeyFacts {
                 return key.GenericOwnerKind == expectedOwnerKind && ExternalGenericOwnerMatchesRuntime(key.ExternalGenericOwner, runtimeType)
             }
 
-            registered := new ColumnarStructuralGenericParameterIdentity(ColumnarStructuralGenericOwnerIdentity.SourceMethod(-1, -1), -1)
-            if key.ExternalGenericOwner != null || !Object.ReferenceEquals(key.EmissionIdentity, emissionIdentity) || !genericParameters.TryGetValue(runtimeType, out registered) {
+            let registered: ColumnarStructuralGenericParameterIdentity? = null
+            if key.ExternalGenericOwner != null || !Object.ReferenceEquals(key.EmissionIdentity, emissionIdentity) || !genericParameters.TryGetValue(runtimeType, out registered) || registered == null {
                 return false
             }
             return GenericParameterKeyMatches(key, registered)
@@ -688,7 +723,41 @@ class ColumnarStructuralTypeKeyFacts {
         return false
     }
 
+    static func KeyHash(key: ColumnarStructuralTypeKey): int {
+        hash := Convert.ToInt32(key.Kind)
+        hash = hash * 397 + key.PrimitiveName.GetHashCode()
+        hash = hash * 397 + key.SourceDeclarationName.GetHashCode()
+        hash = hash * 397 + key.AssemblyIdentity.GetHashCode()
+        hash = hash * 397 + key.NamespaceName.GetHashCode()
+        if key.IsValueType {
+            hash = hash * 397 + 1
+        } else {
+            hash = hash * 397
+        }
+        hash = hash * 397 + Convert.ToInt32(key.GenericOwnerKind)
+        hash = hash * 397 + key.GenericOwnerSourceFileId
+        hash = hash * 397 + key.GenericOwnerDeclaringTypeName.GetHashCode()
+        hash = hash * 397 + key.GenericOwnerMemberOrdinal
+        hash = hash * 397 + key.GenericParameterOrdinal
+        hash = hash * 397 + key.NestedNameCount
+        i := 0
+        while i < key.NestedNameCount {
+            hash = hash * 397 + key.NestedName(i).GetHashCode()
+            i += 1
+        }
+        hash = hash * 397 + key.ChildCount
+        i = 0
+        while i < key.ChildCount {
+            hash = hash * 397 + KeyHash(key.Child(i))
+            i += 1
+        }
+        return hash
+    }
+
     static func KeysEqual(left: ColumnarStructuralTypeKey, right: ColumnarStructuralTypeKey): bool {
+        if Object.ReferenceEquals(left, right) {
+            return true
+        }
         if left == null || right == null || left.Kind != right.Kind || !Object.ReferenceEquals(left.EmissionIdentity, right.EmissionIdentity) || left.PrimitiveName != right.PrimitiveName || left.SourceDeclarationName != right.SourceDeclarationName || left.AssemblyIdentity != right.AssemblyIdentity || left.NamespaceName != right.NamespaceName || left.IsValueType != right.IsValueType || left.GenericOwnerKind != right.GenericOwnerKind || left.GenericOwnerSourceFileId != right.GenericOwnerSourceFileId || left.GenericOwnerDeclaringTypeName != right.GenericOwnerDeclaringTypeName || left.GenericOwnerMemberOrdinal != right.GenericOwnerMemberOrdinal || left.GenericParameterOrdinal != right.GenericParameterOrdinal || !ExternalGenericOwnersEqual(left.ExternalGenericOwner, right.ExternalGenericOwner) || left.NestedNameCount != right.NestedNameCount || left.ChildCount != right.ChildCount {
             return false
         }
@@ -927,10 +996,22 @@ class ColumnarStructuralTypeKeyFacts {
     // MetadataLoadContext handles converge without allowing a foreign System.Int32/System.Void name.
     static func PrimitiveIdentity(runtimeType: Type): string {
         fullName := runtimeType.FullName
-        actualAssembly := runtimeType.Assembly.GetName().FullName
-        coreAssembly := typeof(int).Assembly.GetName().FullName
-        if fullName == null || actualAssembly == null || coreAssembly == null || actualAssembly != coreAssembly {
+        if fullName == null || !fullName.StartsWith("System.", StringComparison.Ordinal) {
             return ""
+        }
+        coreAssembly := ColumnarStructuralTypeKeyFacts.cachedCoreAssembly
+        if coreAssembly == null {
+            coreAssembly = typeof(int).Assembly
+            ColumnarStructuralTypeKeyFacts.cachedCoreAssembly = coreAssembly
+            ColumnarStructuralTypeKeyFacts.cachedCoreAssemblyName = coreAssembly.GetName().FullName ?? ""
+        }
+        runtimeAssembly := runtimeType.Assembly
+        if !Object.ReferenceEquals(runtimeAssembly, coreAssembly) {
+            actualAssembly := runtimeAssembly.GetName().FullName
+            coreAssemblyName := ColumnarStructuralTypeKeyFacts.cachedCoreAssemblyName
+            if actualAssembly == null || coreAssemblyName == null || actualAssembly != coreAssemblyName {
+                return ""
+            }
         }
         if fullName == "System.Boolean" {
             return "bool"
