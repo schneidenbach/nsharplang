@@ -838,10 +838,13 @@ class Analyzer: IDisposable {
     // loads are on demand (`FrameworkOnDemandLoads`): they answer only through their own namespaces, so
     // loading them early changes no file's answers.
     func PreloadSpelledFrameworkNamespaces(unit: CompilationUnit, text: string) {
-        aliases := new Dictionary<string, string>(StringComparer.Ordinal)
+        aliases: Dictionary<string, string>? = null
         for importDirective in unit.Imports {
             alias := importDirective.Alias
             if alias != null {
+                if aliases == null {
+                    aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+                }
                 aliases[alias] = importDirective.Namespace
             }
         }
@@ -850,6 +853,9 @@ class Analyzer: IDisposable {
             if namespaceImport != null {
                 namespaceAlias := namespaceImport.Alias
                 if namespaceAlias != null {
+                    if aliases == null {
+                        aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+                    }
                     aliases[namespaceAlias] = namespaceImport.Namespace
                 }
             }

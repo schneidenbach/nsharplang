@@ -8,6 +8,7 @@ import System.Reflection.Metadata
 import System.Reflection.PortableExecutable
 import System.Runtime.CompilerServices
 import System.Runtime.InteropServices
+import System.Text
 import System.Xml.Linq
 
 
@@ -64,6 +65,7 @@ class FrameworkNamespaceIndex {
 
     // The first segment of every importable namespace: where a spelled chain can start.
     private roots: HashSet<string>
+    private rootFirstChars: bool[]
 
     // For each namespace prefix, the valid immediate next namespace segments. Avoids building
     // `prefix + "." + chain` strings for member-access chains like `items.Count` under `System`.
@@ -107,13 +109,19 @@ class FrameworkNamespaceIndex {
         unreadableReferenceNamespaces = new HashSet<string>(StringComparer.Ordinal)
         referenceGate = new object()
         roots = new HashSet<string>(StringComparer.Ordinal)
+        rootFirstChars = new bool[](128)
         relativeChildSegments = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
         for namespaceName in namespaces.Keys {
             separator := namespaceName.IndexOf('.')
-            if separator < 0 {
-                roots.Add(namespaceName)
-            } else {
-                roots.Add(namespaceName.Substring(0, separator))
+            rootSegment := separator < 0 ? namespaceName : namespaceName.Substring(0, separator)
+            roots.Add(rootSegment)
+            if rootSegment.Length > 0 {
+                firstCharCode := (int)rootSegment[0]
+                if firstCharCode >= 0 && firstCharCode < 128 {
+                    rootFirstChars[firstCharCode] = true
+                }
+            }
+            if separator >= 0 {
                 dotIndex := separator
                 while dotIndex > 0 {
                     prefix := namespaceName.Substring(0, dotIndex)
@@ -211,6 +219,7 @@ class FrameworkNamespaceIndex {
             }
         }
 
+        hasAliases := aliases != null && aliases.Count > 0
         index := 0
         length := text.Length
         while index < length {
@@ -231,6 +240,13 @@ class FrameworkNamespaceIndex {
 
             if firstDot < 0 {
                 continue
+            }
+
+            if activeRelativePrefixes == null && !hasAliases {
+                firstChar := (int)text[start]
+                if firstChar >= 0 && firstChar < 128 && !rootFirstChars[firstChar] {
+                    continue
+                }
             }
 
             root := text.Substring(start, firstDot - start)
@@ -327,13 +343,230 @@ class FrameworkNamespaceIndex {
         }
 
         mark := CompilerPhaseTimings.Begin("Microsoft.NETCore.App", "framework-namespace-index")
-        built := Build(key)
+        frameworkList := FindReferencePackFrameworkList(key)
+        built := TryLoadDiskCache(key, frameworkList)
+        if built == null {
+            built = Build(key, frameworkList)
+            TrySaveDiskCache(built, key, frameworkList)
+        }
         CompilerPhaseTimings.End(mark)
         lock FrameworkNamespaceIndex.gate {
             FrameworkNamespaceIndex.byRuntimeDirectory[key] = built
         }
 
         return built
+    }
+
+    static func StableCacheKey(text: string): string {
+        h1: long = 216613626
+        h2: long = 33554467
+        i := 0
+        while i < text.Length {
+            ch: long = (int)text[i]
+            h1 = (h1 * 16777619 + ch + 1) % 2147483647
+            h2 = (h2 * 13154239 + ch + 7) % 2147483647
+            i = i + 1
+        }
+        return h1.ToString() + "-" + h2.ToString()
+    }
+
+    static func DiskCachePath(runtimeDirectory: string): string {
+        return Path.Combine(Path.GetTempPath(), "nsharp-framework-ns-index-v1-" + StableCacheKey(runtimeDirectory) + ".txt")
+    }
+
+    static func TryLoadDiskCache(runtimeDirectory: string, frameworkList: string?): FrameworkNamespaceIndex? {
+        if !Directory.Exists(runtimeDirectory) {
+            return null
+        }
+
+        cachePath := DiskCachePath(runtimeDirectory)
+        if !File.Exists(cachePath) {
+            return null
+        }
+
+        try {
+            lines := File.ReadAllLines(cachePath)
+            if lines.Length < 11 || lines[0] != "v1" || lines[1] != runtimeDirectory {
+                return null
+            }
+
+            if Directory.GetLastWriteTimeUtc(runtimeDirectory).Ticks.ToString() != lines[2] {
+                return null
+            }
+
+            expectedSource := frameworkList ?? ""
+            if lines[3] != expectedSource {
+                return null
+            }
+
+            if expectedSource.Length > 0 && (!File.Exists(expectedSource) || File.GetLastWriteTimeUtc(expectedSource).Ticks.ToString() != lines[4]) {
+                return null
+            }
+
+            hasRefSurface := lines[5] == "1"
+            refDir := lines[6]
+            if hasRefSurface && (refDir.Length == 0 || !Directory.Exists(refDir) || Directory.GetLastWriteTimeUtc(refDir).Ticks.ToString() != lines[7]) {
+                return null
+            }
+
+            compileNames := new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            for item in lines[8].Split('\t') {
+                if item.Length > 0 {
+                    compileNames.Add(item)
+                }
+            }
+
+            implOnly := new HashSet<string>(StringComparer.Ordinal)
+            for item in lines[9].Split('\t') {
+                if item.Length > 0 {
+                    implOnly.Add(item)
+                }
+            }
+
+            nsCount := int.Parse(lines[10])
+            if nsCount < 0 || lines.Length < 11 + nsCount {
+                return null
+            }
+
+            namespaces := new Dictionary<string, string[]>(StringComparer.Ordinal)
+            cursor := 11
+            i := 0
+            while i < nsCount {
+                parts := lines[cursor].Split('\t')
+                if parts.Length >= 2 {
+                    assemblies := new string[](parts.Length - 1)
+                    j := 1
+                    while j < parts.Length {
+                        assemblies[j - 1] = parts[j]
+                        j = j + 1
+                    }
+                    namespaces[parts[0]] = assemblies
+                }
+                cursor = cursor + 1
+                i = i + 1
+            }
+
+            index := new FrameworkNamespaceIndex(runtimeDirectory, expectedSource, compileNames, namespaces)
+            index.implementationOnlyNamespaces = implOnly
+
+            if hasRefSurface {
+                if lines.Length <= cursor {
+                    return null
+                }
+                refNsCount := int.Parse(lines[cursor])
+                cursor = cursor + 1
+                if refNsCount < 0 || lines.Length < cursor + refNsCount {
+                    return null
+                }
+                filesByNamespace := new Dictionary<string, List<string>>(StringComparer.Ordinal)
+                r := 0
+                while r < refNsCount {
+                    parts := lines[cursor].Split('\t')
+                    if parts.Length >= 2 {
+                        files := new List<string>()
+                        j := 1
+                        while j < parts.Length {
+                            files.Add(parts[j])
+                            j = j + 1
+                        }
+                        filesByNamespace[parts[0]] = files
+                    }
+                    cursor = cursor + 1
+                    r = r + 1
+                }
+                index.referenceFilesByNamespace = filesByNamespace
+            }
+
+            return index
+        } catch {
+            return null
+        }
+    }
+
+    static func TrySaveDiskCache(index: FrameworkNamespaceIndex, runtimeDirectory: string, frameworkList: string?) {
+        if !Directory.Exists(runtimeDirectory) {
+            return
+        }
+
+        try {
+            refMap := index.referenceFilesByNamespace
+            hasRefSurface := refMap != null
+            refDir := ""
+            refDirTicks := "0"
+            if hasRefSurface && frameworkList != null && frameworkList.Length > 0 {
+                resolvedRefDir := ReferencePackAssemblyDirectory(frameworkList, Path.GetFileName(Path.TrimEndingDirectorySeparator(runtimeDirectory)) ?? "")
+                if resolvedRefDir != null && Directory.Exists(resolvedRefDir) {
+                    refDir = resolvedRefDir
+                    refDirTicks = Directory.GetLastWriteTimeUtc(refDir).Ticks.ToString()
+                } else {
+                    return
+                }
+            } else if hasRefSurface {
+                return
+            }
+
+            sb := new StringBuilder()
+            sb.Append("v1").Append('\n')
+            sb.Append(runtimeDirectory).Append('\n')
+            sb.Append(Directory.GetLastWriteTimeUtc(runtimeDirectory).Ticks.ToString()).Append('\n')
+            sb.Append(index.CompileSurfaceSource).Append('\n')
+            if index.CompileSurfaceSource.Length > 0 && File.Exists(index.CompileSurfaceSource) {
+                sb.Append(File.GetLastWriteTimeUtc(index.CompileSurfaceSource).Ticks.ToString()).Append('\n')
+            } else {
+                sb.Append('0').Append('\n')
+            }
+            sb.Append(hasRefSurface ? "1" : "0").Append('\n')
+            sb.Append(refDir).Append('\n')
+            sb.Append(refDirTicks).Append('\n')
+
+            first := true
+            for name in index.CompileAssemblyNames {
+                if !first {
+                    sb.Append('\t')
+                }
+                sb.Append(name)
+                first = false
+            }
+            sb.Append('\n')
+
+            first = true
+            for nsName in index.implementationOnlyNamespaces {
+                if !first {
+                    sb.Append('\t')
+                }
+                sb.Append(nsName)
+                first = false
+            }
+            sb.Append('\n')
+
+            sb.Append(index.assembliesByNamespace.Count.ToString()).Append('\n')
+            for entry in index.assembliesByNamespace {
+                sb.Append(entry.Key)
+                for asmName in entry.Value {
+                    sb.Append('\t').Append(asmName)
+                }
+                sb.Append('\n')
+            }
+
+            if refMap != null {
+                sb.Append(refMap.Count.ToString()).Append('\n')
+                for entry in refMap {
+                    sb.Append(entry.Key)
+                    for path in entry.Value {
+                        sb.Append('\t').Append(path)
+                    }
+                    sb.Append('\n')
+                }
+            }
+
+            cachePath := DiskCachePath(runtimeDirectory)
+            tmpPath := cachePath + "." + Environment.ProcessId.ToString() + ".tmp"
+            File.WriteAllText(tmpPath, sb.ToString())
+            File.Move(tmpPath, cachePath, true)
+        // nlc:ignore NL011
+        } catch {
+            return
+        }
     }
 
     static func EnsureRegistered() {
