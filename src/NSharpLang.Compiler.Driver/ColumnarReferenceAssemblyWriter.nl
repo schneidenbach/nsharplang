@@ -48,6 +48,7 @@ class ColumnarReferenceAssemblyWriter {
     private static cachedOwnersSignature: string? = null
     private static cachedOwners: ReferenceTypeOwners? = null
     private static cachedOwnerNames: Dictionary<string, AssemblyNameDefinition>? = null
+    private static cachedRuntimeDllNames: string[]? = null
 
     // The one entry point. `referencePaths` are the resolved reference assemblies the rescope reads
     // ownership from; `keepInternals` is true exactly when the project declares `internalsVisibleTo:`.
@@ -118,7 +119,7 @@ class ColumnarReferenceAssemblyWriter {
             try {
                 module := assembly.MainModule
                 RescopeTypeReferences(module, owners, ownerNames)
-                buffer := new MemoryStream()
+                buffer := new MemoryStream(image.Length)
                 try {
                     destination: Stream = buffer
                     assembly.Write(destination)
@@ -598,9 +599,7 @@ class ColumnarReferenceAssemblyWriter {
             frameworkReferences.Add(name.Name)
         }
         implementationScopes := new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        runtimeDirectory := RuntimeEnvironment.GetRuntimeDirectory()
-        for path in Directory.GetFiles(runtimeDirectory, "*.dll", SearchOption.TopDirectoryOnly) {
-            name := Path.GetFileNameWithoutExtension(path) ?? ""
+        for name in RuntimeDllNames() {
             if !frameworkReferences.Contains(name) {
                 implementationScopes.Add(name)
             }
@@ -637,6 +636,22 @@ class ColumnarReferenceAssemblyWriter {
                 module.AssemblyReferences.Remove(reference)
             }
         }
+    }
+
+    private static func RuntimeDllNames(): string[] {
+        existing := ColumnarReferenceAssemblyWriter.cachedRuntimeDllNames
+        if existing != null {
+            return existing
+        }
+        paths := Directory.GetFiles(RuntimeEnvironment.GetRuntimeDirectory(), "*.dll", SearchOption.TopDirectoryOnly)
+        names := new string[](paths.Length)
+        index := 0
+        while index < paths.Length {
+            names[index] = Path.GetFileNameWithoutExtension(paths[index]) ?? ""
+            index = index + 1
+        }
+        ColumnarReferenceAssemblyWriter.cachedRuntimeDllNames = names
+        return names
     }
 
     private static func BuildReferenceTypeOwners(

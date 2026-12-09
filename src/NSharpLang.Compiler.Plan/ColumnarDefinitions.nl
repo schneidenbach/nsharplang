@@ -262,6 +262,22 @@ class ColumnarStaticMethodDef {
 // The view is never written after `ViewFor` builds it and the projections are only read, so a
 // projection stays valid for the view's lifetime; the entry also records the view's count and is
 // rebuilt if it ever differs. The table holds views weakly, so nothing outlives its compilation.
+class ColumnarOverloadSelectionCache {
+    OverloadMapCount: int
+    MultiKeys: string[]
+    CachedSourceFileId: int
+    CachedBaseFacts: Dictionary<string, ColumnarSiblingCallFacts>?
+    CachedSelectedFacts: Dictionary<string, ColumnarSiblingCallFacts>?
+
+    constructor(overloadMapCount: int, multiKeys: string[]) {
+        OverloadMapCount = overloadMapCount
+        MultiKeys = multiKeys
+        CachedSourceFileId = -2
+        CachedBaseFacts = null
+        CachedSelectedFacts = null
+    }
+}
+
 class ColumnarSiblingViewProjections {
     SiblingCount: int
     CallFacts: Dictionary<string, ColumnarSiblingCallFacts>?
@@ -272,6 +288,7 @@ class ColumnarSiblingViewProjections {
     Names: HashSet<string>?
 
     private static readonly byView: ConditionalWeakTable<object, ColumnarSiblingViewProjections> = new ConditionalWeakTable<object, ColumnarSiblingViewProjections>()
+    private static readonly overloadSelectionByMap: ConditionalWeakTable<object, ColumnarOverloadSelectionCache> = new ConditionalWeakTable<object, ColumnarOverloadSelectionCache>()
 
     constructor(siblingCount: int) {
         SiblingCount = siblingCount
@@ -358,11 +375,49 @@ class ColumnarSiblingViewProjections {
             return facts
         }
 
+        overloads := context.SiblingOverloads
+        if overloads.Count == 0 {
+            return facts
+        }
+
+        overloadsKey: object = overloads
+        cache: ColumnarOverloadSelectionCache? = null
+        if !ColumnarSiblingViewProjections.overloadSelectionByMap.TryGetValue(overloadsKey, out cache) || cache == null || cache.OverloadMapCount != overloads.Count {
+            keyList: List<string>? = null
+            for entry in overloads {
+                group := entry.Value
+                if group != null && group.Count >= 2 {
+                    if keyList == null {
+                        keyList = new List<string>()
+                    }
+                    keyList.Add(entry.Key)
+                }
+            }
+            multiKeys := keyList == null ? Array.Empty<string>() : keyList.ToArray()
+            cache = new ColumnarOverloadSelectionCache(overloads.Count, multiKeys)
+            ColumnarSiblingViewProjections.overloadSelectionByMap.AddOrUpdate(overloadsKey, cache)
+        }
+
+        if cache.MultiKeys.Length == 0 {
+            return facts
+        }
+
+        sourceFileId := context.SourceFileId
+        lock cache {
+            cachedSelected := cache.CachedSelectedFacts
+            if cachedSelected != null && cache.CachedSourceFileId == sourceFileId && Object.ReferenceEquals(cache.CachedBaseFacts, facts) {
+                return cachedSelected
+            }
+        }
+
         selected: Dictionary<string, ColumnarSiblingCallFacts>? = null
-        for entry in context.SiblingOverloads {
-            group := entry.Value
+        keyIndex := 0
+        while keyIndex < cache.MultiKeys.Length {
+            key := cache.MultiKeys[keyIndex]
+            keyIndex = keyIndex + 1
+            group: List<ColumnarSiblingMethodDefinition>? = null
             primary: ColumnarSiblingCallFacts? = null
-            if group == null || group.Count < 2 || !facts.TryGetValue(entry.Key, out primary) || primary == null {
+            if !overloads.TryGetValue(key, out group) || group == null || group.Count < 2 || !facts.TryGetValue(key, out primary) || primary == null {
                 continue
             }
 
@@ -371,16 +426,18 @@ class ColumnarSiblingViewProjections {
             }
 
             overloaded := ColumnarSiblingCallFacts.For(group[0])
-            overloaded.OverloadSelector = new ColumnarSiblingOverloadSelector(context, entry.Key)
+            overloaded.OverloadSelector = new ColumnarSiblingOverloadSelector(context, key)
             overloaded.Overloads = primary.Overloads ?? BuildOverloadList(overloaded, group)
-            selected[entry.Key] = overloaded
+            selected[key] = overloaded
         }
 
-        if selected == null {
-            return facts
+        result := selected ?? facts
+        lock cache {
+            cache.CachedSourceFileId = sourceFileId
+            cache.CachedBaseFacts = facts
+            cache.CachedSelectedFacts = result
         }
-
-        return selected
+        return result
     }
 
     // The view's names as an ordinal set, so a planner's "is this name a callable sibling" is a lookup
