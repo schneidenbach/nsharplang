@@ -5,6 +5,7 @@ import System.Collections
 import System.Collections.Generic
 import System.IO
 import System.Runtime.InteropServices
+import System.Text
 import Mono.Cecil
 
 // THE REFERENCE ASSEMBLY IS A PROGRAM'S SURFACE, NOT A COPY OF THE PROGRAM.
@@ -43,6 +44,10 @@ import Mono.Cecil
 // the type would carry a signature pointing at nothing. The retained set is therefore closed over
 // the surface it itself declares, to a fixed point, before anything is removed.
 class ColumnarReferenceAssemblyWriter {
+    private static cacheGate: object = new object()
+    private static cachedOwnersSignature: string? = null
+    private static cachedOwners: ReferenceTypeOwners? = null
+    private static cachedOwnerNames: Dictionary<string, AssemblyNameDefinition>? = null
 
     // The one entry point. `referencePaths` are the resolved reference assemblies the rescope reads
     // ownership from; `keepInternals` is true exactly when the project declares `internalsVisibleTo:`.
@@ -649,6 +654,7 @@ class ColumnarReferenceAssemblyWriter {
         implementationFullPath := implementationPath != null ? Path.GetFullPath(implementationPath) : ""
         referenceFullPath := referenceAssemblyPath != null ? Path.GetFullPath(referenceAssemblyPath) : ""
         seen := new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        filteredPaths := new List<string>()
         referenceIndex := 0
         while referenceIndex < referencePaths.Count {
             referencePath := referencePaths[referenceIndex]
@@ -659,11 +665,221 @@ class ColumnarReferenceAssemblyWriter {
             fullPath := Path.GetFullPath(referencePath)
             ownOutput := SdkEmitTaskKernels.IsSameOutputPath(fullPath, implementationFullPath) || SdkEmitTaskKernels.IsSameOutputPath(fullPath, referenceFullPath)
             if SdkEmitTaskKernels.ShouldScanReferenceForOwners(fullPath, File.Exists(fullPath), ownOutput) && seen.Add(fullPath) {
-                ScanReferenceAssembly(fullPath, owners, ownerNames)
+                filteredPaths.Add(fullPath)
             }
         }
 
+        if filteredPaths.Count < 16 {
+            for filteredPath in filteredPaths {
+                ScanReferenceAssembly(filteredPath, owners, ownerNames)
+            }
+            return owners
+        }
+
+        signature := BuildOwnersCacheSignature(filteredPaths)
+        lock ColumnarReferenceAssemblyWriter.cacheGate {
+            if ColumnarReferenceAssemblyWriter.cachedOwnersSignature == signature && ColumnarReferenceAssemblyWriter.cachedOwners != null && ColumnarReferenceAssemblyWriter.cachedOwnerNames != null {
+                ownerNames = ColumnarReferenceAssemblyWriter.cachedOwnerNames
+                return ColumnarReferenceAssemblyWriter.cachedOwners
+            }
+        }
+
+        cachePath := OwnersDiskCachePath(signature)
+        diskOwners: ReferenceTypeOwners? = null
+        diskOwnerNames: Dictionary<string, AssemblyNameDefinition>? = null
+        if TryReadOwnersDiskCache(cachePath, signature, out diskOwners, out diskOwnerNames) && diskOwners != null && diskOwnerNames != null {
+            lock ColumnarReferenceAssemblyWriter.cacheGate {
+                ColumnarReferenceAssemblyWriter.cachedOwnersSignature = signature
+                ColumnarReferenceAssemblyWriter.cachedOwners = diskOwners
+                ColumnarReferenceAssemblyWriter.cachedOwnerNames = diskOwnerNames
+            }
+            ownerNames = diskOwnerNames
+            return diskOwners
+        }
+
+        for filteredPath in filteredPaths {
+            ScanReferenceAssembly(filteredPath, owners, ownerNames)
+        }
+
+        TryWriteOwnersDiskCache(cachePath, signature, owners, ownerNames)
+        lock ColumnarReferenceAssemblyWriter.cacheGate {
+            ColumnarReferenceAssemblyWriter.cachedOwnersSignature = signature
+            ColumnarReferenceAssemblyWriter.cachedOwners = owners
+            ColumnarReferenceAssemblyWriter.cachedOwnerNames = ownerNames
+        }
+
         return owners
+    }
+
+    private static func BuildOwnersCacheSignature(paths: List<string>): string {
+        builder := new StringBuilder()
+        index := 0
+        while index < paths.Count {
+            path := paths[index]
+            info := new FileInfo(path)
+            builder.Append(path).Append('|').Append(info.Length.ToString()).Append('|').Append(info.LastWriteTimeUtc.Ticks.ToString()).Append(';')
+            index = index + 1
+        }
+        return builder.ToString()
+    }
+
+    private static func StableOwnersCacheHash(text: string): string {
+        h1: long = 216613626
+        h2: long = 33554467
+        i := 0
+        while i < text.Length {
+            ch: long = (int)text[i]
+            h1 = (h1 * 16777619 + ch + 1) % 2147483647
+            h2 = (h2 * 13154239 + ch + 7) % 2147483647
+            i = i + 1
+        }
+        return h1.ToString() + "-" + h2.ToString()
+    }
+
+    private static func OwnersDiskCachePath(signature: string): string {
+        return Path.Combine(Path.GetTempPath(), "nsharp-ref-type-owners-v1-" + StableOwnersCacheHash(signature) + ".txt")
+    }
+
+    private static func TryReadOwnersDiskCache(
+        cachePath: string,
+        expectedSignature: string,
+        out owners: ReferenceTypeOwners?,
+        out ownerNames: Dictionary<string, AssemblyNameDefinition>?
+    ): bool {
+        owners = null
+        ownerNames = null
+        if !File.Exists(cachePath) {
+            return false
+        }
+
+        try {
+            lines := File.ReadAllLines(cachePath)
+            if lines.Length < 1 || lines[0] != "v1\t" + expectedSignature {
+                return false
+            }
+
+            restoredOwners := new ReferenceTypeOwners()
+            restoredOwnerNames := new Dictionary<string, AssemblyNameDefinition>(StringComparer.Ordinal)
+            idToKey := new Dictionary<string, string>(StringComparer.Ordinal)
+
+            lineIndex := 1
+            while lineIndex < lines.Length {
+                line := lines[lineIndex]
+                lineIndex = lineIndex + 1
+                if line.Length == 0 {
+                    continue
+                }
+
+                parts := line.Split('\t')
+                kind := parts[0]
+                if kind == "A" {
+                    if parts.Length != 7 {
+                        return false
+                    }
+                    id := parts[1]
+                    ownerKey := parts[2]
+                    asmName := parts[3]
+                    versionText := parts[4]
+                    cultureText := parts[5]
+                    tokenHex := parts[6]
+
+                    version: Version? = versionText == "-" ? null : Version.Parse(versionText)
+                    definition := new AssemblyNameDefinition(asmName, version)
+                    if cultureText == "-" {
+                        definition.Culture = null
+                    } else if cultureText.StartsWith("=", StringComparison.Ordinal) {
+                        definition.Culture = cultureText.Substring(1)
+                    } else {
+                        return false
+                    }
+                    if tokenHex == "-" {
+                        definition.PublicKeyToken = null
+                    } else if tokenHex.Length == 0 {
+                        definition.PublicKeyToken = Array.Empty<byte>()
+                    } else {
+                        definition.PublicKeyToken = Convert.FromHexString(tokenHex)
+                    }
+
+                    idToKey[id] = ownerKey
+                    restoredOwnerNames[ownerKey] = definition
+                } else if kind == "D" {
+                    if parts.Length != 3 {
+                        return false
+                    }
+                    resolvedKey := ""
+                    if !idToKey.TryGetValue(parts[2], out resolvedKey) {
+                        return false
+                    }
+                    restoredOwners.Definitions[parts[1]] = resolvedKey
+                } else if kind == "F" {
+                    if parts.Length != 3 {
+                        return false
+                    }
+                    resolvedKey := ""
+                    if !idToKey.TryGetValue(parts[2], out resolvedKey) {
+                        return false
+                    }
+                    restoredOwners.Forwarders[parts[1]] = resolvedKey
+                } else {
+                    return false
+                }
+            }
+
+            owners = restoredOwners
+            ownerNames = restoredOwnerNames
+            return true
+        } catch {
+            // nlc:ignore NL011
+            return false
+        }
+    }
+
+    private static func TryWriteOwnersDiskCache(
+        cachePath: string,
+        signature: string,
+        owners: ReferenceTypeOwners,
+        ownerNames: Dictionary<string, AssemblyNameDefinition>
+    ): void {
+        try {
+            builder := new StringBuilder()
+            builder.Append("v1\t").Append(signature).Append('\n')
+
+            keyToId := new Dictionary<string, string>(StringComparer.Ordinal)
+            nextId := 0
+            for entry in ownerNames {
+                id := nextId.ToString()
+                nextId = nextId + 1
+                keyToId[entry.Key] = id
+
+                definition := entry.Value
+                versionText := definition.Version == null ? "-" : VersionText(definition.Version)
+                cultureText := definition.Culture == null ? "-" : "=" + definition.Culture
+                token := definition.PublicKeyToken
+                tokenHex := token == null ? "-" : (token.Length == 0 ? "" : Convert.ToHexString(token))
+                builder.Append("A\t").Append(id).Append('\t').Append(entry.Key).Append('\t').Append(definition.Name).Append('\t').Append(versionText).Append('\t').Append(cultureText).Append('\t').Append(tokenHex).Append('\n')
+            }
+
+            for entry in owners.Definitions {
+                id := ""
+                if keyToId.TryGetValue(entry.Value, out id) {
+                    builder.Append("D\t").Append(entry.Key).Append('\t').Append(id).Append('\n')
+                }
+            }
+
+            for entry in owners.Forwarders {
+                id := ""
+                if keyToId.TryGetValue(entry.Value, out id) {
+                    builder.Append("F\t").Append(entry.Key).Append('\t').Append(id).Append('\n')
+                }
+            }
+
+            tmpPath := cachePath + "." + Environment.ProcessId.ToString() + ".tmp"
+            File.WriteAllText(tmpPath, builder.ToString())
+            File.Move(tmpPath, cachePath, true)
+        } catch {
+            // nlc:ignore NL011
+            return
+        }
     }
 
     private static func ScanReferenceAssembly(fullPath: string, owners: ReferenceTypeOwners, ownerNames: Dictionary<string, AssemblyNameDefinition>) {

@@ -2739,8 +2739,7 @@ class MultiFileCompiler {
         if dependenciesConfig != null {
             dependencies = dependenciesConfig.Dependencies
         }
-        frameworkReferences: IReadOnlyList<string> = Array.Empty<string>()
-        referenceAssemblyPaths := ResolveReferenceAssemblyPaths(dependencies, !isExecutable || _emitReferenceAssembly, out frameworkReferences)
+        referenceAssemblyPaths := ExternalAssemblyScan.ResolveReferencePaths(_projectRoot, dependencies)
         let assembly: byte[] = null
         codegenMark := CompilerPhaseTimings.Begin(_phaseProject, "emit.codegen")
         if !ColumnarIlEmitter.TryEmitColumnarAssembly(assemblyName, "Program", program, isExecutable, out assembly, assemblyVersion, referenceAssemblyPaths) {
@@ -2748,9 +2747,6 @@ class MultiFileCompiler {
             return false
         }
         CompilerPhaseTimings.End(codegenMark)
-        if !isExecutable {
-            assembly = ColumnarReferenceAssemblyWriter.RescopeImplementation(assembly, frameworkReferences)
-        }
         _emittedImage = assembly
         return true
     }
