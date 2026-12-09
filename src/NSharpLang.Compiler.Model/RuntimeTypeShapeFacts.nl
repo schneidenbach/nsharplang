@@ -31,7 +31,6 @@ import System.Reflection.Emit
 // `ColumnarAttributeBlobWriter.IsEnumType` is NOT this `IsEnumType` — it answers for a baked
 // attribute blob and refuses unbaked builders — and stays where it is.
 static class RuntimeTypeShapeFacts {
-
     private static runtimeTypeClass: Type? = null
 
     // ── BUILDERS ──────────────────────────────────────────────────────────────

@@ -638,7 +638,7 @@ func TokenizeColumnarSourceInto(source: string, rawKinds: int[], rawStarts: int[
     ColumnarScratch.Require(compactStarts, expandedRows)
     ColumnarScratch.Require(compactValueLengths, expandedRows)
 
-    rawMetadata :=new LexerTokenMetadataTable(new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1))
+    rawMetadata := new LexerTokenMetadataTable(new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1), new int[](source.Length + 1))
     rawTarget := new LexerCompactTokenMetadataTable(rawKinds, rawStarts, rawValueLengths)
     tokenCount := TokenizeMetadataCore(source, rawMetadata)
     indentStack := new LexerIndentStackTable(new int[](source.Length + 2))

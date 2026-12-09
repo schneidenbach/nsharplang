@@ -563,7 +563,7 @@ class FrameworkNamespaceIndex {
             tmpPath := cachePath + "." + Environment.ProcessId.ToString() + ".tmp"
             File.WriteAllText(tmpPath, sb.ToString())
             File.Move(tmpPath, cachePath, true)
-        // nlc:ignore NL011
+            // nlc:ignore NL011
         } catch {
             return
         }

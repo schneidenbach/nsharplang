@@ -46,6 +46,7 @@ class ColumnarScratchExhaustedException: Exception {
 }
 
 class ColumnarScratch {
+
     // The multiplier every scratch capacity on this thread is scaled by; 0 reads as 1. Thread-local
     // because the per-file parses run on parallel workers, each the owner of its own retries.
     [System.ThreadStatic]

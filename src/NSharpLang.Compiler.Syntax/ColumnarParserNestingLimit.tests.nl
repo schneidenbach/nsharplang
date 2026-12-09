@@ -23,7 +23,6 @@ import NSharpLang.Compiler.Ast
 // The sources are the ones `nlc check` and `nlc run` were driven with while this limit was measured;
 // every deepest source here compiles and runs, and the else-if chains at the bottom are the shape
 // #442 reported refused at 199 arms.
-
 func NlRepeat(text: string, count: int): string {
     builder := new StringBuilder()
     index := 0

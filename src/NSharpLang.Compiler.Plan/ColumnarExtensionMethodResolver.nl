@@ -195,7 +195,6 @@ class ColumnarExtensionMethodSelection {
 // `FromSqlRaw<Person>`); optional arguments do not bind a type parameter. A closure the declared
 // constraints refuse and anything outside the admitted surface leaves the call to its later owner.
 class ColumnarExtensionMethodResolver {
-
     private static readonly publicHostTypesByAssembly: ConditionalWeakTable<Assembly, Type[]> = new ConditionalWeakTable<Assembly, Type[]>()
 
     // ATTRIBUTES ARE MATCHED BY FULL NAME, NEVER BY TYPE IDENTITY, and the two `Type.GetType` lookups

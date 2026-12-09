@@ -110,7 +110,6 @@ test "the recovering and emit parsers agree on generated wide and deeply nested 
     }
 }
 
-
 test "the recovering and emit parsers both reject a dangling operator and an incomplete signature" {
     root := ParserAgreementRepository()
     VerifyParserAgreement("func main() { print 1 + }", Path.Combine(root, "DanglingOperator.nl"), root, false)

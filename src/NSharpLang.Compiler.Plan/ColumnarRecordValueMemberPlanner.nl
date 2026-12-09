@@ -23,7 +23,6 @@ import System.Reflection.Emit
 // is synthesized for generic records too; its small generic body is emitted directly because the
 // plan type pool deliberately refuses an open generic record TypeBuilder.
 class ColumnarRecordValueMemberPlanner {
-
     private static cachedTypeEqualityOperator: MethodInfo? = null
     private static cachedStringBuilderCtor: ConstructorInfo? = null
     private static cachedStringBuilderAppendString: MethodInfo? = null

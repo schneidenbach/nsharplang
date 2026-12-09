@@ -131,7 +131,6 @@ class ExternalConversionTargetCache {
 }
 
 class ExternalUserDefinedConversions {
-
     private static readonly declaredOperatorsByType: ConditionalWeakTable<Type, MethodInfo[]> = new ConditionalWeakTable<Type, MethodInfo[]>()
     private static readonly implicitCacheBySource: ConditionalWeakTable<Type, ExternalConversionTargetCache> = new ConditionalWeakTable<Type, ExternalConversionTargetCache>()
     private static readonly explicitCacheBySource: ConditionalWeakTable<Type, ExternalConversionTargetCache> = new ConditionalWeakTable<Type, ExternalConversionTargetCache>()
