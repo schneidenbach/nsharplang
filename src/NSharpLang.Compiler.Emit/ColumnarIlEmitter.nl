@@ -15049,8 +15049,8 @@ sealed class ColumnarIlEmitter {
     // and a member path (`h.Slot`, `this.Slot`, `a.b.Slot`) qualify alike: the unwrap parks the value
     // the ordinary read produced and calls `Value` on the copy, so it never needs to address the
     // path's storage. A parenthesised read reaches its path through this same door one level down.
-    private func NarrowedNullableElement(idx: int, resolvedType: Type): Type? {
-        if (idx == _preserveNullableNode || !ColumnarTypeOfPlanner.IsSupportedNullable(resolvedType) || NarrowedPathAt(idx) == null) {
+    private func NarrowedNullableElement(idx: int, resolvedType: Type?): Type? {
+        if (resolvedType == null || idx == _preserveNullableNode || !ColumnarTypeOfPlanner.IsSupportedNullable(resolvedType) || NarrowedPathAt(idx) == null) {
             return null
         }
         return resolvedType.GetGenericArguments()[0]
@@ -20192,6 +20192,7 @@ sealed class ColumnarIlEmitter {
             }
         }
         _il.Emit(OpCodes.Call, ColumnarSourceSelfInstantiation.Bind(method.Builder))
+        resolvedClrType = method.ReturnType
         return true
     }
 

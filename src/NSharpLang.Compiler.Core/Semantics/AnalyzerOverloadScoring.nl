@@ -63,12 +63,23 @@ class AnalyzerOverloadFacts {
     }
 
     static func SyntheticParameterModifier(functionType: FunctionTypeInfo, parameterIndex: int): Ast.ParameterModifier {
+        modifier := Ast.ParameterModifier.None
         modifiers := functionType.ParameterModifiers
-        if modifiers == null || parameterIndex < 0 || parameterIndex >= modifiers.Count {
-            return Ast.ParameterModifier.None
+        if modifiers != null && parameterIndex >= 0 && parameterIndex < modifiers.Count {
+            modifier = modifiers[parameterIndex]
         }
 
-        return modifiers[parameterIndex]
+        if modifier == Ast.ParameterModifier.None {
+            parameterTypes := functionType.ParameterTypes
+            if parameterTypes != null && parameterIndex >= 0 && parameterIndex < parameterTypes.Count {
+                byRef := parameterTypes[parameterIndex] as ByRefTypeInfo
+                if byRef != null {
+                    return byRef.IsOutArgument ? Ast.ParameterModifier.Out : Ast.ParameterModifier.Ref
+                }
+            }
+        }
+
+        return modifier
     }
 
     // With no call-site modifier, a value parameter is preferred over an otherwise identical `in`
