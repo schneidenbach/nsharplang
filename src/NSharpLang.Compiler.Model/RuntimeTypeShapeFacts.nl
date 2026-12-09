@@ -32,6 +32,8 @@ import System.Reflection.Emit
 // attribute blob and refuses unbaked builders — and stays where it is.
 static class RuntimeTypeShapeFacts {
 
+    private static runtimeTypeClass: Type? = null
+
     // ── BUILDERS ──────────────────────────────────────────────────────────────
     //
     // `EnumBuilder` does not derive from `TypeBuilder`, and the only reliable way to recognise one
@@ -41,7 +43,15 @@ static class RuntimeTypeShapeFacts {
             return false
         }
 
-        candidate: Type? = valueType.GetType()
+        if runtimeTypeClass == null {
+            runtimeTypeClass = typeof(int).GetType()
+        }
+        actualClass := valueType.GetType()
+        if Object.ReferenceEquals(actualClass, runtimeTypeClass) {
+            return false
+        }
+
+        candidate: Type? = actualClass
         while candidate != null {
             if candidate.FullName == "System.Reflection.Emit.EnumBuilder" {
                 return true
@@ -56,6 +66,10 @@ static class RuntimeTypeShapeFacts {
     // `get_IsEnum()` throws on builders that have not been baked, so the base type is read directly
     // for a `TypeBuilder` and every reflection call is guarded.
     static func IsEnumType(valueType: Type): bool {
+        if valueType == null {
+            return false
+        }
+
         if IsEnumBuilder(valueType) {
             return true
         }
@@ -69,6 +83,10 @@ static class RuntimeTypeShapeFacts {
             } catch unimplementedBuilderBaseType: NotImplementedException {
                 return false
             }
+        }
+
+        if valueType.IsGenericType || valueType.IsArray || valueType.IsByRef || valueType.IsPointer || valueType.IsGenericParameter || valueType.IsInterface {
+            return false
         }
 
         try {

@@ -65,6 +65,10 @@ class FrameworkNamespaceIndex {
     // The first segment of every importable namespace: where a spelled chain can start.
     private roots: HashSet<string>
 
+    // For each namespace prefix, the valid immediate next namespace segments. Avoids building
+    // `prefix + "." + chain` strings for member-access chains like `items.Count` under `System`.
+    private relativeChildSegments: Dictionary<string, HashSet<string>>
+
     // THE REFERENCE PACK'S OWN TYPE NAMES, for the types a runtime implementation makes public and the
     // pack does not (`IsOnCompileSurface`). The files that carry each namespace are found when the
     // index is built; a namespace's type names are read from them the first time a type in it is
@@ -103,12 +107,26 @@ class FrameworkNamespaceIndex {
         unreadableReferenceNamespaces = new HashSet<string>(StringComparer.Ordinal)
         referenceGate = new object()
         roots = new HashSet<string>(StringComparer.Ordinal)
+        relativeChildSegments = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
         for namespaceName in namespaces.Keys {
             separator := namespaceName.IndexOf('.')
             if separator < 0 {
                 roots.Add(namespaceName)
             } else {
                 roots.Add(namespaceName.Substring(0, separator))
+                dotIndex := separator
+                while dotIndex > 0 {
+                    prefix := namespaceName.Substring(0, dotIndex)
+                    nextDot := namespaceName.IndexOf('.', dotIndex + 1)
+                    childSegment := nextDot < 0 ? namespaceName.Substring(dotIndex + 1) : namespaceName.Substring(dotIndex + 1, nextDot - dotIndex - 1)
+                    children: HashSet<string>? = null
+                    if !relativeChildSegments.TryGetValue(prefix, out children) || children == null {
+                        children = new HashSet<string>(StringComparer.Ordinal)
+                        relativeChildSegments[prefix] = children
+                    }
+                    children.Add(childSegment)
+                    dotIndex = nextDot
+                }
             }
         }
     }
@@ -118,8 +136,8 @@ class FrameworkNamespaceIndex {
     // The runtime assemblies to load for `namespaceName`, or null when the framework's compile surface
     // has no such namespace. Namespaces are case-sensitive, as they are in metadata.
     func AssembliesForNamespace(namespaceName: string): string[]? {
-        names := new string[](0)
-        if assembliesByNamespace.TryGetValue(namespaceName, out names) {
+        names: string[]? = null
+        if assembliesByNamespace.TryGetValue(namespaceName, out names) && names != null {
             return names
         }
 
@@ -177,6 +195,22 @@ class FrameworkNamespaceIndex {
             return found
         }
 
+        activeRelativePrefixes: List<string>? = null
+        activeRelativeChildren: List<HashSet<string>>? = null
+        if relativeTo != null {
+            for prefix in relativeTo {
+                children: HashSet<string>? = null
+                if prefix != null && relativeChildSegments.TryGetValue(prefix, out children) && children != null {
+                    if activeRelativePrefixes == null || activeRelativeChildren == null {
+                        activeRelativePrefixes = new List<string>()
+                        activeRelativeChildren = new List<HashSet<string>>()
+                    }
+                    activeRelativePrefixes.Add(prefix)
+                    activeRelativeChildren.Add(children)
+                }
+            }
+        }
+
         index := 0
         length := text.Length
         while index < length {
@@ -187,31 +221,50 @@ class FrameworkNamespaceIndex {
             }
 
             start := index
+            firstDot := -1
             while index < length && (IsIdentifierPart(text[index]) || (text[index] == '.' && index + 1 < length && IsIdentifierStart(text[index + 1]))) {
+                if text[index] == '.' && firstDot < 0 {
+                    firstDot = index
+                }
                 index = index + 1
             }
 
-            chain := text.Substring(start, index - start)
-            if chain.IndexOf('.') < 0 {
+            if firstDot < 0 {
                 continue
             }
 
-            rootEnd := chain.IndexOf('.')
-            root := chain.Substring(0, rootEnd)
-            expanded := chain
-            if relativeTo != null {
-                for prefix in relativeTo {
-                    relative := LongestNamespacePrefix(prefix + "." + chain)
-                    if relative != null && relative.Length > prefix.Length && seen.Add(relative) {
-                        found.Add(relative)
+            root := text.Substring(start, firstDot - start)
+            chain: string? = null
+            if activeRelativePrefixes != null && activeRelativeChildren != null {
+                relIndex := 0
+                while relIndex < activeRelativePrefixes.Count {
+                    if activeRelativeChildren[relIndex].Contains(root) {
+                        if chain == null {
+                            chain = text.Substring(start, index - start)
+                        }
+                        prefix := activeRelativePrefixes[relIndex]
+                        relative := LongestNamespacePrefix(prefix + "." + chain)
+                        if relative != null && relative.Length > prefix.Length && seen.Add(relative) {
+                            found.Add(relative)
+                        }
                     }
+                    relIndex = relIndex + 1
                 }
             }
 
             aliasTarget := ""
+            expanded := ""
             if aliases != null && aliases.TryGetValue(root, out aliasTarget) {
-                expanded = aliasTarget + chain.Substring(rootEnd)
-            } else if !roots.Contains(root) {
+                if chain == null {
+                    chain = text.Substring(start, index - start)
+                }
+                expanded = aliasTarget + chain.Substring(firstDot - start)
+            } else if roots.Contains(root) {
+                if chain == null {
+                    chain = text.Substring(start, index - start)
+                }
+                expanded = chain
+            } else {
                 continue
             }
 

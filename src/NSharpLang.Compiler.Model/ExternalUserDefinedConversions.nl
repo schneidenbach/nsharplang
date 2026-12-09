@@ -3,6 +3,7 @@ namespace NSharpLang.Compiler
 import System
 import System.Collections.Generic
 import System.Reflection
+import System.Runtime.CompilerServices
 
 
 // USER-DEFINED CONVERSIONS DECLARED BY AN EXTERNAL TYPE, SELECTED ONCE FOR THE WHOLE COMPILER.
@@ -103,8 +104,13 @@ class ExternalConversionSelection {
     SelectedText: string => OperatorText(Method)
     CompetingText: string => OperatorText(CompetingMethod)
 
+    private static noConversionInstance: ExternalConversionSelection? = null
+
     static func NoConversion(): ExternalConversionSelection {
-        return new ExternalConversionSelection(ExternalConversionStatus.None, null, null)
+        if noConversionInstance == null {
+            noConversionInstance = new ExternalConversionSelection(ExternalConversionStatus.None, null, null)
+        }
+        return noConversionInstance
     }
 
     static func One(method: MethodInfo): ExternalConversionSelection {
@@ -116,7 +122,27 @@ class ExternalConversionSelection {
     }
 }
 
+class ExternalConversionTargetCache {
+    ByTarget: ConditionalWeakTable<Type, ExternalConversionSelection>
+
+    constructor() {
+        ByTarget = new ConditionalWeakTable<Type, ExternalConversionSelection>()
+    }
+}
+
 class ExternalUserDefinedConversions {
+
+    private static readonly declaredOperatorsByType: ConditionalWeakTable<Type, MethodInfo[]> = new ConditionalWeakTable<Type, MethodInfo[]>()
+    private static readonly implicitCacheBySource: ConditionalWeakTable<Type, ExternalConversionTargetCache> = new ConditionalWeakTable<Type, ExternalConversionTargetCache>()
+    private static readonly explicitCacheBySource: ConditionalWeakTable<Type, ExternalConversionTargetCache> = new ConditionalWeakTable<Type, ExternalConversionTargetCache>()
+    private static emptyMethods: MethodInfo[]? = null
+
+    static func EmptyMethods(): MethodInfo[] {
+        if emptyMethods == null {
+            emptyMethods = new MethodInfo[](0)
+        }
+        return emptyMethods
+    }
 
     // A reflected type as a reader spells it: the bare name, the arity suffix dropped, and the
     // arguments written out. Metadata only — no N# keyword table is consulted, because this text is
@@ -194,6 +220,35 @@ class ExternalUserDefinedConversions {
             return ExternalConversionSelection.NoConversion()
         }
 
+        canCache := !TypeInfoIdentityFacts.IsBuilderBound(sourceType) && !TypeInfoIdentityFacts.IsBuilderBound(targetType) && !sourceType.IsGenericParameter && !targetType.IsGenericParameter && !sourceType.ContainsGenericParameters && !targetType.ContainsGenericParameters
+        targetCache: ExternalConversionTargetCache? = null
+        if canCache {
+            sourceTable := allowExplicit ? explicitCacheBySource : implicitCacheBySource
+            if sourceTable.TryGetValue(sourceType, out targetCache) && targetCache != null {
+                cached: ExternalConversionSelection? = null
+                if targetCache.ByTarget.TryGetValue(targetType, out cached) && cached != null {
+                    return cached
+                }
+            }
+        }
+
+        result := ResolveUncached(sourceType, targetType, allowExplicit)
+        if canCache {
+            if targetCache == null {
+                sourceTable := allowExplicit ? explicitCacheBySource : implicitCacheBySource
+                if !sourceTable.TryGetValue(sourceType, out targetCache) || targetCache == null {
+                    created := new ExternalConversionTargetCache()
+                    sourceTable.AddOrUpdate(sourceType, created)
+                    targetCache = created
+                }
+            }
+            targetCache.ByTarget.AddOrUpdate(targetType, result)
+        }
+
+        return result
+    }
+
+    static func ResolveUncached(sourceType: Type, targetType: Type, allowExplicit: bool): ExternalConversionSelection {
         candidates := new List<MethodInfo>()
         AppendEndCandidates(sourceType, allowExplicit, candidates)
         AppendEndCandidates(targetType, allowExplicit, candidates)
@@ -255,14 +310,8 @@ class ExternalUserDefinedConversions {
         owner := candidate
         depth := 0
         while owner != null && depth < 64 {
-            methods := DeclaredPublicStaticMethodsOrNull(owner)
-            if methods != null {
-                for method in methods {
-                    name := method.Name
-                    if name == "op_Implicit" || name == "op_Explicit" {
-                        return true
-                    }
-                }
+            if DeclaredConversionOperatorsOrEmpty(owner).Length > 0 {
+                return true
             }
 
             owner = BaseTypeOrNull(owner)
@@ -270,6 +319,43 @@ class ExternalUserDefinedConversions {
         }
 
         return false
+    }
+
+    static func DeclaredConversionOperatorsOrEmpty(owner: Type?): MethodInfo[] {
+        if owner == null || owner.IsGenericParameter || owner.ContainsGenericParameters || TypeInfoIdentityFacts.IsBuilderBound(owner) {
+            return EmptyMethods()
+        }
+
+        fullName := owner.FullName
+        if fullName == "System.Object" || fullName == "System.ValueType" || fullName == "System.Enum" {
+            return EmptyMethods()
+        }
+
+        cached: MethodInfo[]? = null
+        if declaredOperatorsByType.TryGetValue(owner, out cached) && cached != null {
+            return cached
+        }
+
+        methods := DeclaredPublicStaticMethodsOrNull(owner)
+        if methods == null || methods.Length == 0 {
+            empty := EmptyMethods()
+            declaredOperatorsByType.AddOrUpdate(owner, empty)
+            return empty
+        }
+
+        found: List<MethodInfo>? = null
+        for method in methods {
+            if IsConversionOperator(method, true) {
+                if found == null {
+                    found = new List<MethodInfo>()
+                }
+                found.Add(method)
+            }
+        }
+
+        result := found == null ? EmptyMethods() : found.ToArray()
+        declaredOperatorsByType.AddOrUpdate(owner, result)
+        return result
     }
 
     // The candidate set of ONE end: its own declarations and its base classes'. Conversion operators
@@ -286,13 +372,9 @@ class ExternalUserDefinedConversions {
     }
 
     static func AppendDeclaredConversionOperators(owner: Type, allowExplicit: bool, candidates: List<MethodInfo>) {
-        methods := DeclaredPublicStaticMethodsOrNull(owner)
-        if methods == null {
-            return
-        }
-
+        methods := DeclaredConversionOperatorsOrEmpty(owner)
         for method in methods {
-            if IsConversionOperator(method, allowExplicit) && !AlreadyPresent(candidates, method) {
+            if (allowExplicit || method.Name == "op_Implicit") && !AlreadyPresent(candidates, method) {
                 candidates.Add(method)
             }
         }
