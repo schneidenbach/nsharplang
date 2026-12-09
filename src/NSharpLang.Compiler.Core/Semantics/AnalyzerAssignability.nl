@@ -1146,6 +1146,14 @@ class AnalyzerAssignability {
             return true
         }
 
+        // `void` is not a CLR value type and cannot instantiate a generic type parameter or
+        // convert to/from a non-void return type (the exact `void == void` match already returned
+        // above). Without this, `Task.Run(Work)` for a `void` method matches `Func<TResult>` as
+        // well as `Action` and reports NL414 ambiguity.
+        if BuiltInTypes.Is(resolvedTarget, BuiltInTypes.Void) || BuiltInTypes.Is(resolvedSource, BuiltInTypes.Void) {
+            return false
+        }
+
         if IsGenericParameterReflection(resolvedTarget) || IsGenericParameterReflection(resolvedSource) {
             score = 2
             return true
