@@ -7,9 +7,9 @@
   "phaseContract": "analysis-before-strict-lint/v1",
   "phaseDiagnosticMultiset": "NL011 ×1, NL202 ×1",
   "coreCounters": {
-    "filesParsed": 487,
-    "emitParses": 290,
-    "filesAnalyzed": 290,
+    "filesParsed": 495,
+    "emitParses": 295,
+    "filesAnalyzed": 295,
     "assembliesEmitted": 3,
     "referenceAssembliesLoaded": 30,
     "frameworkReferenceBytesHashed": 0,
