@@ -873,9 +873,7 @@ class ColumnarReferenceAssemblyWriter {
                 }
             }
 
-            tmpPath := cachePath + "." + Environment.ProcessId.ToString() + ".tmp"
-            File.WriteAllText(tmpPath, builder.ToString())
-            File.Move(tmpPath, cachePath, true)
+            AtomicFile.WriteAllText(cachePath, builder.ToString())
         } catch {
             // nlc:ignore NL011
             return
