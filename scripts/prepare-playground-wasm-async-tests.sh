@@ -22,8 +22,8 @@ ASYNC_CONSTRUCTOR_FIXTURE_DLL="$ASYNC_CONSTRUCTOR_FIXTURE/bin/Release/net10.0/As
 
 SDK_BASE="$(dotnet --info | sed -n 's/^ Base Path:[[:space:]]*//p' | head -n 1)"
 DOTNET_ROOT="${SDK_BASE%/sdk/*}"
-RUNTIME_CORELIB="$(find "$DOTNET_ROOT/shared/Microsoft.NETCore.App" -name System.Private.CoreLib.dll -type f | sort -V | tail -n 1)"
-RUNTIME_SYSTEM_RUNTIME="$(find "$DOTNET_ROOT/shared/Microsoft.NETCore.App" -name System.Runtime.dll -type f | sort -V | tail -n 1)"
+RUNTIME_CORELIB="$(find "$DOTNET_ROOT/shared/Microsoft.NETCore.App" -path '*/Microsoft.NETCore.App/10.*/System.Private.CoreLib.dll' -type f | sort -V | tail -n 1)"
+RUNTIME_SYSTEM_RUNTIME="$(find "$DOTNET_ROOT/shared/Microsoft.NETCore.App" -path '*/Microsoft.NETCore.App/10.*/System.Runtime.dll' -type f | sort -V | tail -n 1)"
 if [ ! -f "$ASYNC_PATTERN_FIXTURE_DLL" ] || [ ! -f "$ASYNC_PATTERN_RUNTIME_DLL" ] || [ ! -f "$ASYNC_CONSTRUCTOR_FIXTURE_DLL" ] || [ ! -f "$RUNTIME_CORELIB" ] || [ ! -f "$RUNTIME_SYSTEM_RUNTIME" ]; then
     echo "error: async playground fixture or runtime assembly was not produced." >&2
     exit 1
